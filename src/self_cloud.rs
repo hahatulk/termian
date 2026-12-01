@@ -471,18 +471,30 @@ pub fn download_checked(vault: &mut Vault, backups: &CloudBackups, preview: Uplo
     }
     let snapshot = sync::validate_snapshot(&remote.snapshot)?;
     backups.save(vault)?;
-    let server = config.sync_key();
+    import_download(vault, &snapshot, config.sync_key())?;
+    Ok("Данные загружены и применены".into())
+}
+
+pub fn fetch_new_vault(config: &cloud::CloudConfig) -> Result<Vault, String> {
+    let remote = config.validate()?.fetch().map_err(|e| config.redact(&e))?.ok_or("В облаке ещё нет данных")?;
+    let snapshot = sync::validate_snapshot(&remote.snapshot)?;
+    let mut vault = Vault::default();
+    import_download(&mut vault, &snapshot, config.sync_key())?;
+    Ok(vault)
+}
+
+fn import_download(vault: &mut Vault, snapshot: &serde_json::Value, server: String) -> Result<(), String> {
     let mut matched = vault.sync_state.as_ref().filter(|state| state.server == server)
         .map(|state| state.ids.clone()).unwrap_or_default();
     let exported = portable::export(vault, &now());
-    sync::match_ids(&exported, Some(&snapshot), &mut matched);
-    let pairs = portable::import(vault, &snapshot, &matched)?;
+    sync::match_ids(&exported, Some(snapshot), &mut matched);
+    let pairs = portable::import(vault, snapshot, &matched)?;
     let mut ids = sync::ids_from_import(&pairs);
     let exported = sync::validate_snapshot(&portable::export(vault, &now()))?;
-    sync::match_ids(&exported, Some(&snapshot), &mut ids);
+    sync::match_ids(&exported, Some(snapshot), &mut ids);
     let local = sync::to_sync_form(&exported, &mut ids);
-    vault.sync_state = Some(sync::State { server: config.sync_key(), local: sync::digests_of(Some(&local)), remote: sync::digests_of(Some(&snapshot)), ids });
-    Ok("Данные загружены и применены".into())
+    vault.sync_state = Some(sync::State { server, local: sync::digests_of(Some(&local)), remote: sync::digests_of(Some(snapshot)), ids });
+    Ok(())
 }
 
 /// Dot colour of the Settings → Account status line.

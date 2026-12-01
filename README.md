@@ -46,7 +46,7 @@ To run `pwd` after login, enter it in the host's "Startup Command" field under S
 
 ## Configuration
 
-Set the server address, access token, and encryption password in Settings → Account to sync your Vaults through a [server you host](cloud-sync-server/README.md). From Settings → Terminal, choose the theme and text size. Those preferences apply to all Vaults on the device.
+Set the server address, access token, and encryption password in Settings → Account to sync your Vaults through a [server you host](cloud-sync-server/README.md). On Android, tap the current Vault name in the navigation drawer to see local and cloud Vaults. Selecting a cloud Vault for the first time downloads its records. From Settings → Terminal, choose the theme and text size. Those preferences apply to all Vaults on the device.
 
 ## Screenshots
 

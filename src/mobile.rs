@@ -1,6 +1,6 @@
 use base64::{engine::general_purpose::STANDARD, Engine as _};
 use std::{
-    collections::{BTreeMap, VecDeque},
+    collections::{BTreeMap, HashSet, VecDeque},
     path::PathBuf,
 };
 
@@ -26,7 +26,7 @@ use crate::{
     store::Store,
     terminal::{self, Modifiers, Terminal},
     vault::{Host, Vault},
-    vault_set::{AppSettings, Destination, VaultSet},
+    vault_set::{AppSettings, Destination, VaultEntry, VaultSet},
 };
 
 static APP: Mutex<Option<App>> = Mutex::new(None);
@@ -65,9 +65,16 @@ struct Connection {
     status: String,
 }
 
+enum PickerUpdate {
+    Entries(Vec<VaultEntry>),
+    Downloaded(VaultEntry, Box<Vault>),
+}
+
 struct App {
     store: Store,
     vaults: VaultSet,
+    remote_entries: Vec<VaultEntry>,
+    picker_job: Option<mpsc::Receiver<Result<PickerUpdate, String>>>,
     root: PathBuf,
     vault: Vault,
     sessions: BTreeMap<u64, Connection>,
@@ -123,6 +130,8 @@ impl App {
         Ok(Self {
             store,
             vaults,
+            remote_entries: Vec::new(),
+            picker_job: None,
             root,
             vault,
             sessions: BTreeMap::new(),
@@ -144,23 +153,67 @@ impl App {
         let entries = self.vaults.entries().iter().map(|entry| {
             json!({"id": entry.id.to_string(), "name": entry.name()})
         }).collect::<Vec<_>>();
-        json!({"entries": entries, "selected": self.vaults.selected().to_string(), "vaultName": self.vaults.selected_name()})
+        json!({"entries": entries, "selected": self.vaults.selected().to_string(), "vaultName": self.vaults.selected_name(), "cloud": self.vault.cloud.is_some()})
     }
 
-    fn change_vault(&mut self, dest: Destination<'_>) -> Result<Value, String> {
+    fn can_switch_vault(&self) -> Result<(), String> {
         use crate::language::text as tr;
-        if let Destination::Existing(id) = dest {
-            if id == self.vaults.selected() {
-                return Ok(json!({"vaultName": self.vaults.selected_name()}));
-            }
-        }
         if !self.sessions.is_empty() || self.files.is_some() || !self.forwards.is_empty() {
             return Err(tr("Close sessions and SFTP, and stop port forwarding before switching Vaults.").into());
         }
         if self.sync.is_some() || self.cloud_check.is_some() || self.log_download.is_some() {
             return Err(tr("Wait for the current operation to finish before switching Vaults.").into());
         }
+        Ok(())
+    }
+
+    fn start_picker_job(&mut self, work: impl FnOnce() -> Result<PickerUpdate, String> + Send + 'static) -> Result<Value, String> {
+        let (tx, rx) = mpsc::sync_channel(1);
+        std::thread::Builder::new().spawn(move || { let _ = tx.send(work()); }).map_err(|e| e.to_string())?;
+        self.picker_job = Some(rx);
+        Ok(json!({"pending":true}))
+    }
+
+    fn cancel_picker(&mut self) {
+        self.picker_job = None;
+        self.remote_entries.clear();
+    }
+
+    fn select_vault(&mut self, id: uuid::Uuid) -> Result<Value, String> {
+        if id == self.vaults.selected() {
+            return Ok(json!({"vaultName":self.vaults.selected_name()}));
+        }
+        if self.vaults.entries().iter().any(|e| e.id == id) {
+            return self.change_vault(Destination::Existing(id));
+        }
+        self.can_switch_vault()?;
+        let entry = self.remote_entries.iter().find(|e| e.id == id).cloned().ok_or("Vault not found.")?;
+        let config = self.vault.cloud.as_ref().ok_or(crate::self_cloud::NOT_CONFIGURED)?.scoped(id);
+        self.start_picker_job(move || {
+            let vault = crate::self_cloud::fetch_new_vault(&config)?;
+            Ok(PickerUpdate::Downloaded(entry, Box::new(vault)))
+        })
+    }
+
+    fn poll_picker(&mut self) -> Result<Value, String> {
+        let Some(update) = completed(&mut self.picker_job) else {
+            return Ok(json!({"pending":self.picker_job.is_some()}));
+        };
+        match update? {
+            PickerUpdate::Entries(mut entries) => {
+                let local: HashSet<_> = self.vaults.entries().iter().map(|entry| entry.id).collect();
+                entries.retain(|entry| !local.contains(&entry.id));
+                self.remote_entries = entries;
+                Ok(json!({"entries":self.remote_entries}))
+            }
+            PickerUpdate::Downloaded(entry, vault) => self.change_vault(Destination::Downloaded(entry, vault)),
+        }
+    }
+
+    fn change_vault(&mut self, dest: Destination<'_>) -> Result<Value, String> {
+        self.can_switch_vault()?;
         let (store, vault) = self.vaults.select(&self.vault, dest)?;
+        self.cancel_picker();
         self.root = store.path().parent().ok_or("Invalid Vault path.")?.to_owned();
         self.store = store;
         self.vault = vault;
@@ -603,9 +656,14 @@ impl App {
             "terminalThemes" => Ok(settings::themes()),
             "saveTerminal" => self.save_terminal_setting(args),
             "vaultList" => Ok(self.list_vaults()),
-            "vaultSelect" => self.change_vault(Destination::Existing(
-                text(args, "id").parse().map_err(|_| "Vault not found.")?
-            )),
+            "vaultDiscover" => {
+                self.cancel_picker();
+                let config = self.vault.cloud.clone().ok_or(crate::self_cloud::NOT_CONFIGURED)?;
+                self.start_picker_job(move || VaultSet::cloud_entries(&config).map(PickerUpdate::Entries))
+            }
+            "vaultPickerPoll" => self.poll_picker(),
+            "vaultPickerClose" => { self.cancel_picker(); Ok(json!({})) }
+            "vaultSelect" => self.select_vault(text(args, "id").parse().map_err(|_| "Vault not found.")?),
             "vaultCreate" => self.change_vault(Destination::New(text(args, "name"))),
             "hosts" => Ok(json!({"hosts": self.hosts()})),
             "saveHost" => self.edit_host(args),
@@ -715,6 +773,7 @@ impl App {
                     workspace: uuid::Uuid::nil(),
                 };
                 self.vaults.set_cloud(&mut self.vault, config)?;
+                self.cancel_picker();
                 self.ticket = None;
                 Ok(json!({}))
             }

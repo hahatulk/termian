@@ -61,6 +61,7 @@ pub use app_settings::AppSettings;
 pub enum Destination<'a> {
     Existing(Uuid),
     New(&'a str),
+    Downloaded(VaultEntry, Box<Vault>),
 }
 
 #[derive(Clone)]
@@ -151,7 +152,7 @@ impl VaultSet {
         dest: Destination<'_>,
     ) -> Result<(Store, Vault), String> {
         let mut catalog = self.catalog.clone();
-        let (id, created) = match dest {
+        let (id, initial) = match dest {
             Destination::New(input) => {
                 let name = input.trim();
                 if !valid_name(name) {
@@ -172,19 +173,27 @@ impl VaultSet {
                     id,
                     name: name.into(),
                 });
-                (id, true)
+                (id, Some(Vault::default()))
             }
-            Destination::Existing(id) if catalog.entries.iter().any(|e| e.id == id) => (id, false),
+            Destination::Downloaded(entry, vault) => {
+                let id = entry.id;
+                if catalog.entries.iter().any(|e| e.id == id) {
+                    (id, None)
+                } else {
+                    catalog.entries.push(entry);
+                    (id, Some(*vault))
+                }
+            }
+            Destination::Existing(id) if catalog.entries.iter().any(|e| e.id == id) => (id, None),
             Destination::Existing(_) => return Err(language::text("Vault not found.").into()),
         };
         if id == self.selected() {
             return Ok((self.store_for(id), current.clone()));
         }
         let next = self.store_for(id);
-        let mut vault = if created {
-            Vault::default()
-        } else {
-            load_saved(&next)?
+        let mut vault = match initial {
+            Some(initial) => next.load()?.unwrap_or(initial),
+            None => load_saved(&next)?,
         };
         self.settings_store()
             .read_data::<AppSettings>()?
@@ -274,6 +283,11 @@ impl VaultSet {
         }
         self.attach_cloud(self.selected(), active);
         sync_records(active, &self.store_for(self.selected()), running_logs)
+    }
+
+    pub fn cloud_entries(config: &CloudConfig) -> Result<Vec<VaultEntry>, String> {
+        let Some(remote) = config.catalog()?.fetch().map_err(|e| config.redact(&e))? else { return Ok(Vec::new()) };
+        Ok(CloudCatalog::read(remote.snapshot)?.entries)
     }
 
     pub fn sync_catalog(&mut self) -> Result<(), String> {
@@ -916,6 +930,48 @@ mod tests {
         host.identity = None;
         vault.hosts.push(host);
         vault
+    }
+
+    #[test]
+    fn picker_lists_cloud_vaults_and_opens_only_the_selected_snapshot() {
+        let (url, _) = cloud::tests::server();
+        let config = cloud::tests::config(&url);
+        let work = VaultEntry { id: Uuid::new_v4(), name: "Work".into() };
+        let team = VaultEntry { id: Uuid::new_v4(), name: "Team".into() };
+        let catalog = config.catalog().unwrap();
+        let list = serde_json::json!({"version":1, "entries":[work, team]});
+        let catalog_revision = catalog.upload(&list, Condition::Create).unwrap();
+        let scoped = config.scoped(work.id);
+        let mut source = one_host("Work host");
+        source.cloud = Some(scoped.clone());
+        self_cloud::upload(&mut source).unwrap();
+        let snapshot = scoped.validate().unwrap();
+        let revision = snapshot.probe().unwrap();
+
+        let dir = tempfile::tempdir().unwrap();
+        let base = Store::new(dir.path().join("vault.bin"), [17; 32]);
+        let (mut set, _, mut personal) = VaultSet::load(base.clone(), one_host("Personal host")).unwrap();
+        set.set_cloud(&mut personal, config.clone()).unwrap();
+        let choices = VaultSet::cloud_entries(&config).unwrap();
+        assert_eq!(choices.iter().map(VaultEntry::name).collect::<Vec<_>>(), ["Work", "Team"]);
+        assert_eq!(set.entries().len(), 1);
+        assert!(self_cloud::fetch_new_vault(&config.scoped(team.id)).is_err());
+        assert!(set.selected().is_nil());
+
+        let downloaded = self_cloud::fetch_new_vault(&scoped).unwrap();
+        let (_, opened) = set.select(&personal, Destination::Downloaded(choices[0].clone(), Box::new(downloaded))).unwrap();
+        assert_eq!(opened.hosts[0].label, "Work host");
+        assert_eq!(self_cloud::checked_preview(&opened).unwrap().0, self_cloud::Preview::Synced);
+        assert_eq!(set.entries().len(), 2);
+        assert!(!set.store_for(team.id).path().exists());
+        assert_eq!(snapshot.probe().unwrap(), revision);
+        assert_eq!(catalog.probe().unwrap(), catalog_revision);
+        assert!(config.validate().unwrap().probe().unwrap().is_none());
+
+        let (mut set, _, reopened) = VaultSet::load(base.clone(), load_saved(&base).unwrap()).unwrap();
+        assert_eq!(set.selected(), work.id);
+        let (_, personal) = set.select(&reopened, Destination::Existing(Uuid::nil())).unwrap();
+        assert_eq!(personal.hosts[0].label, "Personal host");
     }
 
     #[test]
