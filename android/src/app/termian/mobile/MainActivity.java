@@ -21,6 +21,7 @@ import android.view.ViewGroup;
 import android.view.WindowInsets;
 import android.view.WindowManager;
 import android.view.inputmethod.InputMethodManager;
+import android.widget.ArrayAdapter;
 import android.widget.Button;
 import android.widget.CheckBox;
 import android.widget.EditText;
@@ -469,25 +470,72 @@ public final class MainActivity extends Activity {
             toast(text("Close SFTP and finish file operations before switching Vaults."));
             return;
         }
-        confirmDiscard(() -> {
-            JSONObject info=call("vaultList");
-            JSONArray list=info.optJSONArray("entries");
-            if(list==null) { toast(info.optString("error")); return; }
-            String[] names=new String[list.length()];
-            int current=0;
-            for(int i=0;i<list.length();i++) {
-                JSONObject entry=list.optJSONObject(i);
-                names[i]=entry.optString("name");
-                if(entry.optString("id").equals(info.optString("selected"))) current=i;
-            }
-            new AlertDialog.Builder(this).setTitle(text("Switch Vault"))
-                .setSingleChoiceItems(names,current,(dialog,index) -> {
-                    String id=list.optJSONObject(index).optString("id");
-                    dialog.dismiss();
-                    if(!id.equals(info.optString("selected"))) changeVault(call("vaultSelect","id",id));
-                }).setNegativeButton(text("Cancel"),null)
-                .setPositiveButton(text("Create Vault"),(dialog,index) -> createVault()).show();
+        if (syncing) { toast(text("Cloud operation in progress.")); return; }
+        confirmDiscard(this::showVaultPicker);
+    }
+
+    private void showVaultPicker() {
+        JSONObject info=call("vaultList");
+        JSONArray local=info.optJSONArray("entries");
+        if (local==null) { toast(info.optString("error")); return; }
+        java.util.ArrayList<String> ids=new java.util.ArrayList<>();
+        ArrayAdapter<String> names=new ArrayAdapter<>(this,android.R.layout.select_dialog_singlechoice);
+        for (int i=0;i<local.length();i++) {
+            JSONObject entry=local.optJSONObject(i);
+            ids.add(entry.optString("id"));
+            names.add(entry.optString("name"));
+        }
+        int current=ids.indexOf(info.optString("selected"));
+        AlertDialog picker=new AlertDialog.Builder(this).setTitle(text("Switch Vault"))
+            .setSingleChoiceItems(names,current,(d,index) -> {
+                AlertDialog dialog=(AlertDialog)d;
+                if (index==current) { dialog.dismiss(); return; }
+                JSONObject result=call("vaultSelect","id",ids.get(index));
+                if (!result.optBoolean("pending")) {
+                    if (changeVault(result)) dialog.dismiss();
+                    else dialog.getListView().setItemChecked(current,true);
+                    return;
+                }
+                dialog.setTitle(text("Opening vault…"));
+                dialog.getListView().setEnabled(false);
+                dialog.getButton(AlertDialog.BUTTON_POSITIVE).setEnabled(false);
+                pollVaultPicker(dialog, opened -> {
+                    if (changeVault(opened)) dialog.dismiss();
+                    else {
+                        dialog.setTitle(text("Switch Vault"));
+                        dialog.getListView().setEnabled(true);
+                        dialog.getListView().setItemChecked(current,true);
+                        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setEnabled(true);
+                    }
+                });
+            }).setNegativeButton(text("Cancel"),null)
+            .setPositiveButton(text("Create Vault"),(d,w) -> createVault())
+            .setOnDismissListener(d -> call("vaultPickerClose")).show();
+        if (info.optBoolean("cloud")) allowNetwork(() -> {
+            if (!picker.isShowing()) return;
+            JSONObject started=call("vaultDiscover");
+            if (started.has("error")) { toast(started.optString("error")); return; }
+            picker.setTitle(text("Checking…"));
+            pollVaultPicker(picker, result -> {
+                picker.setTitle(text("Switch Vault"));
+                JSONArray entries=result.optJSONArray("entries");
+                if (entries==null) { toast(result.optString("error")); return; }
+                for (int i=0;i<entries.length();i++) {
+                    JSONObject entry=entries.optJSONObject(i);
+                    ids.add(entry.optString("id"));
+                    names.add(entry.optString("name"));
+                }
+            });
         });
+    }
+
+    private void pollVaultPicker(AlertDialog dialog, java.util.function.Consumer<JSONObject> done) {
+        if (!dialog.isShowing() || isFinishing() || isDestroyed() || locked) return;
+        if (visible) {
+            JSONObject result=call("vaultPickerPoll");
+            if (!result.optBoolean("pending")) { done.accept(result); return; }
+        }
+        handler.postDelayed(() -> pollVaultPicker(dialog,done),150);
     }
 
     private void createVault() {

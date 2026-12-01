@@ -10,7 +10,7 @@
 //! SSH config, which points to an identity — a Keychain identity, or a hidden
 //! (`is_visible: false`) one holding the host's own username and password.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use serde_json::{json, Map, Value};
 
@@ -84,14 +84,43 @@ struct HostLinks {
     identity: u64,
 }
 
-fn host_links(vault: &Vault, host: u64, next: &mut u64) -> HostLinks {
+fn host_links(vault: &Vault, host: u64, new_id: &mut impl FnMut() -> u64) -> HostLinks {
     let mut stored = |name: &str| {
-        vault.portable.get(&key(name, host)).and_then(|v| v.get("local_id")).and_then(Value::as_u64).unwrap_or_else(|| {
-            *next += 1;
-            *next
-        })
+        vault.portable.get(&key(name, host)).and_then(|v| v.get("local_id")).and_then(Value::as_u64).unwrap_or_else(&mut *new_id)
     };
     HostLinks { config: stored("sshConfigs-of-host"), identity: stored("identities-of-host") }
+}
+
+fn bind_records<'a>(
+    records: &mut Vec<Value>,
+    owners: impl Iterator<Item = &'a mut Value>,
+    new_id: &mut impl FnMut() -> u64,
+    set_reference: impl Fn(&mut Value, &Value),
+) {
+    let mut by_id = HashMap::new();
+    for (index, record) in records.iter().enumerate() {
+        by_id.entry(record["local_id"].clone()).or_insert_with(Vec::new).push(index);
+    }
+    let existing = records.len();
+    let mut bindings = Vec::new();
+    for record in owners {
+        let entries = by_id.entry(record["local_id"].clone()).or_default();
+        let entry = entries.iter().copied().find(|&i| records[i] == *record).unwrap_or_else(|| {
+            let i = records.len();
+            records.push(record.clone());
+            entries.push(i);
+            i
+        });
+        bindings.push((record, entry));
+    }
+    for record in &mut records[existing..] {
+        if by_id[&record["local_id"]].len() > 1 {
+            record["local_id"] = json!(new_id());
+        }
+    }
+    for (record, entry) in bindings {
+        set_reference(record, &records[entry]["local_id"]);
+    }
 }
 
 /// The key's certificate list: the imported first entry with the current text, or none.
@@ -107,6 +136,15 @@ pub fn export(vault: &Vault, now: &str) -> Value {
     let mut out = empty_snapshot(now);
     // Ids for configs and hidden identities that have none yet: above every native id.
     let mut next = vault.next_id() + 1_000_000;
+    let reserved: HashSet<_> = vault.portable.iter().filter_map(|(name, record)| match name.split_once('|')?.0 {
+        "sshConfigs-of-host" | "sshConfigs-of-group" | "identities-of-host" => record["local_id"].as_u64(),
+        "groups" => record["ssh_config"]["local_id"].as_u64(),
+        _ => None,
+    }).collect();
+    let mut new_id = || loop {
+        next += 1;
+        if !reserved.contains(&next) { break next; }
+    };
 
     out["sshKeys"] = vault
         .keys
@@ -140,32 +178,28 @@ pub fn export(vault: &Vault, now: &str) -> Value {
         })
         .collect();
 
-    let mut configs = Vec::new();
     let mut hosts = Vec::new();
     for host in &vault.hosts {
-        let links = host_links(vault, host.id, &mut next);
+        let links = host_links(vault, host.id, &mut new_id);
         // The host's own credentials ride in a hidden identity, as Termius stores them.
         let own = host.username.is_some() || host.password.is_some() || host.key.is_some();
         let identity = match host.identity {
-            Some(id) => Some(id),
-            None if own => {
-                identities.push(overlay(vault, &key("identities-of-host", host.id), json!({
-                    "local_id": links.identity,
-                    "label": "",
-                    "username": host.username,
-                    "password": host.password,
-                    "ssh_key": reference(exported_key(host.key)),
-                    "is_visible": false,
-                })));
-                Some(links.identity)
-            }
-            None => None,
+            Some(id) => reference(Some(id)),
+            None if own => overlay(vault, &key("identities-of-host", host.id), json!({
+                "local_id": links.identity,
+                "label": "",
+                "username": host.username,
+                "password": host.password,
+                "ssh_key": reference(exported_key(host.key)),
+                "is_visible": false,
+            })),
+            None => Value::Null,
         };
         let settings = &host.settings;
         let mut config = overlay(vault, &key("sshConfigs-of-host", host.id), json!({
             "local_id": links.config,
             "port": host.port.unwrap_or(22),
-            "identity": reference(identity),
+            "identity": identity,
             "agent_forwarding": settings.agent_forwarding,
             "charset": settings.charset,
             "env_variables": settings.env.iter().map(|v| json!({"name": v.name, "value": v.value})).collect::<Vec<_>>(),
@@ -177,7 +211,6 @@ pub fn export(vault: &Vault, now: &str) -> Value {
         } else if let Some(fields) = config.as_object_mut() {
             fields.remove("startup_command");
         }
-        configs.push(config.clone());
         hosts.push(overlay(vault, &key("hosts", host.id), json!({
             "local_id": host.id,
             "label": host.label,
@@ -194,29 +227,38 @@ pub fn export(vault: &Vault, now: &str) -> Value {
             "ssh_config": config,
         })));
     }
-    // Group SSH configs are not edited here; they travel as they arrived.
-    for group in &vault.groups {
-        if let Some(config) = vault.portable.get(&key("sshConfigs-of-group", group.id)) {
-            configs.push(config.clone());
-        }
-    }
+    let mut groups: Vec<_> = vault.groups.iter().map(|group| {
+        let group_name = key("groups", group.id);
+        let stored = vault.portable.get(&group_name).and_then(|raw| raw.get("ssh_config"));
+        let config = if let Some(record) = vault.portable.get(&key("sshConfigs-of-group", group.id)) {
+            let mut record = record.clone();
+            if let Some(id) = stored.and_then(|config| config.get("local_id")) {
+                record["local_id"] = id.clone();
+            }
+            record
+        } else {
+            stored.cloned().unwrap_or(Value::Null)
+        };
+        overlay(vault, &group_name, json!({
+            "local_id": group.id,
+            "label": group.label,
+            "parent_group": reference(group.parent),
+            "ssh_config": config,
+        }))
+    }).collect();
+    let mut configs = Vec::new();
+    let set_id = |record: &mut Value, id: &Value| record["local_id"] = id.clone();
+    let group_configs = groups.iter_mut().zip(&vault.groups)
+        .filter(|(_, group)| vault.portable.contains_key(&key("sshConfigs-of-group", group.id)))
+        .map(|(group, _)| &mut group["ssh_config"]);
+    bind_records(&mut configs, group_configs, &mut new_id, set_id);
+    let hidden = hosts.iter_mut().map(|host| &mut host["ssh_config"]["identity"]).filter(|identity| identity["is_visible"] == false);
+    bind_records(&mut identities, hidden, &mut new_id, |identity, id| *identity = json!({"local_id": id}));
+    bind_records(&mut configs, hosts.iter_mut().map(|host| &mut host["ssh_config"]), &mut new_id, set_id);
+    out["groups"] = Value::Array(groups);
     out["identities"] = Value::Array(identities);
     out["sshConfigs"] = Value::Array(configs);
     out["hosts"] = Value::Array(hosts);
-    out["groups"] = vault
-        .groups
-        .iter()
-        .map(|g| {
-            let stored = vault.portable.get(&key("groups", g.id));
-            let config = vault.portable.get(&key("sshConfigs-of-group", g.id)).cloned();
-            overlay(vault, &key("groups", g.id), json!({
-                "local_id": g.id,
-                "label": g.label,
-                "parent_group": reference(g.parent),
-                "ssh_config": config.unwrap_or_else(|| stored.and_then(|s| s.get("ssh_config")).cloned().unwrap_or(Value::Null)),
-            }))
-        })
-        .collect();
     out["snippetPackages"] = vault
         .packages
         .iter()
@@ -819,6 +861,102 @@ mod tests {
         assert_eq!(export(&edited, NOW)["sshKeys"][0]["certificates"], json!([]));
         assert_eq!((again["snippetPackages"][0]["label"].as_str(), again["snippetPackages"][0]["analytics_id"].as_str()), (Some("tools"), Some("pkg")));
         assert_eq!(again["settings"]["settings_font_size"], 14);
+    }
+
+    #[test]
+    fn export_with_a_reserved_config_id() {
+        let mut vault = sample();
+        let id = export(&vault, NOW)["hosts"][0]["ssh_config"]["local_id"].as_u64().unwrap();
+        vault.portable.insert(key("sshConfigs-of-host", vault.hosts[1].id), json!({"local_id": id, "extension": "kept"}));
+
+        let snapshot = validate_snapshot(&export(&vault, NOW)).unwrap();
+        let first = &snapshot["hosts"][0]["ssh_config"];
+        let second = &snapshot["hosts"][1]["ssh_config"];
+        assert_ne!(first["local_id"], second["local_id"]);
+        assert_eq!(second["local_id"], id);
+        assert_eq!(second["extension"], "kept");
+        assert_eq!(first["port"], 2222);
+        assert_eq!(second["port"], 22);
+    }
+
+    #[test]
+    fn export_with_a_shared_config() {
+        let mut base = empty_snapshot(NOW);
+        base["sshConfigs"] = json!([{"local_id": "config", "port": 2222, "extension": "kept"}]);
+        base["hosts"] = json!([
+            {"local_id": "one", "label": "one", "ssh_config": {"local_id": "config"}},
+            {"local_id": "two", "label": "two", "ssh_config": {"local_id": "config"}}
+        ]);
+        let mut invalid = base.clone();
+        invalid["sshConfigs"] = json!([base["sshConfigs"][0], base["sshConfigs"][0]]);
+        assert!(validate_snapshot(&invalid).unwrap_err().contains("sshConfigs contains duplicate id"));
+        let base = validate_snapshot(&base).unwrap();
+        let mut vault = Vault::default();
+        import(&mut vault, &base, &Ids::new()).unwrap();
+
+        let snapshot = validate_snapshot(&export(&vault, NOW)).unwrap();
+        assert_eq!(snapshot["sshConfigs"].as_array().unwrap().len(), 1);
+        assert_eq!(snapshot["hosts"][0]["ssh_config"], snapshot["hosts"][1]["ssh_config"]);
+        assert_eq!(snapshot["hosts"][1]["ssh_config"]["extension"], "kept");
+
+        vault.hosts[0].port = Some(2223);
+        let snapshot = validate_snapshot(&export(&vault, NOW)).unwrap();
+        assert_eq!(snapshot["sshConfigs"].as_array().unwrap().len(), 2);
+        assert_ne!(snapshot["hosts"][0]["ssh_config"]["local_id"], snapshot["hosts"][1]["ssh_config"]["local_id"]);
+        assert_eq!(snapshot["hosts"][0]["ssh_config"]["port"], 2223);
+        assert_eq!(snapshot["hosts"][1]["ssh_config"]["port"], 2222);
+        assert_eq!(snapshot["hosts"][0]["ssh_config"]["extension"], "kept");
+    }
+
+    #[test]
+    fn shared_group_configs_keep_their_local_and_cloud_ids() {
+        let mut snapshot = empty_snapshot(NOW);
+        snapshot["sshConfigs"] = json!([{"local_id": "config", "port": 2200}]);
+        snapshot["groups"] = json!([
+            {"local_id": "one", "ssh_config": {"local_id": "config"}},
+            {"local_id": "two", "ssh_config": {"local_id": "config"}}
+        ]);
+        let mut vault = Vault::default();
+        let pairs = import(&mut vault, &validate_snapshot(&snapshot).unwrap(), &Ids::new()).unwrap();
+        let local = validate_snapshot(&export(&vault, NOW)).unwrap();
+        assert_eq!(local["sshConfigs"].as_array().unwrap().len(), 1);
+        assert_eq!(local["sshConfigs"][0]["local_id"], pairs["sshConfigs"][0][1]);
+        let cloud = crate::sync::to_sync_form(&local, &mut crate::sync::ids_from_import(&pairs));
+        assert_eq!(cloud["sshConfigs"], snapshot["sshConfigs"]);
+        for group in cloud["groups"].as_array().unwrap() {
+            assert_eq!(group["ssh_config"], snapshot["sshConfigs"][0]);
+        }
+    }
+
+    #[test]
+    fn new_hosts_on_the_cloud_keep_their_original_shared_credentials() {
+        let (url, _) = crate::cloud::tests::server();
+        let settings = crate::cloud::tests::config(&url);
+        let cloud = settings.validate().unwrap();
+        let mut base = empty_snapshot(NOW);
+        base["sshConfigs"] = json!([{"local_id": "config", "identity": {"local_id": "account"}}]);
+        base["identities"] = json!([{"local_id": "account", "is_visible": false, "username": "first", "password": "original"}]);
+        let host = |name: &str| json!({"local_id": name, "label": name, "ssh_config": {"local_id": "config"}});
+        base["hosts"] = json!([host("one"), host("two")]);
+        cloud.upload(&base, crate::cloud::Condition::Create).unwrap();
+        let mut vault = crate::self_cloud::fetch_new_vault(&settings).unwrap();
+        vault.cloud = Some(settings);
+        let (status, _) = crate::self_cloud::checked_preview(&vault).unwrap();
+        assert!(matches!(status, crate::self_cloud::Preview::Synced));
+        let client = vault.hosts.iter_mut().find(|host| host.label == "one").unwrap();
+        client.password = Some("changed".into());
+        let revision = cloud.fetch().unwrap().unwrap().revision.unwrap();
+        base["hosts"].as_array_mut().unwrap().push(host("three"));
+        cloud.upload(&base, crate::cloud::Condition::Revision(revision)).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let backups = crate::store::Store::new(dir.path().join("vault.bin"), [7; 32]).cloud_backups();
+        crate::self_cloud::sync(&mut vault, &backups).unwrap();
+        let logins = |vault: &Vault| vault.hosts.iter().map(|h| (h.label.clone(), h.password.clone().unwrap())).collect::<BTreeMap<_, _>>();
+        let expected: BTreeMap<_, _> = [("one", "changed"), ("two", "original"), ("three", "original")].map(|(h, p)| (h.to_owned(), p.to_owned())).into();
+        assert!(logins(&vault) == expected);
+        let fresh = crate::self_cloud::fetch_new_vault(vault.cloud.as_ref().unwrap()).unwrap();
+        assert!(logins(&fresh) == expected);
+        assert!(matches!(crate::self_cloud::checked_preview(&vault).unwrap().0, crate::self_cloud::Preview::Synced));
     }
 
     #[test]
