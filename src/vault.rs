@@ -451,6 +451,10 @@ impl Vault {
         self.groups.iter().filter(|g| g.parent == parent).collect()
     }
 
+    pub fn child_hosts(&self, parent: Option<GroupId>) -> Vec<&Host> {
+        self.hosts.iter().filter(|h| h.group == parent).collect()
+    }
+
     /// Hosts in `group` and all of its subgroups; `None` lists every host.
     pub fn hosts_under(&self, group: Option<GroupId>) -> Vec<&Host> {
         self.hosts.iter().filter(|h| group.is_none() || self.is_within(h.group, group)).collect()
@@ -768,20 +772,21 @@ impl Vault {
         self.breadcrumbs(Some(id)).iter().map(|g| g.label.as_str()).collect::<Vec<_>>().join(" / ")
     }
 
-    /// Removes a group with its subgroups and their hosts, as the legacy
-    /// "Remove a group … And these hosts" does. Returns the removed hosts.
-    pub fn remove_group(&mut self, id: GroupId) -> Vec<Host> {
-        let groups = self.subtree(id);
-        let (removed, kept): (Vec<Host>, Vec<Host>) =
-            std::mem::take(&mut self.hosts).into_iter().partition(|h| h.group.is_some_and(|g| groups.contains(&g)));
-        self.hosts = kept;
-        self.unlink_hosts(&removed.iter().map(|h| h.id).collect());
-        for id in &groups {
-            self.portable.remove(&format!("groups|{id}"));
-            self.portable.remove(&format!("sshConfigs-of-group|{id}"));
+    pub fn remove_group(&mut self, id: GroupId) {
+        let Some(index) = self.groups.iter().position(|g| g.id == id) else { return };
+        let parent = self.groups.remove(index).parent;
+        for group in &mut self.groups {
+            if group.parent == Some(id) {
+                group.parent = parent;
+            }
         }
-        self.groups.retain(|g| !groups.contains(&g.id));
-        removed
+        for host in &mut self.hosts {
+            if host.group == Some(id) {
+                host.group = None;
+            }
+        }
+        self.portable.remove(&format!("groups|{id}"));
+        self.portable.remove(&format!("sshConfigs-of-group|{id}"));
     }
 
     pub fn rule(&self, id: u64) -> Option<&ForwardingRule> {
@@ -1253,7 +1258,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn groups_move_without_cycles_and_remove_with_their_hosts() {
+    fn removing_a_group_ungroups_its_hosts_and_promotes_its_children() {
         let mut v = vault();
         assert_eq!(v.subtree(1), [1, 3]);
         let choices: Vec<GroupId> = v.parent_choices(1).iter().map(|g| g.id).collect();
@@ -1261,10 +1266,14 @@ pub(crate) mod tests {
         assert_eq!(v.group_path(3), "work / Ugoloc");
         v.save_group(Group { id: 3, label: "Ugoloc".into(), parent: Some(2) });
         assert_eq!(v.group_path(3), "private / Ugoloc");
-        let removed: Vec<HostId> = v.remove_group(2).iter().map(|h| h.id).collect();
-        assert_eq!(removed, [10, 12]);
-        assert!(v.group(2).is_none() && v.group(3).is_none());
-        assert_eq!(v.hosts.iter().map(|h| h.id).collect::<Vec<_>>(), [11, 13]);
+        v.save_group(Group { id: 2, label: "private".into(), parent: Some(1) });
+        let mut expected = v.hosts.clone();
+        expected.iter_mut().find(|h| h.id == 10).unwrap().group = None;
+        v.remove_group(2);
+        assert!(v.group(2).is_none());
+        assert_eq!(v.group(3).unwrap().parent, Some(1));
+        assert_eq!(v.hosts, expected);
+        assert_eq!(labels(v.child_hosts(None)), ["Termian", "loose"]);
     }
 
     #[test]
@@ -1284,15 +1293,22 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn root_lists_top_level_groups_and_every_host() {
+    fn root_lists_top_level_groups_and_ungrouped_hosts() {
         let v = vault();
         let groups: Vec<_> = v.child_groups(None).iter().map(|g| g.label.as_str()).collect();
         assert_eq!(groups, ["work", "private"]);
-        assert_eq!(v.hosts_under(None).len(), 4);
+        assert_eq!(labels(v.child_hosts(None)), ["loose"]);
     }
 
     #[test]
-    fn group_lists_hosts_of_its_subgroups_too() {
+    fn group_lists_only_its_direct_hosts() {
+        let v = vault();
+        assert_eq!(labels(v.child_hosts(Some(1))), ["Office VPN"]);
+        assert_eq!(labels(v.child_hosts(Some(3))), ["Ugoloc Prod"]);
+    }
+
+    #[test]
+    fn hosts_under_includes_subgroups() {
         let v = vault();
         assert_eq!(labels(v.hosts_under(Some(1))), ["Office VPN", "Ugoloc Prod"]);
         assert_eq!(labels(v.hosts_under(Some(3))), ["Ugoloc Prod"]);

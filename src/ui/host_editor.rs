@@ -465,7 +465,12 @@ impl Shell {
         let result = if busy {
             Err(tr("Wait for synchronization to finish before moving the host.").into())
         } else {
-            self.vaults.move_host(&mut self.vault, editor.host.clone(), choice.destination)
+            let parked = window.root::<crate::VaultWindow>().flatten()
+                .and_then(|root| root.read(cx).parked.get(&choice.destination).cloned());
+            match parked {
+                Some(shell) => shell.update(cx, |shell, _| self.vaults.move_host(&mut self.vault, editor.host.clone(), choice.destination, Some(&mut shell.vault))),
+                None => self.vaults.move_host(&mut self.vault, editor.host.clone(), choice.destination, None),
+            }
         };
         match result {
             Ok(()) => {

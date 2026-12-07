@@ -691,8 +691,8 @@ impl TerminalView {
         }
         cx.stop_propagation();
         let mut buffer = [0; 4];
-        let (mods, typed) = terminal_key_parts(keystroke, self.settings.option_is_meta, &mut buffer);
-        if let Some(bytes) = self.terminal.key_input(&keystroke.key, typed, mods, self.ctrl_h_backspace) {
+        let (key, mods, typed) = terminal_key_parts(keystroke, self.settings.option_is_meta, &mut buffer);
+        if let Some(bytes) = self.terminal.key_input(key, typed, mods, self.ctrl_h_backspace) {
             self.selection_drag = None;
             self.terminal.scroll(i32::MIN / 2);
             self.terminal.clear_selection();
@@ -1418,8 +1418,18 @@ fn terminal_key_parts<'a>(
     key: &'a gpui::Keystroke,
     option_is_meta: bool,
     buffer: &'a mut [u8; 4],
-) -> (Modifiers, Option<&'a str>) {
+) -> (&'a str, Modifiers, Option<&'a str>) {
     let mods = key.modifiers;
+    if cfg!(target_os = "macos") && matches!(key.key.as_str(), "left" | "right") && !mods.control && !mods.function {
+        let shift = mods.shift;
+        if mods.alt && !mods.platform {
+            return (&key.key, Modifiers { control: true, alt: false, shift }, None);
+        }
+        if mods.platform && !mods.alt {
+            let edge = if key.key == "left" { "home" } else { "end" };
+            return (edge, Modifiers { control: false, alt: false, shift }, None);
+        }
+    }
     let mut chars = key.key.chars();
     let single = chars.next().filter(|_| chars.next().is_none());
     let character = single.is_some() || key.key == "space";
@@ -1434,7 +1444,7 @@ fn terminal_key_parts<'a>(
         }
         _ => key.key_char.as_deref(),
     };
-    (Modifiers { control: mods.control, alt: meta, shift: mods.shift }, typed)
+    (&key.key, Modifiers { control: mods.control, alt: meta, shift: mods.shift }, typed)
 }
 
 fn terminal_button(button: MouseButton) -> Option<TerminalButton> {
@@ -1463,6 +1473,17 @@ mod tests {
             ("win-b", Some("b"), b"\x1bb"),
             ("cmd-shift-f", None, b"\x1bF"),
             ("cmd-ctrl-x", None, b"\x1b\x18"),
+            ("ctrl-left", None, b"\x1b[1;5D"),
+            ("ctrl-right", None, b"\x1b[1;5C"),
+            #[cfg(target_os = "macos")]
+            ("alt-left", None, b"\x1b[1;5D"),
+            #[cfg(target_os = "macos")]
+            ("alt-right", None, b"\x1b[1;5C"),
+            #[cfg(target_os = "macos")]
+            ("cmd-left", None, b"\x1b[H"),
+            #[cfg(target_os = "macos")]
+            ("cmd-right", None, b"\x1b[F"),
+            #[cfg(not(target_os = "macos"))]
             ("cmd-left", None, b"\x1b[1;3D"),
             ("fn-shift-b", None, b"B"),
             ("x", Some("ч"), "ч".as_bytes()),
@@ -1471,8 +1492,8 @@ mod tests {
             let mut key = gpui::Keystroke::parse(name).unwrap();
             key.key_char = text.map(str::to_owned);
             let mut buffer = [0; 4];
-            let (mods, typed) = terminal_key_parts(&key, true, &mut buffer);
-            assert_eq!(terminal.key_input(&key.key, typed, mods, false).as_deref(), Some(expected), "{name}");
+            let (name_in_pty, mods, typed) = terminal_key_parts(&key, true, &mut buffer);
+            assert_eq!(terminal.key_input(name_in_pty, typed, mods, false).as_deref(), Some(expected), "{name}");
         }
     }
 

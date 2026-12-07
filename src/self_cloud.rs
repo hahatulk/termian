@@ -106,7 +106,6 @@ fn collection_label(kind: &str, n: usize) -> &'static str {
         "snippets" => ["Сниппет", "Сниппета", "Сниппетов"],
         "snippetPackages" => ["Пакет сниппетов", "Пакета сниппетов", "Пакетов сниппетов"],
         "portForwardingRules" => ["Проброс портов", "Правила проброса портов", "Правил проброса портов"],
-        "knownHosts" => ["Известный хост", "Известных хоста", "Известных хостов"],
         "sshConfigs" => ["SSH-конфигурация", "SSH-конфигурации", "SSH-конфигураций"],
         "telnetConfigs" => ["Telnet-конфигурация", "Telnet-конфигурации", "Telnet-конфигураций"],
         "proxies" => ["Прокси", "Прокси", "Прокси"],
@@ -602,6 +601,37 @@ mod tests {
         local.cloud = Some(next);
         let backups = tempfile::tempdir().unwrap();
         assert_eq!(sync(&mut local, &test_backups(backups.path())).unwrap(), "Данные уже синхронизированы");
+    }
+
+    #[test]
+    fn known_hosts_stay_local_during_merge_upload_and_download() {
+        let (url, _) = cloud::tests::server();
+        let dir = tempfile::tempdir().unwrap();
+        let backups = test_backups(dir.path());
+        let mut local = vault(&url, &["web"]);
+        let trusted = vec![crate::vault::KnownHost { id: 7, host: "local.example".into() }];
+        local.known_hosts = trusted.clone();
+        let config = local.cloud.clone().unwrap();
+        let client = config.validate().unwrap();
+
+        let mut remote = sync::empty_snapshot("now");
+        remote["knownHosts"] = serde_json::json!([{"local_id": 8, "hostname": "remote.example"}]);
+        client.upload(&remote, Condition::Create).unwrap();
+        assert!(fetch_new_vault(&config).unwrap().known_hosts.is_empty());
+
+        sync(&mut local, &backups).unwrap();
+        assert_eq!(local.known_hosts, trusted);
+        let mut remote = client.fetch().unwrap().unwrap();
+        assert_eq!(remote.snapshot["knownHosts"], serde_json::json!([]));
+        assert_eq!(remote.snapshot["hosts"][0]["label"], "web");
+
+        remote.snapshot["knownHosts"] = serde_json::json!([{"local_id": 9, "hostname": "other.example"}]);
+        client.upload(&remote.snapshot, Condition::Revision(remote.revision.unwrap())).unwrap();
+        assert_eq!(preview(&local).unwrap(), Preview::Synced);
+        download(&mut local, &backups).unwrap();
+        assert_eq!(local.known_hosts, trusted);
+        upload(&mut local).unwrap();
+        assert_eq!(client.fetch().unwrap().unwrap().snapshot["knownHosts"], serde_json::json!([]));
     }
 
     #[test]

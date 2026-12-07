@@ -53,6 +53,8 @@ public final class MainActivity extends Activity {
     private LinearLayout root, titleBar, body, hosts, console, drawerRows;
     private ScrollView drawerPanel;
     private TextView pageTitle;
+    private android.widget.HorizontalScrollView tabStrip;
+    private LinearLayout tabButtons;
     private View drawerButton, settingsBack;
     private MobileSettings settings;
     private MobileThemes themePicker;
@@ -64,6 +66,8 @@ public final class MainActivity extends Activity {
     private int widthDp;
     private MobileVault vault;
     private MobileFiles files;
+    private final java.util.Map<String,MobileFiles> backgroundFiles=new java.util.HashMap<>();
+    private boolean backgroundConnections;
     private MobileUpdates updates;
     TermianStyle style;
     private JSONArray tabs = new JSONArray();
@@ -253,6 +257,13 @@ public final class MainActivity extends Activity {
         pageTitle.setEllipsize(android.text.TextUtils.TruncateAt.END);
         titleBar.addView(pageTitle,new LinearLayout.LayoutParams(0,-2,1));
 
+        tabStrip=new android.widget.HorizontalScrollView(this);
+        tabStrip.setHorizontalScrollBarEnabled(false);
+        tabButtons=new LinearLayout(this);
+        tabButtons.setGravity(Gravity.CENTER_VERTICAL);
+        tabStrip.addView(tabButtons);
+        titleBar.addView(tabStrip,new LinearLayout.LayoutParams(0,-1,1));
+
         body=new LinearLayout(this);
         root.addView(body,new LinearLayout.LayoutParams(-1,0,1));
         hosts=column();
@@ -299,6 +310,16 @@ public final class MainActivity extends Activity {
 
     private void arrange() {
         body.removeAllViews();
+        if (page.equals("vault") && wide && (hostEditor==null || widthDp>=1100)) {
+            ScrollView sidebar=new ScrollView(this);
+            sidebar.setBackgroundColor(TermianStyle.SIDEBAR);
+            LinearLayout items=column();
+            items.setPadding(dp(8),dp(8),dp(8),dp(8));
+            drawerEntry(items,"vaults",vaultName,false,this::switchVault,null);
+            vault.addSections(items,true);
+            sidebar.addView(items);
+            body.addView(sidebar,new LinearLayout.LayoutParams(dp(192),-1));
+        }
         if (page.equals("settings")) {
             body.addView(settings.view(),new LinearLayout.LayoutParams(-1,-1));
         } else if (page.equals("terminal")) {
@@ -313,7 +334,7 @@ public final class MainActivity extends Activity {
                 body.addView(hostEditor,new LinearLayout.LayoutParams(dp(420),-1));
             } else body.addView(hostEditor,new LinearLayout.LayoutParams(-1,-1));
         } else {
-            body.addView(hosts,new LinearLayout.LayoutParams(-1,-1));
+            body.addView(hosts,new LinearLayout.LayoutParams(0,-1,1));
         }
     }
 
@@ -365,6 +386,30 @@ public final class MainActivity extends Activity {
             }
         }
         pageTitle.setText(title);
+        boolean showTabs=wide && !inSettings;
+        tabStrip.setVisibility(showTabs ? View.VISIBLE : View.GONE);
+        pageTitle.setVisibility(showTabs ? View.GONE : View.VISIBLE);
+        if(showTabs) {
+            tabButtons.removeAllViews();
+            addTab("vaults",text("Vaults"),page.equals("vault"),() -> page("vault"));
+            addTab("sftp","SFTP",page.equals("sftp"),() -> page("sftp"));
+            for(int i=0;i<tabs.length();i++) {
+                JSONObject tab=tabs.optJSONObject(i);
+                if(tab==null) continue;
+                String id=tab.optString("id");
+                addTab("terminal",tab.optString("label"),page.equals("terminal") && tabId.equals(id),() -> selectTab(id));
+            }
+            addTab("plus",text("New Tab"),page.equals("new"),this::newLauncher);
+        }
+    }
+
+    private void addTab(String icon,String label,boolean selected,Runnable select) {
+        View tab=style.tool(icon,label,selected ? TermianStyle.ACTIVE : TermianStyle.BAR,select);
+        tab.setSelected(selected);
+        tabButtons.addView(tab,new LinearLayout.LayoutParams(-2,dp(48)));
+        if(selected) tab.post(() -> {
+            if(tab.getParent()==tabButtons) tab.requestRectangleOnScreen(new android.graphics.Rect(0,0,tab.getWidth(),tab.getHeight()),true);
+        });
     }
 
     private void openDrawer() {
@@ -467,7 +512,7 @@ public final class MainActivity extends Activity {
 
     private void switchVault() {
         if(files!=null && !files.canSwitchVault()) {
-            toast(text("Close SFTP and finish file operations before switching Vaults."));
+            toast(text("Finish the file operation before switching Vaults."));
             return;
         }
         if (syncing) { toast(text("Cloud operation in progress.")); return; }
@@ -545,7 +590,7 @@ public final class MainActivity extends Activity {
             .setNegativeButton(text("Cancel"),null).setPositiveButton(text("Create Vault"),null).show();
         dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(view -> {
             if(files!=null && !files.canSwitchVault()) {
-                toast(text("Close SFTP and finish file operations before switching Vaults."));
+                toast(text("Finish the file operation before switching Vaults."));
                 return;
             }
             if(changeVault(call("vaultCreate","name",value(name)))) dialog.dismiss();
@@ -553,20 +598,28 @@ public final class MainActivity extends Activity {
     }
 
     private boolean changeVault(JSONObject result) {
+        if(result.optBoolean("unchanged")) return true;
         if(result.has("error")) { toast(result.optString("error")); return false; }
         vaultName=result.optString("vaultName");
         pendingNetwork=null;
         hostEditor=null;
         hostEdited=null;
-        tabs=new JSONArray();
-        tabId="";
-        secondaryId="";
-        broadcasting=false;
+        if(files.polling) backgroundFiles.put(result.optString("previous"),files);
+        tabs=result.optJSONArray("tabs");
+        tabId=fieldValue(result,"selected");
+        secondaryId=fieldValue(result,"secondary");
+        broadcasting=result.optBoolean("broadcast");
+        backgroundConnections=result.optBoolean("background");
+        active=!tabId.isEmpty();
+        setControl(false);
+        updateTerminalTab();
         terminal.clear();
         secondaryTerminal.clear();
         vault=new MobileVault(this);
         applyTerminalSettings(call("terminalSettings"));
-        files.refreshChooser();
+        vault.forwarding=result.optBoolean("forwarding");
+        files=backgroundFiles.remove(result.optString("vaultId"));
+        if(files==null) files=new MobileFiles(this);
         page("vault");
         return true;
     }
@@ -804,7 +857,7 @@ public final class MainActivity extends Activity {
     private final Runnable poll = new Runnable() {
         @Override public void run() {
             if (!visible || !opened || locked) return;
-            if (active || syncing || files.polling || vault.forwarding) {
+            if (active || backgroundConnections || syncing || files.polling || vault.forwarding) {
                 JSONObject info = call("poll");
                 JSONArray now = info.optJSONArray("tabs");
                 if (now != null && !tabs.toString().equals(now.toString())) {

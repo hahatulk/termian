@@ -635,7 +635,7 @@ mod tests {
     }
 
     #[test]
-    fn group_removal_unlinks_hosts_and_local_panes_still_export() {
+    fn ungrouped_hosts_keep_their_references_in_the_snapshot() {
         let mut vault = sample();
         vault.foreign = json!({"workspaceTemplates": [{"local_id": 50, "label": "mixed", "workspaceTerminals": [
             {"protocol": "local"}, {"protocol": "ssh", "host": {"local_id": 5}}
@@ -644,12 +644,14 @@ mod tests {
         invalid["workspaceTemplates"][0]["workspaceTerminals"][0]["protocol"] = json!("ssh");
         assert!(validate_snapshot(&invalid).is_err());
         validate_snapshot(&export(&vault, NOW)).unwrap();
-        assert_eq!(vault.remove_group(1).len(), 2);
-        assert!(vault.rules[0].host.is_none());
-        assert!(vault.snippets[0].targets.is_empty());
+        vault.remove_group(2);
+        assert_eq!(vault.rules[0].host, Some(5));
+        assert_eq!(vault.snippets[0].targets, [5, 6]);
         let snapshot = validate_snapshot(&export(&vault, NOW)).unwrap();
-        assert_eq!(snapshot["workspaceTemplates"][0]["workspaceTerminals"].as_array().unwrap().len(), 1);
-        assert_eq!(snapshot["workspaceTemplates"][0]["workspaceTerminals"][0]["protocol"], "local");
+        let hosts = snapshot["hosts"].as_array().unwrap();
+        assert_eq!(hosts.len(), 2);
+        assert!(hosts.iter().all(|h| h["group"].is_null()));
+        assert_eq!(snapshot["workspaceTemplates"][0]["workspaceTerminals"][1]["host"]["local_id"], 5);
     }
 
     #[test]

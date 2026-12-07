@@ -166,7 +166,7 @@ impl App {
             return Ok(self.lists());
         }
         if op == "openLog" {
-            if self.sessions.len() >= 12 {
+            if self.session_count() >= 12 {
                 return Err("Close a terminal tab before opening another.".into());
             }
             let id = id()?;
@@ -259,7 +259,7 @@ impl App {
             if targets.is_empty() {
                 return Err("No available terminals in this workspace.".into());
             }
-            if targets.len() + self.sessions.len() > 12 {
+            if targets.len() + self.session_count() > 12 {
                 return Err("Close terminal tabs before opening this workspace.".into());
             }
             let mut opened = Vec::new();

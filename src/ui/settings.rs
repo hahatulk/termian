@@ -9,7 +9,7 @@ use std::path::PathBuf;
 
 use gpui::{
     anchored, div, prelude::*, px, rgb, rgba, size, svg, App, Bounds, Context, Corner, Div, Entity, FocusHandle, FontWeight, KeyDownEvent, MouseButton, PathPromptOptions, Pixels, Point, SharedString, Stateful, Subscription,
-    TitlebarOptions, Window, WindowBounds, WindowHandle, WindowOptions,
+    TitlebarOptions, Window, WindowBounds, WindowOptions,
 };
 use termian_native::self_cloud::{self, Status};
 use termian_native::session_log::{self, PERIODS};
@@ -35,7 +35,7 @@ pub(super) const MUTED: u32 = 0x9ea5b3;
 
 pub struct SettingsWindow {
     pub(super) shell: Entity<Shell>,
-    main: WindowHandle<Shell>,
+    main: crate::MainWindow,
     pub tab: Tab,
     pub(super) focus: FocusHandle,
     /// «Логи сессий»: the period waiting for confirmation (index in [`PERIODS`]).
@@ -185,7 +185,7 @@ impl Shell {
     }
 }
 
-pub fn install_actions(main: WindowHandle<Shell>, cx: &mut App) {
+pub fn install_actions(main: crate::MainWindow, cx: &mut App) {
     cx.on_action(move |_: &OpenSettings, cx| {
         cx.defer(move |cx| {
             let _ = main.update(cx, |shell, _, cx| shell.open_settings(None, cx));
@@ -205,7 +205,7 @@ pub fn install_actions(main: WindowHandle<Shell>, cx: &mut App) {
     cx.on_action(move |_: &OpenFileAccess, cx| {
         let file_access = file_access.clone();
         cx.defer(move |cx| {
-            if main.read(cx).is_ok_and(|shell| !shell.privacy_locked()) {
+            if main.0.read(cx).is_ok_and(|root| !root.active.read(cx).privacy_locked()) {
                 super::file_access::open(&file_access, cx);
             }
         });

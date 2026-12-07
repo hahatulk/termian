@@ -46,7 +46,7 @@ final class MobileFiles {
         refreshChooser();
     }
 
-    boolean canSwitchVault() { return !documentBusy && !polling; }
+    boolean canSwitchVault() { return !documentBusy; }
 
     boolean documentOperation() { return documentBusy; }
 

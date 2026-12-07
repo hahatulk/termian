@@ -1,7 +1,3 @@
-//! New Group / Group Details: the legacy group slider (General: Label and
-//! Parent Group), the group card's right-click menu, the "New Group" item
-//! under NEW HOST, and "Remove a group" with the hosts that go with it.
-
 use termian_native::language::text as tr;
 use gpui::{div, prelude::*, px, rgb, svg, AnyElement, Context, Div, FontWeight, KeyDownEvent, MouseButton, MouseDownEvent, Pixels, Point, Window};
 use termian_native::theme;
@@ -11,7 +7,7 @@ use super::pointer::PointerFeedback;
 use super::assets::icon;
 use super::dialog::{self, Key, Kind};
 use super::host_editor::{card, field_box, menu_panel, menu_row};
-use super::hosts::{host_tile, tile};
+use super::hosts::tile;
 use super::text_input::{self, Mode};
 use crate::Shell;
 
@@ -67,6 +63,9 @@ impl Shell {
 
     fn remove_group(&mut self, id: GroupId, cx: &mut Context<Self>) {
         self.vault.remove_group(id);
+        if let Some(editor) = self.host_editor.as_mut().filter(|e| e.host.group == Some(id)) {
+            editor.host.group = None;
+        }
         self.save_vault();
         if self.group.is_some_and(|g| self.vault.group(g).is_none()) {
             self.group = None;
@@ -95,40 +94,12 @@ impl Shell {
         cx.notify();
     }
 
-    /// "Remove a group": the group, then "And these hosts:" when it has any.
     fn remove_group_card(&self, id: GroupId, close: gpui::Stateful<Div>, cx: &mut Context<Self>) -> Div {
         let Some(group) = self.vault.group(id) else { return div() };
-        let groups = self.vault.subtree(id);
-        let hosts: Vec<_> = self.vault.hosts.iter().filter(|h| h.group.is_some_and(|g| groups.contains(&g))).collect();
-        let row = |tile: Div, title: String, subtitle: String| {
-            div()
-                .flex()
-                .items_center()
-                .gap_3()
-                .py(px(10.))
-                .child(tile)
-                .child(div().flex().flex_col().child(div().text_color(rgb(theme::TEXT)).child(title)).child(div().text_xs().text_color(rgb(theme::TEXT_MUTED)).child(subtitle)))
-        };
-        let count = self.vault.hosts_under(Some(id)).len();
-        let mut body = div()
-            .id("remove-group-list")
-            .max_h(px(390.))
-            .overflow_y_scroll()
-            .flex()
-            .flex_col()
-            .child(tr("You are going to remove this group:"))
-            .child(row(tile("group", theme::TILE_BLUE), group.label.clone(), format!("{count} {}", if count == 1 { tr("Host") } else { tr("Hosts") })));
-        if !hosts.is_empty() {
-            body = body
-                .child(div().pt(px(15.)).child(if hosts.len() == 1 { tr("And this host:") } else { tr("And these hosts:") }))
-                .children(hosts.into_iter().map(|h| row(host_tile(h), h.display_label().to_owned(), h.subtitle())));
-        }
-        let title = match count {
-            0 => tr("Remove a group").to_owned(),
-            1 => tr("Remove a group and a host").to_owned(),
-            n => format!("Remove a group and {n} hosts"),
-        };
-        dialog::card(&title, false, close, div().child(body), vec![dialog::button("remove-group-confirm", tr("Remove"), Kind::Error, false)
+        let body = div().flex().flex_col().gap_3()
+            .child(div().flex().items_center().gap_3().child(tile("group", theme::TILE_BLUE)).child(group.label.clone()))
+            .child(tr("Hosts in this group will move to the ungrouped list. Subgroups will move up one level."));
+        dialog::card(tr("Remove a group"), false, close, body, vec![dialog::button("remove-group-confirm", tr("Remove"), Kind::Error, false)
             .on_click(cx.listener(move |shell, _, _, cx| shell.remove_group(id, cx)))
             .into_any_element()])
     }

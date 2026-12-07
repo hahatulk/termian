@@ -143,14 +143,6 @@ impl Shell {
             cx.notify();
             return;
         }
-        if !self.workspaces.is_empty() || self.rules.is_running()
-            || [Side::Left, Side::Right].into_iter().any(|side| self.sftp.remote(side).is_some())
-            || !self.sftp.actions.edits.is_empty() || !self.sftp.actions.resolving.is_empty()
-        {
-            picker.error = Some(tr("Close sessions and SFTP, finish file edits, and stop port forwarding before switching Vaults.").into());
-            cx.notify();
-            return;
-        }
         if cloud_busy || self.log_read_pending || matches!(self.update.status.state, State::Checking | State::Downloading) {
             picker.error = Some(tr("Wait for the current operation to finish before switching Vaults.").into());
             cx.notify();
@@ -168,16 +160,44 @@ impl Shell {
         self.close_vault_picker(window, cx);
         let settings = self.settings_window.take();
         let update = std::mem::take(&mut self.update);
-        window.defer(cx, move |window, cx| {
-            if let Some(settings) = settings {
-                let _ = settings.update(cx, |_, window, _| window.remove_window());
+        let main = self.main_window.take().expect("active Vault window");
+        self.privacy = Default::default();
+        let retain = !self.workspaces.is_empty() || self.rules.is_running()
+            || [Side::Left, Side::Right].into_iter().any(|side| self.sftp.side(side).remote.is_some())
+            || !self.sftp.actions.edits.is_empty() || !self.sftp.actions.resolving.is_empty();
+        let old = self.vaults.selected();
+        let root = window.root::<crate::VaultWindow>().flatten().expect("active Vault window");
+        if let Some(settings) = settings {
+            let _ = settings.update(cx, |_, window, _| window.remove_window());
+        }
+        root.update(cx, |root, cx| {
+            let returning = root.parked.remove(&vaults.selected());
+            if retain {
+                root.parked.insert(old, root.active.clone());
             }
-            let next = window.replace_root(cx, |_, cx| {
-                let mut shell = Shell::new(vaults, store, vault, cx);
-                shell.update = update;
-                shell
-            });
-            crate::init_main(&next, window, cx);
+            vaults.set_open_elsewhere(root.parked.keys().copied());
+            root.active = if let Some(next) = returning {
+                next.update(cx, |shell, cx| {
+                    shell.vaults = vaults;
+                    shell.vault = vault;
+                    shell.main_window = Some(main);
+                    shell.update = update;
+                    shell.install_privacy(window, cx);
+                    shell.start_updates(cx);
+                    shell.focus_active_tab(window, cx);
+                    cx.notify();
+                });
+                next
+            } else {
+                let next = cx.new(|cx| {
+                    let mut shell = Shell::new(vaults, store, vault, cx);
+                    shell.update = update;
+                    shell
+                });
+                crate::init_main(&next, window, cx);
+                next
+            };
+            cx.notify();
         });
     }
 

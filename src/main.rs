@@ -35,6 +35,26 @@ const WINDOW_CONTROLS_INSET: f32 = 12.;
 
 use termian_native::vault_set::VaultSet;
 
+struct VaultWindow {
+    active: gpui::Entity<Shell>,
+    parked: HashMap<uuid::Uuid, gpui::Entity<Shell>>,
+}
+
+impl Render for VaultWindow {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        self.active.clone()
+    }
+}
+
+#[derive(Clone, Copy)]
+struct MainWindow(gpui::WindowHandle<VaultWindow>);
+
+impl MainWindow {
+    fn update(self, cx: &mut App, f: impl FnOnce(&mut Shell, &mut Window, &mut Context<Shell>)) {
+        let _ = self.0.update(cx, |root, window, cx| root.active.update(cx, |shell, cx| f(shell, window, cx)));
+    }
+}
+
 pub struct Shell {
     tabs: Tabs,
     vault: Vault,
@@ -103,7 +123,7 @@ pub struct Shell {
     app_menu: Option<ui::settings::AppMenu>,
     app_menu_focus: FocusHandle,
     update: ui::update::UpdateState,
-    main_window: Option<gpui::WindowHandle<Shell>>,
+    main_window: Option<MainWindow>,
     /// Bundled terminal fonts already given to the text system.
     loaded_fonts: std::collections::HashSet<&'static str>,
     settings_window: Option<gpui::WindowHandle<ui::settings::SettingsWindow>>,
@@ -789,7 +809,7 @@ impl Render for VaultStartup {
 
 fn init_main(shell: &gpui::Entity<Shell>, window: &mut Window, cx: &mut App) {
     let focus = shell.update(cx, |shell, cx| {
-        shell.main_window = window.window_handle().downcast();
+        shell.main_window = window.window_handle().downcast().map(MainWindow);
         cx.on_app_quit(|shell, _| {
             shell.sftp.actions.edits.discard_all();
             async {}
@@ -821,13 +841,14 @@ fn open_main_window(vaults: VaultSet, store: Store, vault: Vault, cx: &mut App) 
             ui::assets::set_window_icon(window);
             let shell = cx.new(|cx| Shell::new(vaults, store, vault, cx));
             init_main(&shell, window, cx);
-            shell
+            cx.new(|_| VaultWindow { active: shell, parked: HashMap::new() })
         },
     )
     .expect("failed to open the main window");
-    let _ = main.update(cx, |shell, _, _| shell.main_window = Some(main));
+    let main = MainWindow(main);
+    main.update(cx, |shell, _, _| shell.main_window = Some(main));
     ui::settings::install_actions(main, cx);
-    if let Ok(settings) = main.read(cx).map(|shell| shell.vault.shortcuts.clone()) {
+    if let Ok(settings) = main.0.read(cx).map(|root| root.active.read(cx).vault.shortcuts.clone()) {
         ui::shortcut_actions::bind(&settings, cx);
     }
     cx.activate(true);

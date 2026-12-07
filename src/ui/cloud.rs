@@ -404,6 +404,7 @@ impl Shell {
     /// Silent: it never touches the sync status or the header badges. It
     /// follows the hourly auto-sync switch, as the legacy backup does.
     fn backup_logs(&mut self, cx: &mut Context<Self>) {
+        if self.main_window.is_none() { return; }
         let state = &self.cloud;
         if state.dialog.as_ref().is_some_and(|d| d.busy && matches!(d.body, Body::Config(_)))
             || state.running || state.logs_running || state.logs_unsupported || state.logs_paused_until.is_some_and(|t| std::time::Instant::now() < t) {
@@ -446,6 +447,7 @@ impl Shell {
 
     /// Hourly merge sync.
     fn auto_sync(&mut self, cx: &mut Context<Self>) {
+        if self.main_window.is_none() { return; }
         let enabled = self.vault.cloud.as_ref().is_some_and(|c| c.auto_sync) && configured(&self.vault);
         if !enabled || self.cloud.header.paused() || self.cloud.running || self.cloud.logs_running || self.cloud.dialog.is_some() {
             return;
@@ -455,6 +457,7 @@ impl Shell {
 
     /// Read-only comparison; `for_dialog` also fills an open dialog's panel.
     pub fn check_cloud(&mut self, for_dialog: bool, cx: &mut Context<Self>) {
+        if self.main_window.is_none() { return; }
         if self.cloud.running {
             return;
         }

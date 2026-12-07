@@ -71,6 +71,7 @@ enum PickerUpdate {
 }
 
 struct App {
+    parked: BTreeMap<uuid::Uuid, App>,
     store: Store,
     vaults: VaultSet,
     remote_entries: Vec<VaultEntry>,
@@ -127,7 +128,12 @@ impl App {
             std::time::SystemTime::now(),
             crate::session_log::RETENTION,
         );
-        Ok(Self {
+        Ok(Self::for_vault(vaults, store, vault, root))
+    }
+
+    fn for_vault(vaults: VaultSet, store: Store, vault: Vault, root: PathBuf) -> Self {
+        Self {
+            parked: BTreeMap::new(),
             store,
             vaults,
             remote_entries: Vec::new(),
@@ -146,7 +152,7 @@ impl App {
             ticket: None,
             log_download: None,
             size: (40, 24),
-        })
+        }
     }
 
     fn list_vaults(&self) -> Value {
@@ -158,9 +164,6 @@ impl App {
 
     fn can_switch_vault(&self) -> Result<(), String> {
         use crate::language::text as tr;
-        if !self.sessions.is_empty() || self.files.is_some() || !self.forwards.is_empty() {
-            return Err(tr("Close sessions and SFTP, and stop port forwarding before switching Vaults.").into());
-        }
         if self.sync.is_some() || self.cloud_check.is_some() || self.log_download.is_some() {
             return Err(tr("Wait for the current operation to finish before switching Vaults.").into());
         }
@@ -181,7 +184,7 @@ impl App {
 
     fn select_vault(&mut self, id: uuid::Uuid) -> Result<Value, String> {
         if id == self.vaults.selected() {
-            return Ok(json!({"vaultName":self.vaults.selected_name()}));
+            return Ok(json!({"unchanged":true}));
         }
         if self.vaults.entries().iter().any(|e| e.id == id) {
             return self.change_vault(Destination::Existing(id));
@@ -212,16 +215,36 @@ impl App {
 
     fn change_vault(&mut self, dest: Destination<'_>) -> Result<Value, String> {
         self.can_switch_vault()?;
-        let (store, vault) = self.vaults.select(&self.vault, dest)?;
+        let old = self.vaults.selected();
+        let mut vaults = self.vaults.clone();
+        let (store, vault) = vaults.select(&self.vault, dest)?;
+        let id = vaults.selected();
+        let root = store.path().parent().ok_or("Invalid Vault path.")?.to_owned();
         self.cancel_picker();
-        self.root = store.path().parent().ok_or("Invalid Vault path.")?.to_owned();
-        self.store = store;
-        self.vault = vault;
-        self.ticket = None;
-        self.selected = None;
-        self.secondary = None;
-        self.broadcast = false;
-        Ok(json!({"vaultName": self.vaults.selected_name()}))
+        let mut parked = std::mem::take(&mut self.parked);
+        let returning = parked.remove(&id);
+        let next = if let Some(mut app) = returning {
+            app.vault = vault;
+            app.vaults = vaults;
+            app.ticket = None;
+            app.redraw_panes();
+            app
+        } else {
+            Self::for_vault(vaults, store, vault, root)
+        };
+        let previous = std::mem::replace(self, next);
+        if !previous.sessions.is_empty() || previous.files.is_some() || !previous.forwards.is_empty() {
+            parked.insert(old, previous);
+        }
+        self.vaults.set_open_elsewhere(parked.keys().copied());
+        self.parked = parked;
+        let mut state = self.tab_state();
+        state["vaultName"] = json!(self.vaults.selected_name());
+        state["previous"] = json!(old);
+        state["vaultId"] = json!(id);
+        state["background"] = json!(!self.parked.is_empty());
+        state["forwarding"] = json!(!self.forwards.is_empty());
+        Ok(state)
     }
 
     fn hosts(&self) -> Value {
@@ -350,7 +373,8 @@ impl App {
         };
         if let Some(destination) = destination {
             self.ticket = None;
-            self.vaults.move_host(&mut self.vault, h, destination)?;
+            let live = self.parked.get_mut(&destination).map(|app| &mut app.vault);
+            self.vaults.move_host(&mut self.vault, h, destination, live)?;
             return Ok(json!({"hosts":self.hosts(), "moved":true}));
         }
 
@@ -398,6 +422,10 @@ impl App {
             .collect::<Vec<_>>())
     }
 
+    fn session_count(&self) -> usize {
+        self.sessions.len() + self.parked.values().map(|app| app.sessions.len()).sum::<usize>()
+    }
+
     fn new_terminal(
         &mut self,
         mut session: Session,
@@ -407,7 +435,7 @@ impl App {
         local: bool,
         startup: Option<String>,
     ) -> Result<Value, String> {
-        if self.sessions.len() >= 12 {
+        if self.session_count() >= 12 {
             return Err("Close a terminal tab before opening another.".into());
         }
         let (cols, rows) = self.size;
@@ -541,15 +569,15 @@ impl App {
         self.new_terminal(session, "Local Terminal".into(), None, false, true, None)
     }
 
-    fn poll(&mut self) -> Value {
+    fn poll_sessions(&mut self, visible: bool) -> (Vec<Value>, Option<Value>, Option<Value>) {
         let mut events = Vec::new();
         let mut frame = None;
         let mut secondary_frame = None;
         let mut ended = Vec::new();
         for (id, c) in &mut self.sessions {
             let mut notices = Vec::new();
-            let active = self.selected == Some(*id);
-            let secondary = self.secondary == Some(*id);
+            let active = visible && self.selected == Some(*id);
+            let secondary = visible && self.secondary == Some(*id);
             let next_frame = c.poll(&mut notices, active || secondary);
             if active {
                 frame = next_frame;
@@ -580,6 +608,14 @@ impl App {
         for id in ended {
             self.end_history(id);
         }
+        (events, frame, secondary_frame)
+    }
+
+    fn poll(&mut self) -> Value {
+        for app in self.parked.values_mut() {
+            app.poll_sessions(false);
+        }
+        let (events, frame, secondary_frame) = self.poll_sessions(true);
         let files = self.files.as_mut().map(files::Browser::poll);
         let forwards = self.forward_poll();
         let sync = completed(&mut self.sync).map(|response| {
@@ -1082,8 +1118,10 @@ pub extern "system" fn Java_app_termian_mobile_MainActivity_nativeCall(
             }
             "close" => {
                 if let Some(open) = app.as_mut() {
-                    for id in open.sessions.keys().copied().collect::<Vec<_>>() {
-                        open.close_tab(id);
+                    for app in std::mem::take(&mut open.parked).values_mut().chain(std::iter::once(open)) {
+                        for id in app.sessions.keys().copied().collect::<Vec<_>>() {
+                            app.close_tab(id);
+                        }
                     }
                 }
                 *app = None;

@@ -210,6 +210,16 @@ pub fn command(key: &Keystroke) -> bool {
     (key.modifiers.platform || key.modifiers.control) && !key.modifiers.alt
 }
 
+fn typed_text(stroke: &Keystroke) -> Option<&str> {
+    let mods = stroke.modifiers;
+    if mods.platform || (mods.control && !mods.alt) {
+        return None;
+    }
+    stroke.key_char.as_deref()
+        .or_else(|| (stroke.key == "space" && !mods.alt && !mods.function).then_some(" "))
+        .filter(|text| !text.chars().any(char::is_control))
+}
+
 pub fn edit<T: 'static>(
     key: impl Debug,
     value: Option<&mut String>,
@@ -335,17 +345,10 @@ pub fn edit<T: 'static>(
             editor.replace(value, range, "", !remember)
         }
         "enter" if multiline && !cmd => editor.replace(value, range, "\n", !remember),
-        _ if !stroke.modifiers.platform && (!stroke.modifiers.control || stroke.modifiers.alt) => {
-            let Some(text) = stroke
-                .key_char
-                .as_deref()
-                .filter(|text| !text.chars().any(char::is_control))
-            else {
-                return Key::Ignored;
-            };
+        _ => {
+            let Some(text) = typed_text(stroke) else { return Key::Ignored };
             editor.replace(value, range, text, !remember)
         }
-        _ => return Key::Ignored,
     };
     editor.fingerprint = fingerprint(value);
     state.menu = None;
@@ -641,4 +644,25 @@ pub fn field<T: 'static>(
         );
     }
     field
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn windows_space_in_a_text_field() {
+        for (name, expected) in [
+            ("space", Some(" ")),
+            ("shift-space", Some(" ")),
+            ("ctrl-space", None),
+            ("win-space", None),
+            ("alt-space", None),
+            ("ctrl-alt-space", None),
+        ] {
+            let mut stroke = Keystroke::parse(name).unwrap();
+            stroke.key_char = None;
+            assert_eq!(typed_text(&stroke), expected, "{name}");
+        }
+    }
 }
