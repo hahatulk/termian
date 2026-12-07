@@ -34,8 +34,6 @@ All hosts	Все хосты
 All snippets	Все сниппеты
 All Vaults	Все Vault
 Allow installs from Termian in system settings, then return and tap Install.	Разрешите установку из Termian в настройках Android, затем вернитесь и нажмите "Установить".
-And these hosts:	И эти хосты:
-And this host:	И этот хост:
 Android could not open the package installer.	Android не смог открыть установщик.
 Android could not open the security settings.	Не удалось открыть настройки безопасности Android.
 Application menu	Меню приложения
@@ -57,6 +55,7 @@ Autoreconnect	Автопереподключение
 Available: {version}.{checked}	Доступна новая версия: {version}.{checked}
 Back folder	Предыдущая папка
 Back up this device's Vault and replace its synced records with the cloud snapshot?	Сохранить резервную копию хранилища и заменить синхронизируемые записи снимком из облака?
+Background Vaults with open connections were skipped.	Фоновые Vault с открытыми соединениями пропущены.
 Backspace	Клавиша Backspace
 Basic auth password	Пароль Basic auth
 Basic auth username	Логин Basic auth
@@ -99,11 +98,8 @@ Choose application	Выбрать приложение
 Clear logs	Очистить журналы
 Clear selection	Снять выделение
 Close	Закрыть
-Close SFTP and finish file operations before switching Vaults.	Закройте SFTP и завершите операции с файлами перед сменой Vault.
 Close host editor	Закрыть редактор хоста
 Close navigation menu	Закрыть меню навигации
-Close sessions and SFTP, and stop port forwarding before switching Vaults.	Перед сменой Vault закройте сеансы и SFTP и остановите проброс портов.
-Close sessions and SFTP, finish file edits, and stop port forwarding before switching Vaults.	Перед сменой Vault закройте сеансы и SFTP, завершите правки файлов и остановите проброс портов.
 Cloud actions	Действия с облаком
 Cloud encryption password	Пароль шифрования облака
 Cloud is not configured	Облако не настроено
@@ -170,7 +166,6 @@ Default	По умолчанию
 Default ({global})	По умолчанию ({global})
 Delete	Удалить
 Delete All	Удалить всё
-Delete group and its hosts?	Удалить группу и её хосты?
 Delete host	Удалить хост
 Delete logs for {}? This cannot be undone.	Удалить логи {}? Это нельзя отменить.
 Delete session logs for this period?	Удалить журналы сеансов за этот период?
@@ -261,6 +256,7 @@ Find a host or ssh user@hostname...	Найти хост или ввести ssh 
 Find in terminal	Найти в терминале
 Finish editing or close the editor before switching Vaults.	Перед сменой Vault завершите редактирование или закройте редактор.
 Finish the current file operation first.	Сначала завершите текущую операцию с файлами.
+Finish the file operation before switching Vaults.	Перед сменой Vault завершите операцию с файлом.
 Finish the file picker or save operation first.	Сначала завершите выбор или сохранение файла.
 Flow Control	Управление потоком
 Focus mode	Режим фокуса
@@ -300,6 +296,7 @@ Host actions	Действия с хостом
 Host key has changed	Ключ хоста изменился
 Host keys you trust appear here after the first connection.	Доверенные ключи хостов появятся после первого подключения.
 Hosts	Хосты
+Hosts in this group will move to the ungrouped list. Subgroups will move up one level.	Хосты этой группы перейдут в общий список без группы. Подгруппы переместятся на уровень выше.
 How often (in seconds) to send SSH-level keepalive packets to the server. Set to 0 to disable.	Интервал отправки keepalive по SSH в секундах. 0 отключает отправку.
 IMPORT	ИМПОРТ
 IP address/hostname and the port number of the remote host where the intermediate host will direct the traffic.	IP или имя хоста и порт, на которые промежуточный хост направит трафик.
@@ -491,7 +488,6 @@ Remote port number *	Удалённый порт *
 Remove	Удалить
 Remove Port Forwarding rule	Удалить правило проброса
 Remove a group	Удалить группу
-Remove a group and a host	Удалить группу и хост
 Remove a host	Удалить хост
 Remove bookmark	Удалить закладку
 Remove known host	Удалить известный хост
@@ -736,7 +732,6 @@ Workspace	Рабочее пространство
 Workspace name	Название рабочего пространства
 Workspace templates	Шаблоны рабочих пространств
 Write	Запись
-You are going to remove this group:	Будет удалена эта группа:
 You are going to remove this host:	Будет удалён этот хост:
 You don't have shell history yet	История команд пуста
 Your recent sessions will be visible here. In the meantime, start connecting with {PALETTE_SHORTCUT}	Здесь появятся недавние сеансы. Для подключения нажмите {PALETTE_SHORTCUT}

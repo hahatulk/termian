@@ -842,7 +842,9 @@ mod tests {
         assert_eq!(body["server"]["snapshotExists"], true);
         assert!(body["server"]["lastUploadAt"].as_u64().unwrap() > 0);
         assert_eq!(body["snapshot"]["createdAt"], "2026-11-08T10:00:00.000Z");
-        let hosts = body["snapshot"]["collections"].as_array().unwrap().iter().find(|c| c["key"] == "hosts").unwrap();
+        let collections = body["snapshot"]["collections"].as_array().unwrap();
+        assert!(!collections.iter().any(|c| c["key"] == "knownHosts"));
+        let hosts = collections.iter().find(|c| c["key"] == "hosts").unwrap();
         assert_eq!(hosts["count"], 2);
         assert_eq!(body["snapshot"]["settingsCount"], 1);
 

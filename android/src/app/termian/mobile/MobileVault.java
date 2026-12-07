@@ -28,6 +28,9 @@ final class MobileVault {
     private final MainActivity app;
     private String section = "Hosts", group = "", filter = "";
     private JSONObject data;
+    private final java.util.Map<String,String> parents=new java.util.HashMap<>();
+    private final java.util.Map<String,Integer> counts=new java.util.HashMap<>();
+    private View breadcrumbs;
     private LinearLayout rows;
     private ScrollView cardScroll;
     private LinearLayout gridRow;
@@ -169,6 +172,41 @@ final class MobileVault {
         });
     }
 
+    private void indexGroups() {
+        parents.clear();
+        counts.clear();
+        java.util.Map<String,ArrayList<String>> children=new java.util.HashMap<>();
+        java.util.Map<String,Integer> direct=new java.util.HashMap<>();
+        JSONArray groups=list("groups"), hosts=list("hosts");
+        for(int i=0;i<groups.length();i++) {
+            JSONObject g=groups.optJSONObject(i);
+            String id=value(g,"id"), parent=value(g,"parent");
+            parents.put(id,parent);
+            children.computeIfAbsent(parent,k -> new ArrayList<>()).add(id);
+        }
+        for(int i=0;i<hosts.length();i++) {
+            String id=value(hosts.optJSONObject(i),"groupId");
+            direct.put(id,direct.getOrDefault(id,0)+1);
+        }
+        if(!parents.containsKey(group)) group="";
+        java.util.Set<String> visited=new java.util.HashSet<>();
+        visited.add(group);
+        ArrayList<String> first=children.get(group);
+        if(first==null) return;
+        for(String child:first) {
+            java.util.ArrayDeque<String> pending=new java.util.ArrayDeque<>();
+            pending.add(child);
+            int count=0;
+            while(!pending.isEmpty()) {
+                String id=pending.removeLast();
+                if(!visited.add(id)) continue;
+                count+=direct.getOrDefault(id,0);
+                if(children.containsKey(id)) pending.addAll(children.get(id));
+            }
+            counts.put(child,count);
+        }
+    }
+
     void render(LinearLayout container) {
         data=app.call("vault");
         grid=app.getPreferences(android.content.Context.MODE_PRIVATE).getBoolean("grid:"+section,true);
@@ -191,7 +229,11 @@ final class MobileVault {
         }
         page.addView(searchRow);
         toolbar(page);
-        if(hosts && !group.isEmpty()) breadcrumb(page);
+        breadcrumbs=null;
+        if(hosts && !data.has("error")) {
+            indexGroups();
+            if(!group.isEmpty()) breadcrumb(page);
+        }
         content(page);
         watch(search,() -> {filter=MainActivity.value(search);fill();});
         fill();
@@ -222,8 +264,9 @@ final class MobileVault {
         boolean hosts=section.equals("Hosts");
         LinearLayout left=new LinearLayout(app);
         if(hosts) {
-            left.addView(app.style.iconAction("new_host",text("New Host"),() -> app.edit(null)));
+            left.addView(app.style.tool("new_host",text("NEW HOST"),TermianStyle.SURFACE,() -> app.edit(null)));
             left.addView(app.style.iconAction("caret_down",text("New host or group"),TermianStyle.MUTED,48,11,this::addRecord));
+            left.addView(app.style.iconAction("terminal",text("Local Terminal"),app::localTerminal));
         } else if(!section.equals("Known Hosts") && !section.equals("Logs")) {
             int at=java.util.Arrays.asList(SECTIONS).indexOf(section);
             left.addView(app.style.iconAction(ICONS[at],text("New"),this::addRecord));
@@ -249,29 +292,28 @@ final class MobileVault {
     }
 
     private void breadcrumb(LinearLayout page) {
-        JSONObject g=find("groups",group);
-        if(g==null) {group="";return;}
-        ArrayList<JSONObject> path=new ArrayList<>();
-        for(JSONObject item=g;item!=null && path.size()<32;item=find("groups",value(item,"parent"))) path.add(0,item);
+        android.widget.HorizontalScrollView scroll=new android.widget.HorizontalScrollView(app);
+        scroll.setHorizontalScrollBarEnabled(false);
         LinearLayout line=new LinearLayout(app);
         line.setGravity(android.view.Gravity.CENTER_VERTICAL);
-        line.addView(app.style.iconAction("arrow_left",text("Parent group"),() -> back()));
-        TextView current=app.label(g.optString("label"),14,TermianStyle.TEXT);
-        current.setSingleLine(true);
-        current.setEllipsize(android.text.TextUtils.TruncateAt.END);
-        current.setOnClickListener(view -> {
-            String[] labels=new String[path.size()+1];
-            labels[0]=text("Personal");
-            for(int i=0;i<path.size();i++) labels[i+1]=path.get(i).optString("label");
-            new AlertDialog.Builder(app).setTitle(text("Go to group")).setItems(labels,(dialog,i) -> {
-                group=i==0 ? "" : path.get(i-1).optString("id");
-                refresh();
-            }).show();
-        });
-        app.style.action(current,TermianStyle.BG);
-        line.addView(current,new LinearLayout.LayoutParams(0,-2,1));
-        line.addView(app.style.iconAction("caret_down",text("Group path"),() -> current.performClick()));
-        page.addView(line);
+        TextView root=app.label(text("All hosts"),14,TermianStyle.GREEN);
+        root.setOnClickListener(v -> { group=""; refresh(); });
+        line.addView(root);
+        ArrayList<String> path=new ArrayList<>();
+        java.util.Set<String> seen=new java.util.HashSet<>();
+        for(String id=group;parents.containsKey(id) && seen.add(id);id=parents.get(id)) path.add(id);
+        for(int i=path.size()-1;i>=0;i--) {
+            String id=path.get(i);
+            boolean current=id.equals(group);
+            line.addView(app.label("›",14,TermianStyle.MUTED));
+            TextView crumb=app.label(value(find("groups",id),"label"),14,current ? TermianStyle.TEXT : TermianStyle.GREEN);
+            if(!current) crumb.setOnClickListener(v -> { group=id; refresh(); });
+            line.addView(crumb);
+        }
+        scroll.addView(line);
+        breadcrumbs=scroll;
+        page.addView(scroll);
+        scroll.post(() -> scroll.scrollTo(line.getWidth(),0));
     }
 
     private void content(LinearLayout container) {
@@ -284,7 +326,7 @@ final class MobileVault {
         columns=1;
         scroll.addOnLayoutChangeListener((v,left,top,right,bottom,oldLeft,oldTop,oldRight,oldBottom) -> {
             if(cardScroll!=scroll) return;
-            int count=grid ? Math.max(1,(right-left-app.dp(16))/app.dp(228)) : 1;
+            int count=grid ? Math.min(4,Math.max(1,(right-left-app.dp(16))/app.dp(228))) : 1;
             if(count!=columns) {
                 columns=count;
                 scroll.post(() -> {if(cardScroll==scroll) fill();});
@@ -372,17 +414,25 @@ final class MobileVault {
         rows.removeAllViews();
         gridRow=null;
         used=0;
+        if(data.has("error")) {
+            rows.addView(app.label(data.optString("error"),15,TermianStyle.TEXT));
+            return;
+        }
+        boolean searching=!filter.trim().isEmpty();
+        if(breadcrumbs!=null) breadcrumbs.setVisibility(searching ? View.GONE : View.VISIBLE);
         switch(section) {
             case "Hosts":
                 ArrayList<JSONObject> groups=sorted("groups");
                 boolean hasGroups=false;
-                for(JSONObject g:groups) if(group.equals(value(g,"parent")) && matches(g.optString("label"))) {
+                for(JSONObject g:groups) if(!searching && group.equals(value(g,"parent"))) {
                     if(!hasGroups) {header(text("Groups"));hasGroups=true;}
-                    card(app.style.card("group",TermianStyle.TILE,g.optString("label"),text("Group"),
+                    int count=counts.getOrDefault(value(g,"id"),0);
+                    card(app.style.card("group",TermianStyle.TILE,g.optString("label"),count+" "+text(count==1 ? "Host" : "Hosts"),
                         () -> {group=value(g,"id");filter="";refresh();},() -> groupEditor(g)));
                 }
                 boolean hasHosts=false;
-                for(JSONObject h:matchingHosts(filter)) if(group.equals(value(h,"groupId")) || !filter.isEmpty()) {
+                for(JSONObject h:matchingHosts(filter)) {
+                    if(!searching && !group.equals(value(h,"groupId"))) continue;
                     if(!hasHosts) {header(text("Hosts"));hasHosts=true;}
                     card(hostCard(h,true));
                 }
@@ -413,7 +463,7 @@ final class MobileVault {
             case "Logs": logRows();break;
         }
         endGrid();
-        if(rows.getChildCount()==0) rows.addView(app.label("No "+section.toLowerCase(Locale.ROOT),15,TermianStyle.MUTED));
+        if(rows.getChildCount()==0) rows.addView(app.label(section.equals("Hosts") ? text("No hosts found") : "No "+section.toLowerCase(Locale.ROOT),15,TermianStyle.MUTED));
     }
 
     private void card(View view) {
@@ -456,7 +506,7 @@ final class MobileVault {
         String os=value(host,"os");
         return app.style.card(os.isEmpty()?"new_host":os.equals("debian")||os.equals("ubuntu")?os:"linux",
             os.equals("debian")?0xffd70a53:os.equals("ubuntu")?0xffe95420:TermianStyle.TILE,
-            host.optString("label"),detail,() -> app.connect(host),menu ? () -> hostMenu(host) : null,last);
+            host.optString("label").trim().isEmpty() ? host.optString("address") : host.optString("label"),detail,() -> app.connect(host),menu ? () -> hostMenu(host) : null,last);
     }
 
     private void hostMenu(JSONObject host) {
@@ -602,7 +652,8 @@ final class MobileVault {
         AlertDialog.Builder build=new AlertDialog.Builder(app).setTitle(title).setView(app.scroll(form))
             .setNegativeButton(text("Cancel"),null).setPositiveButton(text("Save"),null);
         if(deleteOp!=null&&!id.isEmpty()) build.setNeutralButton(text("Delete"),(d,w) ->
-            new AlertDialog.Builder(app).setTitle(deleteOp.equals("deleteGroup")?text("Delete group and its hosts?"):text("Delete this record?"))
+            new AlertDialog.Builder(app).setTitle(deleteOp.equals("deleteGroup")?text("Remove a group"):text("Delete this record?"))
+            .setMessage(deleteOp.equals("deleteGroup")?text("Hosts in this group will move to the ungrouped list. Subgroups will move up one level."):null)
             .setNegativeButton(text("Cancel"),null).setPositiveButton(text("Delete"),(a,b)->app.updateHosts(app.call(deleteOp,"id",id))).show());
         AlertDialog dialog=build.show();
         dialog.getButton(-1).setOnClickListener(v -> {

@@ -332,7 +332,7 @@ impl Shell {
 
         let tags = &self.list.tags;
         let last = self.vault.last_connections();
-        let hosts = self.listed("hosts", self.vault.hosts_under(self.group).into_iter().filter(|h| termian_native::listing::has_tags(h, tags)), |h| h.display_label(), |h| (last.get(&h.id).copied(), h.id));
+        let hosts = self.listed("hosts", self.vault.child_hosts(self.group).into_iter().filter(|h| termian_native::listing::has_tags(h, tags)), |h| h.display_label(), |h| (last.get(&h.id).copied(), h.id));
         // Legacy shows a host being created as the first card, outlined.
         let draft = self.host_editor.as_ref().filter(|e| e.is_new && e.host.group == self.group).map(|e| {
             let address = e.host.address.trim();

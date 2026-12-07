@@ -25,12 +25,11 @@ use std::{env, fs, sync::Arc, time::SystemTime};
 
 const PAGE: &str = include_str!("panel.html");
 const ENVELOPE_VERSION: u64 = 1;
-const COLLECTIONS: [(&str, &str); 12] = [
+const COLLECTIONS: [(&str, &str); 11] = [
     ("hosts", "Хосты"),
     ("groups", "Группы"),
     ("identities", "Идентификаторы"),
     ("sshKeys", "SSH-ключи"),
-    ("knownHosts", "Known Hosts"),
     ("portForwardingRules", "Проброс портов"),
     ("snippets", "Сниппеты"),
     ("snippetPackages", "Пакеты сниппетов"),

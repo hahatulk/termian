@@ -68,6 +68,7 @@ pub enum Destination<'a> {
 pub struct VaultSet {
     base: Store,
     catalog: Catalog,
+    open_elsewhere: HashSet<Uuid>,
 }
 
 impl VaultSet {
@@ -84,7 +85,7 @@ impl VaultSet {
         {
             return Err(language::text("The Vault list is damaged.").into());
         }
-        let mut set = Self { base, catalog };
+        let mut set = Self { base, catalog, open_elsewhere: HashSet::new() };
         let store = set.store_for(set.selected());
         let mut vault = if set.selected().is_nil() {
             personal.clone()
@@ -104,6 +105,10 @@ impl VaultSet {
         settings.apply(&mut vault);
         set.attach_cloud(set.selected(), &mut vault);
         Ok((set, store, vault))
+    }
+
+    pub fn set_open_elsewhere(&mut self, ids: impl Iterator<Item = Uuid>) {
+        self.open_elsewhere = ids.collect();
     }
 
     pub fn entries(&self) -> &[VaultEntry] {
@@ -208,7 +213,7 @@ impl VaultSet {
         Ok((next, vault))
     }
 
-    pub fn move_host(&self, current: &mut Vault, host: Host, dest: Uuid) -> Result<(), String> {
+    pub fn move_host(&self, current: &mut Vault, host: Host, dest: Uuid, live: Option<&mut Vault>) -> Result<(), String> {
         if dest == self.selected() || !self.entries().iter().any(|entry| entry.id == dest) {
             return Err(language::text("Choose another Vault.").into());
         }
@@ -221,13 +226,17 @@ impl VaultSet {
 
         let source = self.store_for(self.selected());
         let target = self.store_for(dest);
-        let mut destination = load_saved(&target)?;
+        let mut destination = match &live {
+            Some(vault) => (**vault).clone(),
+            None => load_saved(&target)?,
+        };
         let id = host.id;
         host_move::insert(current, &mut destination, host)?;
         let mut remaining = current.clone();
         remaining.remove_host(id);
 
         target.save(&destination)?;
+        if let Some(live) = live { *live = destination; }
         if let Err(error) = source.save(&remaining) {
             return Err(format!(
                 "{} {error}",
@@ -270,7 +279,7 @@ impl VaultSet {
         for entry in self
             .entries()
             .iter()
-            .filter(|entry| entry.id != self.selected())
+            .filter(|entry| entry.id != self.selected() && !self.open_elsewhere.contains(&entry.id))
         {
             let sync = || {
                 let store = self.store_for(entry.id);
@@ -282,7 +291,10 @@ impl VaultSet {
             sync().map_err(|error| format!("{}: {error}", entry.name()))?;
         }
         self.attach_cloud(self.selected(), active);
-        sync_records(active, &self.store_for(self.selected()), running_logs)
+        let message = sync_records(active, &self.store_for(self.selected()), running_logs)?;
+        Ok(if self.open_elsewhere.is_empty() { message } else {
+            format!("{message}. {}", language::text("Background Vaults with open connections were skipped."))
+        })
     }
 
     pub fn cloud_entries(config: &CloudConfig) -> Result<Vec<VaultEntry>, String> {
@@ -561,7 +573,8 @@ mod tests {
             .unwrap();
 
         host.label = "Updated before move".into();
-        set.move_host(&mut personal, host.clone(), work_id).unwrap();
+        set.move_host(&mut personal, host.clone(), work_id, Some(&mut work)).unwrap();
+        assert_eq!(work, load_saved(&work_store).unwrap());
 
         assert_eq!(set.selected(), Uuid::nil());
         assert!(personal.host(9).is_none());
@@ -599,7 +612,7 @@ mod tests {
             })
             .unwrap();
         let moved = work.host(moved.id).unwrap().clone();
-        set.move_host(&mut work, moved, Uuid::nil()).unwrap();
+        set.move_host(&mut work, moved, Uuid::nil(), None).unwrap();
         let (_, back) = set
             .select(&work, Destination::Existing(Uuid::nil()))
             .unwrap();
@@ -627,7 +640,7 @@ mod tests {
         let work_id = set.selected();
         let (_, mut personal) = set.select(&work, Destination::Existing(Uuid::nil())).unwrap();
 
-        set.move_host(&mut personal, host, work_id).unwrap();
+        set.move_host(&mut personal, host, work_id, None).unwrap();
 
         let moved = load_saved(&destination).unwrap();
         assert!(moved.snippets.is_empty());
@@ -652,7 +665,7 @@ mod tests {
             .unwrap();
         std::fs::write(work_store.path(), b"damaged fixture").unwrap();
 
-        assert!(set.move_host(&mut personal, host.clone(), work_id).is_err());
+        assert!(set.move_host(&mut personal, host.clone(), work_id, None).is_err());
         assert_eq!(personal.host(9), Some(&host));
         assert_eq!(load_saved(&base).unwrap(), personal);
         assert_eq!(
@@ -680,7 +693,7 @@ mod tests {
         std::fs::rename(base.path(), &preserved).unwrap();
         std::fs::create_dir(base.path()).unwrap();
 
-        assert!(set.move_host(&mut personal, host.clone(), work_id).is_err());
+        assert!(set.move_host(&mut personal, host.clone(), work_id, None).is_err());
         assert_eq!(personal.host(9), Some(&host));
         assert_eq!(load_saved(&base.at(preserved)).unwrap(), personal);
         let work = load_saved(&work_store).unwrap();
@@ -1008,6 +1021,10 @@ mod tests {
         let (_, mut personal) = set
             .select(&work, Destination::Existing(Uuid::nil()))
             .unwrap();
+        set.set_open_elsewhere(std::iter::once(work_id));
+        set.sync_all(&mut personal, &HashSet::new()).unwrap();
+        assert!(config.scoped(work_id).validate().unwrap().fetch().unwrap().is_none());
+        set.set_open_elsewhere(std::iter::empty());
         set.sync_all(&mut personal, &HashSet::new()).unwrap();
 
         let second = tempfile::tempdir().unwrap();

@@ -39,7 +39,7 @@ impl Shell {
     }
 
     /// Gives the keyboard back to the terminal or New Tab under the palette.
-    fn focus_active_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn focus_active_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let active = self.tabs.active();
         match &active.kind {
             TabKind::Session { .. } => {
