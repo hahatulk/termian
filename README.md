@@ -5,6 +5,7 @@ Termian is a Rust client for SSH sessions and SFTP transfers on macOS, Windows, 
 ## Overview
 
 - Split terminal tabs, saved snippets, and per-host startup commands.
+- In a local SFTP panel on macOS or Windows, click Drives to browse mounted drives and folders, or type a full folder path in the address bar and press Enter.
 - Local, remote, and dynamic port forwarding.
 - Encrypted Vaults for hosts and credentials, encrypted session logs with bookmarks, and optional [self-hosted sync](cloud-sync-server/README.md).
 

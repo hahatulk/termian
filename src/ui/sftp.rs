@@ -3,6 +3,7 @@
 
 use termian_native::language::text as tr;
 use futures::StreamExt;
+use std::path::Path;
 use gpui::{
     div, prelude::*, px, rgb, svg, ClickEvent, Context, Div, ExternalPaths, KeyDownEvent, MouseButton, MouseDownEvent, SharedString,
     Stateful, Window,
@@ -96,6 +97,21 @@ impl PanelSide {
         side
     }
 
+    fn navigate_local(&mut self, path: String) {
+        if !Path::new(&path).is_absolute() {
+            self.local_error = Some(tr("Enter a full folder path").to_owned());
+            return;
+        }
+        match termian_native::files::list_local(&path) {
+            Ok(entries) => {
+                self.local.navigate(path);
+                self.local.set_entries(entries);
+                self.local_error = None;
+            }
+            Err(error) => self.local_error = Some(error),
+        }
+    }
+
     fn reload_local(&mut self) {
         match termian_native::files::list_local(&self.local.path) {
             Ok(entries) => {
@@ -113,13 +129,14 @@ impl PanelSide {
 pub struct SftpState {
     sides: [PanelSide; 2],
     pub filtering: Option<Side>,
+    address: Option<(Side, String)>,
     pub actions: Actions,
 }
 
 impl SftpState {
     /// The disk on the left, a host on the right, as legacy opens the tab.
     pub fn new() -> Self {
-        Self { sides: [PanelSide::new(false), PanelSide::new(true)], filtering: None, actions: Actions::default() }
+        Self { sides: [PanelSide::new(false), PanelSide::new(true)], filtering: None, address: None, actions: Actions::default() }
     }
 
     pub fn side(&self, side: Side) -> &PanelSide {
@@ -177,6 +194,20 @@ impl SftpState {
 
     /// Opens a folder (or `..`) in a panel.
     fn open(&mut self, side: Side, name: &str) {
+        if !self.is_host(side) {
+            let panel = &self.side(side).local;
+            let path = Path::new(&panel.path);
+            let target = if name == ".." {
+                path.parent().map(Path::to_owned)
+            } else {
+                panel.entry(name).filter(|e| e.is_dir).map(|_| path.join(name))
+            };
+            if let Some(target) = target {
+                self.address = None;
+                self.side_mut(side).navigate_local(target.to_string_lossy().into_owned());
+            }
+            return;
+        }
         let Some(panel) = self.panel_mut(side) else { return };
         if name == ".." {
             panel.up();
@@ -190,6 +221,7 @@ impl SftpState {
     }
 
     pub fn reload(&mut self, side: Side) {
+        self.address = None;
         let s = self.side_mut(side);
         if !s.host {
             s.reload_local();
@@ -783,6 +815,7 @@ impl Shell {
             .child(svg().path(icon("search")).size(px(16.)).text_color(rgb(theme::TEXT)))
             .child(text_input::text(("sftp-filter", key), &panel.filter, if filtering { "" } else { tr("Filter") }, filtering, Mode::Line, cx));
         let filter = text_input::field(input, ("sftp-filter", key), Mode::Line, move |shell, window, _| {
+            shell.sftp.address = None;
             shell.sftp.filtering = Some(side);
             window.focus(&shell.sftp_filter_focus);
         }, cx);
@@ -848,7 +881,9 @@ impl Shell {
                 });
                 div()
                     .id(SharedString::from(format!("sort-{key}-{label}")))
-                    .rounded_sm().icon_feedback()
+                    .rounded_sm()
+                    .pointer_feedback(rgb(theme::SURFACE), rgb(theme::SURFACE_ACTIVE))
+                    .focus(|s| s.bg(rgb(theme::SURFACE_ACTIVE)))
                     .when(width == 0., |d| d.flex_1())
                     .when(width > 0., |d| d.w(px(width)).flex_none())
                     .flex()
@@ -880,7 +915,8 @@ impl Shell {
         if let Some(error) = error {
             rows = rows.child(div().p_4().text_color(rgb(theme::TILE_UBUNTU)).child(error.to_owned()));
         }
-        if panel.path != "/" {
+        let has_parent = if self.sftp.is_host(side) { panel.path != "/" } else { Path::new(&panel.path).parent().is_some() };
+        if has_parent {
             rows = rows.child(self.render_row(side, None, false, cx));
         }
         for entry in panel.rows() {
@@ -906,13 +942,79 @@ impl Shell {
             })
             .child(header)
             .child(navigation)
+            .when(!self.sftp.is_host(side), |d| d.child(self.local_address_bar(side, window, cx)))
             .child(columns)
             .child(rows);
         div().h_full().child(panel)
     }
 
+    fn local_address_bar(&self, side: Side, window: &Window, cx: &mut Context<Self>) -> Div {
+        use super::dialog::Key;
+        let key = ("sftp-address", side.key());
+        let draft = self.sftp.address.as_ref().filter(|(s, _)| *s == side);
+        let value = draft.map(|(_, text)| text.as_str()).unwrap_or(&self.sftp.side(side).local.path);
+        let input = div().id(SharedString::from(format!("address-{}", side.key())))
+            .flex_1().min_w_0().h(px(28.)).flex().items_center().overflow_hidden().px_2().rounded_md().bg(rgb(theme::INPUT))
+            .when(draft.is_some(), |d| d.track_focus(&self.sftp_filter_focus))
+            .child(text_input::text(key, value, "", draft.is_some() && self.sftp_filter_focus.is_focused(window), Mode::Line, cx))
+            .on_key_down(cx.listener(move |shell, event: &KeyDownEvent, _, cx| {
+                let Some((_, value)) = shell.sftp.address.as_mut().filter(|(s, _)| *s == side) else { return };
+                match text_input::edit(key, Some(value), &event.keystroke, Mode::Line, cx) {
+                    Key::Enter => {
+                        let path = value.clone();
+                        let panel = shell.sftp.side_mut(side);
+                        panel.navigate_local(path);
+                        if panel.local_error.is_none() { shell.sftp.address = None; }
+                    }
+                    Key::Escape => shell.sftp.address = None,
+                    Key::Edited => {}
+                    Key::Ignored => return,
+                }
+                cx.stop_propagation();
+                cx.notify();
+            }));
+        let input = text_input::field(input, key, Mode::Line, move |shell, window, _| {
+            if !shell.sftp.address.as_ref().is_some_and(|(s, _)| *s == side) {
+                shell.sftp.address = Some((side, shell.sftp.side(side).local.path.clone()));
+            }
+            shell.sftp.filtering = None;
+            window.focus(&shell.sftp_filter_focus);
+        }, cx);
+        div().h(px(36.)).flex_none().px_3().flex().items_center().gap_2().bg(rgb(theme::SIDEBAR)).text_sm().child(
+            div().id(SharedString::from(format!("drives-{}", side.key())))
+                .h(px(28.)).flex_none().px_3().flex().items_center().rounded_md()
+                .bg(rgb(theme::SURFACE_ACTIVE)).surface_feedback(theme::SURFACE_ACTIVE)
+                .text_color(rgb(theme::TEXT)).child(tr("Drives"))
+                .on_click(cx.listener(move |_, _, window, cx| {
+                    let answer = cx.prompt_for_paths(gpui::PathPromptOptions {
+                        directories: true, files: false, multiple: false, prompt: Some(tr("Choose folder").into()),
+                    });
+                    cx.spawn_in(window, async move |this, cx| {
+                        let Ok(Ok(Some(paths))) = answer.await else { return };
+                        let Some(path) = paths.into_iter().next() else { return };
+                        let _ = this.update_in(cx, |shell, _, cx| {
+                            if !shell.sftp.is_host(side) {
+                                shell.sftp.address = None;
+                                shell.sftp.side_mut(side).navigate_local(path.to_string_lossy().into_owned());
+                                cx.notify();
+                            }
+                        });
+                    }).detach();
+                }))
+        ).child(input)
+    }
+
     fn render_crumbs(&self, side: Side, path: &str, cx: &mut Context<Self>) -> Vec<Stateful<Div>> {
-        let mut all = crumbs(path);
+        let mut all = if self.sftp.is_host(side) {
+            crumbs(path)
+        } else {
+            let mut parts: Vec<_> = Path::new(path).ancestors().map(|p| (
+                p.file_name().unwrap_or(p.as_os_str()).to_string_lossy().into_owned(),
+                p.to_string_lossy().into_owned(),
+            )).collect();
+            parts.reverse();
+            parts
+        };
         // As in legacy, "/" shows only at the root itself.
         if all.len() > 1 {
             all.remove(0);
@@ -944,7 +1046,10 @@ impl Shell {
                     .child(folder_icon(14., hidden))
                     .child(div().min_w_0().truncate().child(label))
                     .on_click(cx.listener(move |shell, _, _, cx| {
-                        if let Some(panel) = shell.sftp.panel_mut(side) {
+                        if !shell.sftp.is_host(side) {
+                            shell.sftp.address = None;
+                            shell.sftp.side_mut(side).navigate_local(target.clone());
+                        } else if let Some(panel) = shell.sftp.panel_mut(side) {
                             panel.navigate(target.clone());
                             shell.sftp.reload(side);
                         }
@@ -1056,5 +1161,35 @@ impl Shell {
         }
         cx.stop_propagation();
         cx.notify();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn local_address_navigation_preserves_directory_on_error() {
+        let root = tempfile::tempdir().unwrap();
+        let child = root.path().join("folder with spaces");
+        std::fs::create_dir(&child).unwrap();
+        let mut state = SftpState::new();
+        for side in [Side::Left, Side::Right] {
+            state.side_mut(side).host = false;
+            state.side_mut(side).navigate_local(root.path().to_str().unwrap().into());
+            state.side_mut(side).navigate_local(root.path().join("missing").to_str().unwrap().into());
+            assert!(state.side(side).local_error.is_some());
+            assert_eq!(Path::new(&state.side(side).local.path), root.path());
+            assert!(state.side(side).local.entry("folder with spaces").is_some());
+            state.open(side, "folder with spaces");
+            assert!(state.side(side).local_error.is_none());
+            assert_eq!(Path::new(&state.side(side).local.path), child);
+            state.open(side, "..");
+            assert_eq!(Path::new(&state.side(side).local.path), root.path());
+            assert!(state.side_mut(side).local.go_back());
+            assert_eq!(Path::new(&state.side(side).local.path), child);
+            assert!(state.side_mut(side).local.go_forward());
+            assert_eq!(Path::new(&state.side(side).local.path), root.path());
+        }
     }
 }

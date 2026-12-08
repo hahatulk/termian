@@ -54,6 +54,9 @@ Automatic updates	Автообновление
 Autoreconnect	Автопереподключение
 Available: {version}.{checked}	Доступна новая версия: {version}.{checked}
 Back folder	Предыдущая папка
+Drives	Диски
+Choose folder	Выбрать папку
+Enter a full folder path	Введите полный путь к папке
 Back up this device's Vault and replace its synced records with the cloud snapshot?	Сохранить резервную копию хранилища и заменить синхронизируемые записи снимком из облака?
 Background Vaults with open connections were skipped.	Фоновые Vault с открытыми соединениями пропущены.
 Backspace	Клавиша Backspace
