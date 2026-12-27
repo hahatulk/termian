@@ -1,4 +1,4 @@
-use std::{env, path::PathBuf, process::Command};
+use std::{env, fmt::Write, fs, path::PathBuf, process::Command};
 
 fn xcrun(args: &[&str]) -> String {
     let output = Command::new("xcrun")
@@ -16,7 +16,50 @@ fn xcrun(args: &[&str]) -> String {
         .into()
 }
 
+fn write_ui_format() {
+    let path = "assets/app/languages.tsv";
+    println!("cargo:rerun-if-changed={path}");
+    let catalog = fs::read_to_string(path).expect("read language catalog");
+    let mut output = String::from("#[macro_export]\nmacro_rules! ui_format {\n");
+    for line in catalog.lines() {
+        let columns: Vec<_> = line.split('\t').collect();
+        let [english, _, german, spanish, french, chinese] = columns.as_slice() else {
+            panic!("expected six languages in: {line}");
+        };
+        if !english.contains('{') {
+            continue;
+        }
+        writeln!(output, "({english:?}, $russian:literal $(, $($args:tt)*)?) => {{{{").unwrap();
+        output.push_str("use $crate::language::Language;\nmatch $crate::language::current() {\n");
+        for (locale, template) in [
+            ("English", format!("{english:?}")),
+            ("Russian", "$russian".into()),
+            ("German", format!("{german:?}")),
+            ("Spanish", format!("{spanish:?}")),
+            ("French", format!("{french:?}")),
+            ("SimplifiedChinese", format!("{chinese:?}")),
+        ] {
+            writeln!(output, "Language::{locale} => format!({template} $(, $($args)*)?),").unwrap();
+        }
+        output.push_str("}\n}};\n");
+    }
+    output.push_str("}\n");
+    let path = PathBuf::from(env::var_os("OUT_DIR").expect("OUT_DIR")).join("ui_format.rs");
+    fs::write(path, output).expect("write localized formats");
+}
+
 fn main() {
+    write_ui_format();
+    println!("cargo:rustc-check-cfg=cfg(termian_embedded_desktop)");
+    println!("cargo:rerun-if-env-changed=TERMIAN_REMOTE_DESKTOP_EXE");
+    if env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {
+        if let Some(path) = env::var_os("TERMIAN_REMOTE_DESKTOP_EXE") {
+            let path = PathBuf::from(path).canonicalize().expect("Remote Desktop executable");
+            println!("cargo:rerun-if-changed={}", path.display());
+            println!("cargo:rustc-env=TERMIAN_REMOTE_DESKTOP_EXE={}", path.display());
+            println!("cargo:rustc-cfg=termian_embedded_desktop");
+        }
+    }
     println!("cargo:rerun-if-changed=src/store/macos.swift");
     println!("cargo:rerun-if-env-changed=MACOSX_DEPLOYMENT_TARGET");
     match env::var("CARGO_CFG_TARGET_OS").as_deref() {

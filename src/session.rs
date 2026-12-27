@@ -22,6 +22,13 @@ use tokio::sync::Mutex;
 
 use crate::login::{Answer, HostKeyDecision, HostKeyInfo, LoginEvent, Stage};
 
+pub(crate) mod route;
+#[cfg(not(target_os = "android"))]
+mod openssh;
+#[cfg(not(target_os = "android"))]
+pub use openssh::{openssh, openssh_available};
+pub use route::SshRoute;
+
 #[derive(Debug, PartialEq)]
 pub enum SessionEvent {
     Output(Vec<u8>),
@@ -36,8 +43,11 @@ pub enum SessionEvent {
 }
 
 enum Input {
+    Cpu(futures::channel::oneshot::Sender<Option<u8>>),
     Data { bytes: Vec<u8>, raw: bool },
     Answer(Answer),
+    Browse(Option<String>, futures::channel::oneshot::Sender<crate::remote_fs::FolderListing>),
+    TextFile(String, crate::editor_file::Request, futures::channel::oneshot::Sender<crate::editor_file::Reply>),
     Resize(u16, u16),
     Close,
 }
@@ -46,9 +56,53 @@ enum Input {
 pub struct Session {
     input: UnboundedSender<Input>,
     events: Option<Receiver<SessionEvent>>,
+    server_child: Option<ServerChild>,
+}
+
+type SharedChild = std::sync::Arc<std::sync::Mutex<Box<dyn portable_pty::Child + Send + Sync>>>;
+
+struct ServerChild(SharedChild);
+
+impl Drop for ServerChild {
+    fn drop(&mut self) {
+        let mut child = self.0.lock().unwrap();
+        if matches!(child.try_wait(), Ok(None)) {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+    }
 }
 
 impl Session {
+    pub fn cpu_usage(&self) -> futures::channel::oneshot::Receiver<Option<u8>> {
+        let (reply, result) = futures::channel::oneshot::channel();
+        let _ = self.input.unbounded_send(Input::Cpu(reply));
+        result
+    }
+
+    pub fn browse(&self, path: Option<String>) -> futures::channel::oneshot::Receiver<crate::remote_fs::FolderListing> {
+        let (reply, result) = futures::channel::oneshot::channel();
+        let _ = self.input.unbounded_send(Input::Browse(path, reply));
+        result
+    }
+
+    pub fn text_file(&self, path: String, save: Option<(String, String)>) -> futures::channel::oneshot::Receiver<crate::editor_file::Reply> {
+        let (reply, result) = futures::channel::oneshot::channel();
+        let request = crate::editor_file::Request { access: crate::editor_file::Access::User, save };
+        let _ = self.input.unbounded_send(Input::TextFile(path, request, reply));
+        result
+    }
+
+    pub fn editor_file(&self, path: String) -> impl Fn(crate::editor_file::Request) -> crate::editor_file::Reply + Send + 'static {
+        let input = self.input.clone();
+        move |request| {
+            let offline = || "The original SSH connection is closed.".to_string();
+            let (reply, result) = futures::channel::oneshot::channel();
+            input.unbounded_send(Input::TextFile(path.clone(), request, reply)).map_err(|_| offline())?;
+            futures::executor::block_on(result).map_err(|_| offline())?
+        }
+    }
+
     pub fn write(&self, bytes: &[u8]) {
         let _ = self.input.unbounded_send(Input::Data { bytes: bytes.to_vec(), raw: false });
     }
@@ -95,7 +149,7 @@ impl EventTx {
 fn channels() -> (UnboundedSender<Input>, UnboundedReceiver<Input>, EventTx, Session) {
     let (input, input_rx) = unbounded();
     let (events_tx, events) = futures::channel::mpsc::channel(32);
-    (input.clone(), input_rx, EventTx(events_tx), Session { input, events: Some(events) })
+    (input.clone(), input_rx, EventTx(events_tx), Session { input, events: Some(events), server_child: None })
 }
 
 /// A finished session's output, replayed read-only (Logs).
@@ -128,14 +182,19 @@ pub fn local_shell(shell: Option<&str>, term: &str, columns: u16, rows: u16, imp
     let history_shell = import_history.then(|| shell.filter(|s| !s.trim().is_empty()).map(|s| s.trim().to_owned()).unwrap_or_else(|| command.get_shell()));
     #[cfg(not(unix))]
     let history_shell = { let _ = import_history; None };
-    local_command_with_history(command, columns, rows, history_shell)
+    local_command_with_history(command, columns, rows, history_shell, false)
 }
 
 pub fn local_command(command: portable_pty::CommandBuilder, columns: u16, rows: u16) -> Result<Session, String> {
-    local_command_with_history(command, columns, rows, None)
+    local_command_with_history(command, columns, rows, None, false)
 }
 
-fn local_command_with_history(command: portable_pty::CommandBuilder, columns: u16, rows: u16, history_shell: Option<String>) -> Result<Session, String> {
+#[cfg(not(target_os = "android"))]
+pub(crate) fn server_shell(columns: u16, rows: u16) -> Result<Session, String> {
+    local_command_with_history(portable_pty::CommandBuilder::new_default_prog(), columns, rows, None, true)
+}
+
+fn local_command_with_history(command: portable_pty::CommandBuilder, columns: u16, rows: u16, history_shell: Option<String>, server: bool) -> Result<Session, String> {
     use portable_pty::{native_pty_system, PtySize};
     let size = |cols: u16, rows: u16| PtySize { rows, cols, pixel_width: 0, pixel_height: 0 };
     let pair = native_pty_system().openpty(size(columns, rows)).map_err(|e| e.to_string())?;
@@ -143,11 +202,14 @@ fn local_command_with_history(command: portable_pty::CommandBuilder, columns: u1
     if command.get_env("TERM").is_none() {
         command.env("TERM", "xterm-256color");
     }
-    let mut child = pair.slave.spawn_command(command).map_err(|e| e.to_string())?;
+    let mut child = Some(pair.slave.spawn_command(command).map_err(|e| e.to_string())?);
+    let server_child = server.then(|| std::sync::Arc::new(std::sync::Mutex::new(child.take().unwrap())));
+    let guard = server_child.clone().map(ServerChild);
     drop(pair.slave);
     let mut reader = pair.master.try_clone_reader().map_err(|e| e.to_string())?;
     let mut writer = pair.master.take_writer().map_err(|e| e.to_string())?;
-    let (_, input_rx, events_tx, session) = channels();
+    let (_, input_rx, events_tx, mut session) = channels();
+    session.server_child = guard;
     if let Some(path) = history_shell {
         let events = events_tx.clone();
         std::thread::spawn(move || {
@@ -169,7 +231,17 @@ fn local_command_with_history(command: portable_pty::CommandBuilder, columns: u1
                 }
             }
         }
-        let status = child.wait().ok();
+        let status = if let Some(child) = server_child {
+            loop {
+                match child.lock().unwrap().try_wait() {
+                    Ok(None) => {}
+                    result => break result.ok().flatten(),
+                }
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
+        } else {
+            child.unwrap().wait().ok()
+        };
         let reason = status.filter(|s| !s.success()).map(|s| format!("Process exited with code {}", s.exit_code()));
         let _ = events_tx.send(SessionEvent::Closed(reason));
     });
@@ -186,7 +258,7 @@ fn local_command_with_history(command: portable_pty::CommandBuilder, columns: u1
                 Input::Resize(cols, rows) => {
                     let _ = master.resize(size(cols, rows));
                 }
-                Input::Answer(_) => {}
+                Input::Answer(_) | Input::TextFile(..) | Input::Browse(..) | Input::Cpu(_) => {}
                 Input::Close => break,
             }
         }
@@ -292,7 +364,7 @@ pub fn serial(options: &crate::serial::SerialOptions) -> Result<Session, String>
                     }
                 }
                 Input::Close => break,
-                Input::Resize(..) | Input::Answer(_) => {}
+                Input::Resize(..) | Input::Answer(_) | Input::TextFile(..) | Input::Browse(..) | Input::Cpu(_) => {}
             }
         }
         closed.store(true, std::sync::atomic::Ordering::Relaxed);
@@ -359,11 +431,12 @@ pub struct SshOptions {
     pub agent_forwarding: bool,
     /// The host's charset; `None` is UTF-8.
     pub charset: Option<String>,
+    pub route: SshRoute,
 }
 
 impl Default for SshOptions {
     fn default() -> Self {
-        Self { term: "xterm-256color".into(), keepalive: 0, pqc_kex: true, detect_os: false, import_history: false, verbose: false, env: Vec::new(), agent_forwarding: false, charset: None }
+        Self { term: "xterm-256color".into(), keepalive: crate::terminal_settings::TerminalSettings::default().keep_alive, pqc_kex: true, detect_os: false, import_history: false, verbose: false, env: Vec::new(), agent_forwarding: false, charset: None, route: SshRoute::default() }
     }
 }
 
@@ -431,6 +504,14 @@ impl SshTarget {
         target.options.env = settings.env.iter().map(|v| (v.name.clone(), v.value.clone())).collect();
         target.options.agent_forwarding = settings.agent_forwarding;
         target.options.charset = settings.charset.clone();
+        target.options.route = settings.route.clone();
+        if !settings.route.identity_files.is_empty() {
+            let home = dirs::home_dir();
+            target.identity_files = settings.route.identity_files.iter().filter_map(|file| {
+                if let Some(relative) = file.strip_prefix("~/") { Some(home.as_ref()?.join(relative)) }
+                else { Some(PathBuf::from(file)) }
+            }).filter(|path| path.is_absolute()).collect();
+        }
         target
     }
 }
@@ -539,6 +620,7 @@ pub(crate) struct Verifier {
     pub(crate) forward_to: Option<(String, u16)>,
     /// The server's version line, recorded once a channel opens.
     server_id: Arc<std::sync::Mutex<Option<String>>>,
+    _jump: Option<Handle<Verifier>>,
     /// «Agent Forwarding»: agent channels the server opens go to `SSH_AUTH_SOCK`.
     #[cfg(unix)]
     agent: bool,
@@ -690,7 +772,8 @@ async fn run_ssh(
         picked: None,
     }));
     let server_id = Arc::<std::sync::Mutex<Option<String>>>::default();
-    let handle = Arc::new(open(&target, prompter.clone(), None, server_id.clone()).await?);
+    let (handle, _) = open(&target, prompter.clone(), None, server_id.clone()).await?;
+    let handle = Arc::new(handle);
     let channel = handle.channel_open_session().await.map_err(|e| e.to_string())?;
     let (cols, rows) = *latest_size.lock().unwrap();
     // Servers may refuse variables they do not accept (AcceptEnv); that is not an error.
@@ -721,7 +804,7 @@ async fn run_ssh(
         })
     });
     let charset = target.options.charset.as_deref().and_then(crate::serial::encoding).map(Charset::new);
-    let result = pump(channel, shell_input, events, charset).await;
+    let result = pump(channel, shell_input, events, charset, handle.clone()).await;
     if let Some(history) = history { history.abort(); }
     drop(handle);
     result
@@ -845,13 +928,18 @@ async fn detect_os(handle: &Handle<Verifier>, version: &str) -> Option<&'static 
 }
 
 /// Opens an authenticated SSH connection, asking `io` whatever login needs.
+#[cfg(test)]
 pub(crate) async fn connect(target: &SshTarget, io: SharedPrompter) -> Result<Handle<Verifier>, String> {
-    connect_forwarding(target, io, None).await
+    connect_with_username(target, io).await.map(|(handle, _)| handle)
+}
+
+pub(crate) async fn connect_with_username(target: &SshTarget, io: SharedPrompter) -> Result<(Handle<Verifier>, String), String> {
+    open(target, io, None, Arc::default()).await
 }
 
 /// [`connect`] that also accepts connections the server forwards back (remote forwarding).
 pub(crate) async fn connect_forwarding(target: &SshTarget, io: SharedPrompter, forward_to: Option<(String, u16)>) -> Result<Handle<Verifier>, String> {
-    open(target, io, forward_to, Arc::default()).await
+    open(target, io, forward_to, Arc::default()).await.map(|(handle, _)| handle)
 }
 
 #[cfg(target_os = "macos")]
@@ -905,8 +993,45 @@ async fn open(
     io: SharedPrompter,
     forward_to: Option<(String, u16)>,
     server_id: Arc<std::sync::Mutex<Option<String>>>,
-) -> Result<Handle<Verifier>, String> {
-    let address = format!("{}:{}", target.host, target.port);
+) -> Result<(Handle<Verifier>, String), String> {
+    let mut jumps = Vec::new();
+    if !target.options.route.jumps.trim().is_empty() {
+        for entry in target.options.route.jumps.split(',') {
+            let (user, host, port) = route::jump(entry.trim()).ok_or("Invalid SSH jump host. Use [user@]host[:port].")?;
+            if jumps.len() == route::MAX_JUMPS {
+                return Err("SSH supports at most eight jump hosts.".into());
+            }
+            let username = user.map(str::to_owned).or_else(|| {
+                std::env::var(if cfg!(windows) { "USERNAME" } else { "USER" }).ok()
+                    .filter(|user| route::valid_username(user))
+            }).ok_or("Enter a username for the SSH jump host.")?;
+            let mut hop = SshTarget::new(host, Some(username));
+            hop.port = port;
+            hop.known_hosts = target.known_hosts.clone();
+            hop.options.keepalive = target.options.keepalive;
+            hop.options.pqc_kex = target.options.pqc_kex;
+            hop.options.verbose = target.options.verbose;
+            jumps.push(hop);
+        }
+    }
+    let proxy = target.options.route.proxy.trim();
+    let mut jump = None;
+    for hop in &jumps {
+        let (handle, _) = open_hop(hop, io.clone(), None, Arc::default(), jump, proxy).await?;
+        jump = Some(handle);
+    }
+    open_hop(target, io, forward_to, server_id, jump, proxy).await
+}
+
+async fn open_hop(
+    target: &SshTarget,
+    io: SharedPrompter,
+    forward_to: Option<(String, u16)>,
+    server_id: Arc<std::sync::Mutex<Option<String>>>,
+    jump: Option<Handle<Verifier>>,
+    proxy: &str,
+) -> Result<(Handle<Verifier>, String), String> {
+    let address = route::authority(&target.host, target.port);
     {
         let mut io = io.lock().await;
         io.event(LoginEvent::Stage(Stage::Connecting));
@@ -917,23 +1042,34 @@ async fn open(
             io.log(format!("debug1: Identity files: {}", target.identity_files.len() + usize::from(target.key.is_some())));
         }
     }
-    #[cfg(target_os = "macos")]
     let connect = async {
-        let addresses = tokio::net::lookup_host((target.host.as_str(), target.port)).await?;
-        connect_macos_tcp(addresses, tokio::net::TcpStream::connect, async {
-            io.lock().await.log(crate::language::text(
-                "macOS could not reach the local address. If prompted, allow Termian to access the local network. Check System Settings > Privacy & Security > Local Network.",
-            ).to_owned());
-        })
-        .await
+        if let Some(jump) = jump.as_ref() {
+            let channel = jump.channel_open_direct_tcpip(target.host.as_str(), target.port.into(), "127.0.0.1", 0).await
+                .map_err(|error| format!("Jump host could not open a channel to {address}: {error}"))?;
+            return Ok::<Box<dyn route::Transport>, String>(Box::new(channel.into_stream()));
+        }
+        let stream = if proxy.is_empty() {
+            #[cfg(target_os = "macos")]
+            {
+                let addresses = tokio::net::lookup_host((target.host.as_str(), target.port)).await.map_err(|error| error.to_string())?;
+                connect_macos_tcp(addresses, tokio::net::TcpStream::connect, async {
+                    io.lock().await.log(crate::language::text(
+                        "macOS could not reach the local address. If prompted, allow Termian to access the local network. Check System Settings > Privacy & Security > Local Network.",
+                    ).to_owned());
+                }).await
+            }
+            #[cfg(not(target_os = "macos"))]
+            { tokio::net::TcpStream::connect((target.host.as_str(), target.port)).await }
+        } else {
+            route::proxy_connect(proxy, &target.host, target.port).await
+        }.map_err(|error| error.to_string())?;
+        let _ = stream.set_nodelay(true);
+        Ok(Box::new(stream))
     };
-    #[cfg(not(target_os = "macos"))]
-    let connect = tokio::net::TcpStream::connect((target.host.as_str(), target.port));
     let stream = tokio::time::timeout(CONNECT_TIMEOUT, connect)
         .await
         .map_err(|_| format!("ssh: connect to host {address}: timed out"))?
         .map_err(|error| format!("ssh: connect to host {address}: {error}"))?;
-    let _ = stream.set_nodelay(true);
     io.lock().await.log("TCP connection established".into());
     if target.options.verbose {
         io.lock().await.log(format!("debug1: Connection established to {address}, starting the SSH handshake"));
@@ -947,6 +1083,7 @@ async fn open(
         io: io.clone(),
         forward_to,
         server_id,
+        _jump: jump,
         #[cfg(unix)]
         agent: target.options.agent_forwarding,
     };
@@ -968,7 +1105,7 @@ async fn open(
     let picked = io.lock().await.take_identity().map(|(password, key)| SshTarget { password, key, ..target.clone() });
     authenticate(&mut handle, &username, picked.as_ref().unwrap_or(target), &io).await?;
     io.lock().await.log("Authentication succeeded".into());
-    Ok(handle)
+    Ok((handle, username))
 }
 
 async fn authenticate(
@@ -1105,11 +1242,40 @@ impl Backoff {
     }
 }
 
+fn cpu_usage(samples: &str) -> Option<u8> {
+    fn counters(line: &str) -> Option<(u64, u64)> {
+        let mut fields = line.split_whitespace();
+        if fields.next()? != "cpu" { return None; }
+        let mut total = 0u64;
+        let mut idle = 0u64;
+        for index in 0..8 {
+            let ticks = fields.next()?.parse::<u64>().ok()?;
+            total = total.checked_add(ticks)?;
+            if matches!(index, 3 | 4) { idle += ticks; }
+        }
+        Some((total, idle))
+    }
+    let mut lines = samples.lines();
+    let (total, idle) = counters(lines.next()?)?;
+    let (end, rest) = counters(lines.next()?)?;
+    let elapsed = end.checked_sub(total)?;
+    let busy = elapsed.checked_sub(rest.checked_sub(idle)?)?;
+    (elapsed > 0).then(|| (busy as f64 * 100.0 / elapsed as f64).round() as u8)
+}
+
+#[test]
+fn cpu_usage_excludes_idle_wait_and_duplicate_guest_ticks() {
+    assert_eq!(cpu_usage("cpu 10 0 0 30 0 0 0 0 5 0\ncpu 12 0 1 36 1 0 0 0 7 0"), Some(30));
+    assert_eq!(cpu_usage("cpu 1 0 0 1 0 0 0 0\ncpu 1 0 0 1 0 0 0 0"), None);
+    assert_eq!(cpu_usage("cpu invalid"), None);
+}
+
 async fn pump(
     channel: russh::Channel<client::Msg>,
     mut input: UnboundedReceiver<Input>,
     events: EventTx,
     mut charset: Option<Charset>,
+    handle: Arc<Handle<Verifier>>,
 ) -> Result<(), String> {
     let (mut reader, writer) = channel.split();
     loop {
@@ -1142,6 +1308,36 @@ async fn pump(
                 }
                 Some(Input::Resize(cols, rows)) => {
                     let _ = writer.window_change(cols as u32, rows as u32, 0, 0).await;
+                }
+                Some(Input::Cpu(reply)) => {
+                    let handle = handle.clone();
+                    tokio::spawn(async move {
+                        let samples = exec(&handle, "head -n 1 /proc/stat && sleep 1 && head -n 1 /proc/stat").await;
+                        let _ = reply.send(samples.as_deref().and_then(cpu_usage));
+                    });
+                }
+                Some(Input::Browse(path, reply)) => {
+                    let handle = handle.clone();
+                    tokio::spawn(async move {
+                        let listing = crate::remote_fs::browse(&handle, path);
+                        let result = tokio::time::timeout(Duration::from_secs(30), listing).await
+                            .unwrap_or_else(|_| Err("SFTP read timed out.".into()));
+                        let _ = reply.send(result);
+                    });
+                }
+                Some(Input::TextFile(path, request, reply)) => {
+                    let handle = handle.clone();
+                    tokio::spawn(async move {
+                        let writing = request.save.is_some();
+                        let operation = crate::remote_fs::text_file(&handle, path, request);
+                        let result = if writing {
+                            operation.await
+                        } else {
+                            tokio::time::timeout(Duration::from_secs(30), operation).await
+                                .unwrap_or_else(|_| Err("SFTP read timed out.".into()))
+                        };
+                        let _ = reply.send(result);
+                    });
                 }
                 Some(Input::Answer(_)) => {}
                 Some(Input::Close) | None => {
@@ -1755,6 +1951,56 @@ pub(crate) mod tests {
         }
     }
 
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn openssh_runs_a_shell_with_the_termian_known_hosts_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let target = target(server::start(), dir.path().join("known hosts"));
+        if !openssh_available(&target) { return; }
+        crate::known_hosts::learn(&target.host, target.port, server::host_key().public_key(), &target.known_hosts).unwrap();
+        let mut session = openssh(&target, 80, 24).unwrap();
+        let prompt = collect_until(&mut session, "password:");
+        assert!(prompt.contains("password:"), "{prompt}");
+        session.write(format!("{}\n", server::PASSWORD).as_bytes());
+        let greeting = collect_until(&mut session, "welcome");
+        assert!(greeting.contains("welcome"), "{greeting}");
+    }
+
+    #[test]
+    fn ssh_shell_through_two_jump_hosts() {
+        let dir = tempfile::tempdir().unwrap();
+        let first = server::start();
+        let second = server::start();
+        let mut target = target(server::start(), dir.path().join("known_hosts"));
+        target.options.route.jumps = format!("root@127.0.0.1:{first}, root@127.0.0.1:{second}");
+        target.password = Some(server::PASSWORD.into());
+        let mut session = ssh(target, 80, 24);
+        for port in [first, second] {
+            let question = collect_until(&mut session, "<hostkey");
+            assert!(question.contains(&format!("Connecting to 127.0.0.1:{port}")), "{question}");
+            assert!(question.contains("<hostkey"), "{question}");
+            session.answer(Answer::HostKey(HostKeyDecision::Once));
+            loop {
+                let question = collect_until(&mut session, "<prompt");
+                assert!(question.contains("<prompt"), "{question}");
+                if question.contains("password echo=false") {
+                    session.answer(Answer::Text(Some(server::PASSWORD.into())));
+                    break;
+                }
+                assert!(question.contains("Passphrase for key"), "{question}");
+                session.answer(Answer::Text(Some(String::new())));
+            }
+        }
+        let question = collect_until(&mut session, "<hostkey");
+        assert!(question.contains("<hostkey"), "{question}");
+        session.answer(Answer::HostKey(HostKeyDecision::Once));
+        let output = collect_until(&mut session, "welcome");
+        assert!(output.contains("welcome"), "{output}");
+        session.write(b"through-jumps");
+        let output = collect_until(&mut session, "echo:through-jumps");
+        assert!(output.contains("echo:through-jumps"), "{output}");
+    }
+
     #[test]
     fn terminal_settings_reach_the_connection() {
         let dir = tempfile::tempdir().unwrap();
@@ -1764,7 +2010,8 @@ pub(crate) mod tests {
         assert!(!target.options.kex().contains(&russh::kex::MLKEM768X25519_SHA256));
         assert!(SshOptions::default().kex().contains(&russh::kex::MLKEM768X25519_SHA256));
         assert_eq!(target.options.config().keepalive_interval, Some(Duration::from_secs(5)));
-        assert_eq!(SshOptions::default().config().keepalive_interval, None, "0 sends no keepalives");
+        assert_eq!(SshOptions::default().config().keepalive_interval, Some(Duration::from_secs(20)));
+        assert_eq!(SshOptions { keepalive: 0, ..Default::default() }.config().keepalive_interval, None);
         let mut session = ssh(target, 80, 24);
         collect_until(&mut session, "<hostkey");
         session.answer(Answer::HostKey(HostKeyDecision::Once));
@@ -1935,15 +2182,25 @@ pub(crate) mod tests {
     fn ssh_asks_to_trust_new_host_then_password_then_runs_shell() {
         let dir = tempfile::tempdir().unwrap();
         let known_hosts = dir.path().join("known_hosts");
-        let mut session = ssh(target(server::start(), known_hosts.clone()), 100, 30);
+        let mut target = target(server::start(), known_hosts.clone());
+        target.username = None;
+        let mut session = ssh(target, 100, 30);
 
         let output = collect_until(&mut session, "<hostkey");
         assert!(output.contains("<stage Connecting>") && output.contains("<stage Verifying>"), "{output:?}");
         assert!(output.contains("<hostkey ED25519 "), "{output:?}");
         session.answer(Answer::HostKey(HostKeyDecision::Save));
-        let output = collect_until(&mut session, "echo=false>");
-        assert!(output.contains("<prompt root@127.0.0.1's password echo=false>"), "{output:?}");
-        session.answer(Answer::Text(Some(server::PASSWORD.into())));
+        let mut login = crate::login::LoginState::default();
+        for (prompt, echo, input) in [("Username", true, "root"), ("root@127.0.0.1's password", false, server::PASSWORD)] {
+            let expected = format!("<prompt {prompt} echo={echo}>");
+            let output = collect_until(&mut session, &expected);
+            assert!(output.contains(&expected), "{output:?}");
+            login.apply(LoginEvent::Prompt { text: prompt.into(), echo });
+            login.input.push_str(input);
+            let typed = login.take_text_answer().unwrap();
+            session.answer(login.answer(typed).unwrap());
+            assert!(login.question.is_none());
+        }
         let output = collect_until(&mut session, "welcome");
         assert!(output.contains("<stage Ready>"), "{output:?}");
         assert!(output.contains("pty xterm-256color 100x30"), "{output:?}");

@@ -139,7 +139,7 @@ impl Shell {
                 let selected = index == palette.selected;
                 let at = index;
                 let tile = match item {
-                    Item::Host { os, .. } => os_tile(os.as_deref()),
+                    Item::Host { id, os, .. } => self.vault.host(*id).map(super::hosts::host_tile).unwrap_or_else(|| os_tile(os.as_deref())),
                     Item::Tab { .. } => super::hosts::tile("terminal", theme::TILE_BLUE),
                     Item::QuickConnect(_) => super::hosts::tile("connect", theme::TILE_BLUE),
                     Item::LocalTerminal => super::hosts::tile("local", theme::TILE_BLUE),

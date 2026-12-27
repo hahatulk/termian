@@ -51,8 +51,14 @@ fn id_of(value: &Value, field: &str) -> Option<Value> {
 
 /// Legacy host settings from a host and its SSH config; the startup snippet is
 /// linked by the caller.
-fn host_settings(host: &Value, config: &Value) -> HostSettings {
-    HostSettings {
+fn host_settings(host: &Value, config: &Value) -> Result<HostSettings, String> {
+    let route = config.get("termian_ssh_route")
+        .map(|route| serde_json::from_value(route.clone()).map_err(|_| "Invalid SSH route in the Vault snapshot."))
+        .transpose()?.unwrap_or_default();
+    Ok(HostSettings {
+        desktop: config.get("termian_desktop")
+            .map(|value| serde_json::from_value(value.clone()).map_err(|_| "Invalid desktop settings in the Vault snapshot."))
+            .transpose()?,
         ctrl_h_backspace: host.get("backspace").and_then(Value::as_str).is_some_and(|b| b != "default"),
         agent_forwarding: config.get("agent_forwarding").and_then(Value::as_bool).unwrap_or(false),
         charset: optional(config, "charset").filter(|c| !c.eq_ignore_ascii_case("UTF-8")),
@@ -67,7 +73,8 @@ fn host_settings(host: &Value, config: &Value) -> HostSettings {
         startup_snippet: None,
         startup_command: optional(config, "startup_command"),
         color_scheme: config.get("color_scheme").filter(|c| !c.is_null()).cloned(),
-    }
+        route,
+    })
 }
 
 fn rule_type(kind: RuleKind) -> &'static str {
@@ -167,14 +174,20 @@ pub fn export(vault: &Vault, now: &str) -> Value {
         .identities
         .iter()
         .map(|i| {
-            overlay(vault, &key("identities", i.id), json!({
+            let mut record = overlay(vault, &key("identities", i.id), json!({
                 "local_id": i.id,
                 "label": i.label,
                 "username": Some(i.username.clone()).filter(|u| !u.is_empty()),
                 "password": i.password,
                 "ssh_key": reference(exported_key(i.key)),
                 "is_visible": true,
-            }))
+            }));
+            if !i.is_ssh() {
+                record["termian_identity"] = json!(i.kind);
+            } else if let Some(fields) = record.as_object_mut() {
+                fields.remove("termian_identity");
+            }
+            record
         })
         .collect();
 
@@ -210,6 +223,17 @@ pub fn export(vault: &Vault, now: &str) -> Value {
             config["startup_command"] = json!(command);
         } else if let Some(fields) = config.as_object_mut() {
             fields.remove("startup_command");
+        }
+        if let Some(desktop) = &settings.desktop {
+            config["termian_desktop"] = json!(desktop);
+            config["port"] = json!(host.port);
+        } else if let Some(fields) = config.as_object_mut() {
+            fields.remove("termian_desktop");
+        }
+        if !settings.route.is_default() {
+            config["termian_ssh_route"] = json!(settings.route);
+        } else if let Some(fields) = config.as_object_mut() {
+            fields.remove("termian_ssh_route");
         }
         hosts.push(overlay(vault, &key("hosts", host.id), json!({
             "local_id": host.id,
@@ -364,7 +388,11 @@ pub fn import(vault: &mut Vault, snapshot: &Value, matched: &Ids) -> Result<Valu
         }
         let password = optional(raw, "password");
         let ssh_key = find(&ids, "sshKeys", raw, "ssh_key");
+        let kind = raw.get("termian_identity")
+            .map(|value| serde_json::from_value(value.clone()).map_err(|_| "Invalid identity type in the Vault snapshot."))
+            .transpose()?.unwrap_or_default();
         identities.push(Identity {
+            kind,
             id,
             label: text(raw, "label"),
             username: text(raw, "username"),
@@ -412,6 +440,7 @@ pub fn import(vault: &mut Vault, snapshot: &Value, matched: &Ids) -> Result<Valu
     for raw in list("hosts") {
         let id = assign("hosts", &raw, &mut pairs, &mut ids);
         let config = id_of(&raw, "ssh_config").and_then(|c| configs.get(&token(&c))).cloned();
+        let settings = host_settings(&raw, config.as_ref().unwrap_or(&Value::Null))?;
         let identity_ref = config.as_ref().and_then(|c| id_of(c, "identity"));
         let own = identity_ref.as_ref().and_then(|i| hidden.get(&token(i)));
         let shared = identity_ref.as_ref().filter(|_| own.is_none()).and_then(|i| ids.get(&("identities", token(i))).copied());
@@ -426,8 +455,8 @@ pub fn import(vault: &mut Vault, snapshot: &Value, matched: &Ids) -> Result<Valu
             key: own.and_then(|i| find(&ids, "sshKeys", i, "ssh_key")),
             identity: shared,
             tags: raw.get("tags").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str).map(str::to_owned).collect(),
-            port: config.as_ref().and_then(|c| c.get("port")).and_then(Value::as_u64).and_then(|p| u16::try_from(p).ok()).filter(|p| *p != 22),
-            settings: config.as_ref().map(|c| host_settings(&raw, c)).unwrap_or_else(|| host_settings(&raw, &Value::Null)),
+            port: config.as_ref().and_then(|c| c.get("port")).and_then(Value::as_u64).and_then(|p| u16::try_from(p).ok()).filter(|p| *p != 22 || settings.desktop.is_some()),
+            settings,
         });
         // Snippets come later; the startup snippet is linked once they have ids.
         if let Some(snippet) = config.as_ref().and_then(|c| id_of(c, "startup_snippet")) {
@@ -770,6 +799,7 @@ mod tests {
     fn host_settings_travel_in_the_legacy_fields() {
         let mut vault = sample();
         vault.hosts[0].settings = HostSettings {
+            desktop: None,
             ctrl_h_backspace: true,
             agent_forwarding: true,
             charset: Some("KOI8-R".into()),
@@ -777,6 +807,11 @@ mod tests {
             startup_snippet: Some(7),
             startup_command: None,
             color_scheme: Some(json!("Night Owl")),
+            route: crate::session::SshRoute {
+                jumps: "operator@jump.invalid".into(),
+                proxy: "socks5://proxy.invalid:1080".into(),
+                identity_files: vec!["~/.ssh/testkey".into()],
+            },
         };
         let snapshot = validate_snapshot(&export(&vault, NOW)).unwrap();
         let web = snapshot["hosts"].as_array().unwrap().iter().find(|h| h["label"] == "web").unwrap();
@@ -791,6 +826,54 @@ mod tests {
         let snippet = copy.snippets.iter().find(|s| s.label == "top").unwrap().id;
         assert_eq!(web.settings, HostSettings { startup_snippet: Some(snippet), ..vault.hosts[0].settings.clone() });
         assert_eq!(copy.hosts.iter().find(|h| h.label == "api").unwrap().settings, HostSettings::default(), "defaults stay empty");
+    }
+
+    #[test]
+    fn rdp_identity_round_trips_without_becoming_an_ssh_choice() {
+        let mut vault = sample();
+        let mut identity = vault.identities[0].clone();
+        identity.id = vault.next_id();
+        identity.key = None;
+        identity.kind = crate::vault::IdentityKind::Rdp { domain: "LAB".into() };
+        vault.hosts[0].identity = Some(identity.id);
+        vault.hosts[0].settings.desktop = Some(crate::desktop_host::Desktop::Rdp {
+            domain: String::new(), resolution: None,
+        });
+        vault.save_identity(identity.clone());
+        let snapshot = validate_snapshot(&export(&vault, NOW)).unwrap();
+        let mut copy = Vault::default();
+        import(&mut copy, &snapshot, &Ids::new()).unwrap();
+        let host = copy.hosts.iter().find(|h| h.settings.desktop.is_some()).unwrap();
+        assert_eq!(copy.host_identity(host).unwrap().kind, identity.kind);
+        assert_eq!(copy.credentials(host).1, identity.password);
+        assert_eq!(crate::login::IdentityChoice::all(&copy).len(), 1);
+    }
+
+    #[test]
+    fn desktop_hosts_round_trip() {
+        use crate::desktop_host::{Desktop, Resolution, VncTransport};
+        let mut vault = sample();
+        let old: Desktop = serde_json::from_str(r#"{"Rdp":{"domain":"LAB"}}"#).unwrap();
+        assert_eq!(old, Desktop::Rdp { domain: "LAB".into(), resolution: None });
+        let fixed: Desktop = serde_json::from_str(r#"{"Rdp":{"domain":"LAB","resolution":[1920,1080]}}"#).unwrap();
+        assert_eq!(fixed, Desktop::Rdp { domain: "LAB".into(), resolution: Some(Resolution::Fixed((1920, 1080))) });
+        let auto = Desktop::Rdp { domain: String::new(), resolution: Some(Resolution::Auto) };
+        let json = serde_json::to_string(&auto).unwrap();
+        assert_eq!(json, r#"{"Rdp":{"domain":"","resolution":"Auto"}}"#);
+        assert_eq!(serde_json::from_str::<Desktop>(&json).unwrap(), auto);
+        vault.hosts[0].settings.desktop = Some(fixed);
+        vault.hosts[0].port = None;
+        vault.hosts[1].settings.desktop = Some(Desktop::Vnc(VncTransport::Tls));
+        vault.hosts[1].port = Some(5901);
+        let snapshot = validate_snapshot(&export(&vault, NOW)).unwrap();
+        let mut copy = Vault::default();
+        import(&mut copy, &snapshot, &Ids::new()).unwrap();
+        for host in &vault.hosts {
+            let saved = copy.hosts.iter().find(|h| h.label == host.label).unwrap();
+            assert_eq!(saved.settings.desktop, host.settings.desktop);
+            assert_eq!(saved.port, host.port);
+            assert_eq!(saved.subtitle(), host.subtitle());
+        }
     }
 
     #[test]

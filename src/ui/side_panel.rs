@@ -28,11 +28,14 @@ pub enum Tab {
     Terminal,
     Snippets,
     History,
+    Passwords,
     Theme,
+    Assistant,
 }
 
 #[derive(Default)]
 pub struct SidePanel {
+    cpu: Option<(gpui::EntityId, u64, String)>,
     tab: Tab,
     search: String,
     selected: Option<u64>,
@@ -82,7 +85,7 @@ impl Shell {
             .into_any_element()
     }
 
-    fn active_terminal(&self) -> Option<gpui::Entity<super::terminal_view::TerminalView>> {
+    pub(super) fn active_terminal(&self) -> Option<gpui::Entity<super::terminal_view::TerminalView>> {
         self.focused_view(self.tabs.active().id)
     }
 
@@ -120,6 +123,10 @@ impl Shell {
     }
 
     fn on_side_panel_key(&mut self, event: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
+        if self.side_panel.as_ref().is_some_and(|p| p.tab == Tab::Assistant) {
+            self.assistant_key(event, cx);
+            return;
+        }
         let Some(panel) = &mut self.side_panel else { return };
         // ↑/↓ step through the themes, as in the legacy list.
         if panel.tab == Tab::Theme {
@@ -193,12 +200,15 @@ impl Shell {
                     cx.notify();
                 }))
         };
-        let tabs = div().flex().gap(px(6.)).child(tab("panel-tab-terminal", "navigate", Tab::Terminal, cx)).child(tab("panel-tab-snippets", "snippets", Tab::Snippets, cx)).child(tab("panel-tab-history", "logs", Tab::History, cx)).child(tab("panel-tab-theme", "theme", Tab::Theme, cx));
+        let tabs = div().flex().gap(px(6.)).child(tab("panel-tab-terminal", "navigate", Tab::Terminal, cx)).child(tab("panel-tab-snippets", "snippets", Tab::Snippets, cx)).child(tab("panel-tab-history", "logs", Tab::History, cx)).child(tab("panel-tab-passwords", "keychain", Tab::Passwords, cx)).child(tab("panel-tab-theme", "theme", Tab::Theme, cx)).child(tab("panel-tab-assistant", "agent", Tab::Assistant, cx).tooltip(|_, cx| cx.new(|_| super::cloud::Tooltip(tr("AI assistant").into())).into()));
         let body = match panel.tab {
-            Tab::Terminal => self.render_panel_terminal(panel, cx),
+            Tab::Terminal => div().flex_1().min_h_0().child(div().id("terminal-panel-scroll").h_full().overflow_y_scroll()
+                .child(self.render_panel_terminal(panel, cx))),
             Tab::Snippets => self.render_panel_snippets(panel, &self.panel_focus, window, cx),
             Tab::History => self.render_panel_history(panel, cx),
+            Tab::Passwords => self.render_panel_passwords(cx),
             Tab::Theme => self.render_panel_theme(panel, cx),
+            Tab::Assistant => self.render_assistant(window, cx),
         };
         let menu = panel.menu.map(|(id, at)| self.render_panel_menu(id, at, cx));
         let reveal = super::motion::page(body, ("side-panel-page", panel.tab as usize));
@@ -418,6 +428,84 @@ impl Shell {
         .into_any_element()
     }
 
+    pub(super) fn open_quick_panel(&mut self, tab: Tab, cx: &mut Context<Self>) {
+        let panel = self.side_panel.get_or_insert_with(Default::default);
+        panel.tab = tab;
+        panel.menu = None;
+        panel.saving = None;
+        cx.notify();
+    }
+
+    fn render_panel_passwords(&self, cx: &mut Context<Self>) -> Div {
+        use super::dialog::{button, Kind};
+        let body = div().flex().flex_col().gap_2().child(tr("Password"));
+        let Some(view) = self.active_terminal().filter(|v| v.read(cx).assistant_ssh().is_some()) else {
+            return body.child(tr("Connect to an SSH host first."));
+        };
+        let generation = view.read(cx).generation;
+        let mut choices = Vec::new();
+        if view.read(cx).saved_password().is_some() {
+            choices.push((None, tr("Host password").to_owned()));
+        }
+        for identity in self.vault.identities.iter().filter(|i| i.is_ssh()) {
+            if identity.password.as_ref().is_some_and(|s| !s.is_empty()) {
+                choices.push((Some(identity.id), format!("{} ({})", identity.label, identity.username)));
+            }
+        }
+        if choices.is_empty() { return body.child(tr("No saved passwords")); }
+        let mut list = div().id("ssh-passwords").overflow_y_scroll().flex_1();
+        for (index, (id, label)) in choices.into_iter().enumerate() {
+            let target = view.clone();
+            list = list.child(button(&format!("paste-password-{index}"), &label, Kind::Regular, false)
+                .on_click(cx.listener(move |shell, _, window, cx| {
+                    if shell.active_terminal().as_ref() != Some(&target) { return; }
+                    target.update(cx, |v, _| {
+                        if v.generation != generation || v.assistant_ssh().is_none() { return; }
+                        let password = match id {
+                            Some(id) => shell.vault.identity(id).filter(|i| i.is_ssh()).and_then(|i| i.password.as_deref()),
+                            None => v.saved_password(),
+                        };
+                        if let Some(password) = password.filter(|s| !s.is_empty() && !s.chars().any(char::is_control)) {
+                            let text = zeroize::Zeroizing::new(password.to_owned());
+                            v.paste(&text);
+                            v.focus(window);
+                        }
+                    });
+                })));
+        }
+        body.flex_1().min_h_0().child(tr("Paste only at a password prompt with echo disabled.")).child(list)
+    }
+
+    fn cpu_button(&self, panel: &SidePanel, cx: &mut Context<Self>) -> Option<AnyElement> {
+        use super::dialog::{button, Kind};
+        let view = self.active_terminal()?;
+        view.read(cx).assistant_ssh()?;
+        let generation = view.read(cx).generation;
+        let id = view.entity_id();
+        let label = panel.cpu.as_ref().filter(|(v, g, _)| (*v, *g) == (id, generation))
+            .map_or(tr("Measure CPU (Linux)"), |(_, _, text)| text.as_str());
+        Some(button("measure-cpu", label, Kind::Regular, label == "CPU…")
+            .on_click(cx.listener(move |shell, _, _, cx| {
+                if shell.active_terminal().as_ref() != Some(&view) || view.read(cx).generation != generation { return; }
+                let Some(session) = view.read(cx).assistant_ssh() else { return };
+                let Some(panel) = shell.side_panel.as_mut() else { return };
+                panel.cpu = Some((id, generation, "CPU…".to_owned()));
+                let reply = session.cpu_usage();
+                cx.spawn(async move |this, cx| {
+                    let usage = reply.await.ok().flatten();
+                    let _ = this.update(cx, |shell, cx| {
+                        if let Some((v, g, text)) = shell.side_panel.as_mut().and_then(|p| p.cpu.as_mut()) {
+                            if (*v, *g) == (id, generation) {
+                                *text = usage.map_or_else(|| tr("CPU unavailable").to_owned(), |value| format!("CPU: {value}%"));
+                                cx.notify();
+                            }
+                        }
+                    });
+                }).detach();
+                cx.notify();
+            })).into_any_element())
+    }
+
     fn render_panel_history(&self, panel: &SidePanel, cx: &mut Context<Self>) -> Div {
         // Legacy «Host History»: a saved host's own commands; everything for local and unsaved sessions.
         let host = self.workspaces.get(&self.tabs.active().id).and_then(|w| w.panes.get(&w.focused)).and_then(|p| match p.origin {
@@ -591,11 +679,101 @@ impl Shell {
             .flex()
             .flex_col()
         });
+        let controls = self.active_terminal().map(|view| {
+            use super::dialog::{button, Kind};
+            let v = view.read(cx);
+            let (recording, playing, saved) = v.macro_controls();
+            let ready = v.automation_ready();
+            let record = view.clone();
+            let generation = v.generation;
+            let review = view.clone();
+            let replay = view.clone();
+            let persist = view.clone();
+            let scheduled = v.macro_scheduled();
+            let schedule = (saved && !playing && !recording && !scheduled && ready).then(|| {
+                div().flex().flex_col().gap_1()
+                    .child(div().text_xs().text_color(rgb(theme::TEXT_MUTED)).child(tr("Schedule one replay in this terminal")))
+                    .child(div().flex().flex_wrap().gap_1().children([
+                        (1, "1 min"), (5, "5 min"), (30, "30 min"),
+                    ].into_iter().map(|(minutes, label)| {
+                        let target = view.clone();
+                        button(&format!("macro-schedule-{minutes}"), tr(label), Kind::Regular, false)
+                            .on_click(cx.listener(move |shell, _, window, cx| {
+                                let owner = cx.weak_entity();
+                                target.update(cx, |v, cx| {
+                                    if v.generation == generation { v.schedule_macro(minutes, owner, window, cx); }
+                                });
+                                if shell.side_panel.is_some() { cx.notify(); }
+                            }))
+                    })))
+            });
+            let progress = v.macro_progress().map(|(message, error)| div().text_xs()
+                .text_color(rgb(if error { theme::ERROR } else if playing { theme::ACCENT } else { theme::TEXT_MUTED }))
+                .child(message));
+            let commands = v.macro_review();
+            let list = commands.map(|commands| {
+                let rows = commands.iter().enumerate().map(|(index, command)| {
+                    let mut row = div().flex().flex_col().flex_none().gap_1().p_1()
+                        .child(div().font_family("Menlo").text_xs().child(format!("{}. {}", index + 1, command)));
+                    if !playing && !recording {
+                        let target = view.clone();
+                        let expected = command.clone();
+                        row = row.child(button(&format!("macro-remove-{index}"), tr("Remove from macro"), Kind::Text, false)
+                            .on_click(cx.listener(move |_, _, _, cx| {
+                                target.update(cx, |v, _| {
+                                    if v.generation == generation { v.remove_macro_command(index, &expected); }
+                                });
+                                cx.notify();
+                            })));
+                    }
+                    row
+                });
+                div().id("macro-commands").max_h(px(180.)).overflow_y_scroll()
+                    .flex().flex_col().bg(rgb(theme::INPUT)).children(rows)
+            });
+            div().flex().flex_col().gap_1()
+                .child(button("macro-record", tr(if recording { "Finish recording" } else { "Record command macro" }), Kind::Regular, !recording && !ready)
+                    .on_click(cx.listener(move |_, _, window, cx| {
+                        record.update(cx, |v, _| { v.toggle_record(); v.focus(window); });
+                        cx.notify();
+                    })))
+                .when(saved, |d| d.child(button("macro-review", tr(if commands.is_some() { "Hide recorded commands" } else { "Review recorded commands" }), Kind::Regular, false)
+                    .on_click(cx.listener(move |_, _, _, cx| {
+                        review.update(cx, |v, _| {
+                            if v.generation == generation { v.toggle_macro_review(); }
+                        });
+                        cx.notify();
+                    }))))
+                .children(list)
+                .when(v.macro_can_save(), |d| d.child(button("macro-save", tr(if saved { "Save macro on this device" } else { "Clear saved macro" }), Kind::Regular, false)
+                    .on_click(cx.listener(move |_, _, _, cx| {
+                        persist.update(cx, |v, _| {
+                            if v.generation == generation { v.save_macro(); }
+                        });
+                        cx.notify();
+                    }))))
+                .children(schedule)
+                .when(scheduled, |d| d.child(button("macro-cancel-schedule", tr("Cancel scheduled replay"), Kind::Regular, false)
+                    .on_click(cx.listener(move |_, _, _, cx| {
+                        view.update(cx, |v, _| {
+                            if v.generation == generation { v.cancel_macro_schedule(); }
+                        });
+                        cx.notify();
+                    }))))
+                .children(progress)
+                .child(button("macro-replay", tr(if playing { "Stop replay" } else { "Replay macro" }), Kind::Regular, !playing && (!ready || !saved || recording))
+                    .on_click(cx.listener(move |_, _, _, cx| {
+                        replay.update(cx, |v, _| { if v.generation == generation { v.set_macro_replay(!playing); } });
+                        cx.notify();
+                    })))
+        });
         div()
             .flex()
             .flex_col()
             .gap(px(12.))
             .child(search)
+            .children(self.cpu_button(panel, cx))
+            .children(controls)
             .child(div().h(px(1.)).w_full().bg(rgb(theme::TITLE_BAR)))
             .child(autocomplete)
             .children(choices)

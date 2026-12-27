@@ -117,9 +117,17 @@ fn packages(version: &Version) -> [(&'static str, String); 4] {
     ]
 }
 
+fn manual_packages(version: &Version) -> [String; 3] {
+    [
+        format!("termian-{version}-mac-arm64.dmg"),
+        format!("termian-{version}-linux-x86_64.rpm"),
+        format!("termian-{version}-linux-x86_64.AppImage"),
+    ]
+}
+
 fn exact_assets(dir: &Path, version: &Version, files: &[(&str, String)]) -> Result<()> {
     let mut expected: BTreeSet<String> = files.iter().map(|(_, name)| name.clone()).collect();
-    expected.insert(format!("termian-{version}-mac-arm64.dmg"));
+    expected.extend(manual_packages(version));
     let mut actual = BTreeSet::new();
     for entry in fs::read_dir(dir)? {
         let entry = entry?;
@@ -278,9 +286,19 @@ mod tests {
         )
         .unwrap();
 
+        for name in &manual_packages(&version)[1..] {
+            assert!(
+                sign_assets(dir.path(), &version, "owner/repo", "", &pair.pk, &pair.sk).is_err()
+            );
+            fs::write(dir.path().join(name), package_bytes).unwrap();
+        }
         sign_assets(dir.path(), &version, "owner/repo", "", &pair.pk, &pair.sk).unwrap();
         let manifest: serde_json::Value =
             serde_json::from_reader(File::open(dir.path().join("latest.json")).unwrap()).unwrap();
+        assert_eq!(
+            manifest["platforms"].as_object().unwrap().len(),
+            files.len()
+        );
         for (target, name) in files {
             let sig = manifest["platforms"][target]["signature"].as_str().unwrap();
             assert_eq!(

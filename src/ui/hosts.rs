@@ -55,7 +55,16 @@ fn sized_tile(name: &str, background: u32, size: f32, glyph_size: f32) -> Div {
 }
 
 pub(super) fn host_tile(host: &Host) -> Div {
-    os_tile(host.os.as_deref())
+    host_tile_sized(host, 40., 20.)
+}
+
+pub(super) fn host_tile_sized(host: &Host, size: f32, glyph_size: f32) -> Div {
+    use termian_native::desktop_host::Desktop;
+    match &host.settings.desktop {
+        Some(Desktop::Rdp { .. }) => sized_tile("rdp", theme::TILE_BLUE, size, glyph_size),
+        Some(Desktop::Vnc(_)) => sized_tile("vnc", 0x6451a5, size, glyph_size),
+        None => os_tile_sized(host.os.as_deref(), size, glyph_size),
+    }
 }
 
 /// Host icon tile for a distribution name; unknown systems get a generic icon.
@@ -241,6 +250,45 @@ impl Shell {
         }
     }
 
+    fn import_ssh_config(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let selection = cx.prompt_for_paths(gpui::PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: Some(tr("Import SSH Config").into()),
+        });
+        let vault = self.vaults.selected();
+        let group = self.group;
+        cx.spawn_in(window, async move |this, cx| {
+            let Ok(Ok(Some(paths))) = selection.await else { return };
+            let Some(path) = paths.into_iter().next() else { return };
+            let result = cx.background_executor().spawn(async move { termian_native::ssh_config::read(&path) }).await;
+            let _ = this.update_in(cx, |shell, _, cx| {
+                if shell.vaults.selected() != vault { return; }
+                match result {
+                    Ok(hosts) => {
+                        let group = group.filter(|id| shell.vault.group(*id).is_some());
+                        let mut added = false;
+                        for mut host in hosts {
+                            if shell.vault.hosts.iter().any(|existing| existing.display_label().eq_ignore_ascii_case(&host.label)) {
+                                continue;
+                            }
+                            host.id = shell.vault.next_id();
+                            host.group = group;
+                            shell.vault.save_host(host);
+                            added = true;
+                        }
+                        if added {
+                            shell.save_vault();
+                        }
+                    }
+                    Err(error) => shell.vault_error = Some(format!("{}: {error}", tr("Import SSH Config"))),
+                }
+                cx.notify();
+            });
+        }).detach();
+    }
+
     fn render_hosts(&self, window: &Window, cx: &mut Context<Self>) -> Div {
         let focused = self.search_focus.is_focused(window);
         let search = div()
@@ -300,6 +348,7 @@ impl Shell {
                 shell.open_local_terminal(window, cx);
             })))
             .child(tool_button("serial", "serial", tr("SERIAL")).on_click(cx.listener(|shell, _, window, cx| shell.open_serial(window, cx))))
+            .child(tool_button("import-ssh-config", "download", tr("Import SSH Config")).on_click(cx.listener(|shell, _, window, cx| shell.import_ssh_config(window, cx))))
             .child(div().flex_1())
             .child(self.ping_all_button(cx))
             .children(self.listing_controls("hosts", false, true, window, cx));
@@ -307,7 +356,7 @@ impl Shell {
         let mut body = div().id("hosts-scroll").flex_1().overflow_y_scroll().px(px(super::sections::BODY_PADDING)).pb_5();
 
         if let Some(error) = &self.vault_error {
-            body = body.child(div().pt_5().text_color(rgb(theme::TILE_UBUNTU)).child(termian_native::ui_format!("Vault: {error}", "Хранилище: {error}")));
+            body = body.child(div().pt_5().text_color(rgb(theme::TILE_UBUNTU)).child(termian_native::ui_format!("Vault: {error}", "Хранилище: {error}", error = error)));
         }
 
         if !self.query.trim().is_empty() {
@@ -337,7 +386,7 @@ impl Shell {
         let draft = self.host_editor.as_ref().filter(|e| e.is_new && e.host.group == self.group).map(|e| {
             let address = e.host.address.trim();
             let title = if address.is_empty() { tr("Enter IP or Hostname...").to_owned() } else { address.to_owned() };
-            card("host-draft".into(), tile("new_host", theme::TILE_BLUE), title, "ssh".into()).border_1().border_color(rgb(theme::ACCENT))
+            card("host-draft".into(), host_tile(&e.host), title, e.host.subtitle()).border_1().border_color(rgb(theme::ACCENT))
         });
         if !hosts.is_empty() || draft.is_some() {
             body = body.child(section_title(tr("Hosts"))).child(self.cards("hosts").children(draft).children(

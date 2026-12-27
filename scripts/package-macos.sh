@@ -14,6 +14,24 @@ trap 'rm -rf "$scratch"' EXIT
 app="$scratch/bundle/termian.app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 install -m 755 "$binary" "$app/Contents/MacOS/termian"
+install -m 755 "$(dirname "$binary")/termian-remote-desktop" "$app/Contents/MacOS/termian-remote-desktop"
+viewer="$app/Contents/MacOS/termian-remote-desktop"
+frameworks="$app/Contents/Frameworks"
+mkdir -p "$frameworks"
+kerberos="$(brew --prefix krb5)"
+for lib in krb5 k5crypto com_err krb5support; do
+  install -m 755 "$kerberos/lib/lib$lib.dylib" "$frameworks/lib$lib.dylib"
+  install_name_tool -id "@loader_path/lib$lib.dylib" "$frameworks/lib$lib.dylib"
+done
+cp "$kerberos/NOTICE" "$app/Contents/Resources/Kerberos-NOTICE"
+for item in "$viewer" "$frameworks"/*.dylib; do
+  while read -r dep; do
+    name="${dep##*/}"
+    name="${name%%.*}.dylib"
+    [[ -f "$frameworks/$name" ]] || continue
+    install_name_tool -change "$dep" "@loader_path/../Frameworks/$name" "$item"
+  done < <(otool -L "$item" | awk '/^\t\// && !/\/System\/|\/usr\/lib\// {print $1}')
+done
 cp "$root/assets/app/icon.icns" "$app/Contents/Resources/"
 cp "$root/assets/app/Info.plist" "$app/Contents/Info.plist"
 plutil -insert CFBundleShortVersionString -string "$bundle_version" "$app/Contents/Info.plist"
@@ -28,12 +46,16 @@ if [[ "$identity" != "-" ]]; then
   done
   sign=(--options runtime --timestamp)
   if [[ -n "${APPLE_KEYCHAIN:-}" ]]; then sign+=(--keychain "$APPLE_KEYCHAIN"); fi
+  codesign --force --sign "$identity" "${sign[@]}" "$frameworks"/*.dylib
+  codesign --force --sign "$identity" "${sign[@]}" "$viewer"
   codesign --force --sign "$identity" "${sign[@]}" "$app"
   ditto -c -k --keepParent "$app" "$scratch/termian.zip"
   xcrun notarytool submit "$scratch/termian.zip" --wait --apple-id "$APPLE_ID" --password "$APPLE_PASSWORD" --team-id "$APPLE_TEAM_ID"
   xcrun stapler staple "$app"
   spctl --assess --type execute --verbose "$app"
 else
+  codesign --force --sign - "$frameworks"/*.dylib
+  codesign --force --sign - "$viewer"
   codesign --force --sign - "$app"
 fi
 codesign --verify --deep --strict --verbose=2 "$app"

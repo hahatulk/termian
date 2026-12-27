@@ -33,6 +33,20 @@ impl Terminal {
         self.term.mode().intersects(TermMode::MOUSE_MODE) && self.term.grid().display_offset() == 0
     }
 
+    pub fn alternate_scroll_input(&self, rows: i32) -> Option<Vec<u8>> {
+        let mode = self.term.mode();
+        if rows == 0
+            || !mode.contains(TermMode::ALT_SCREEN | TermMode::ALTERNATE_SCROLL)
+            || mode.intersects(TermMode::MOUSE_MODE)
+            || self.term.grid().display_offset() != 0
+        {
+            return None;
+        }
+        let key = if rows > 0 { "up" } else { "down" };
+        let bytes = self.key_input(key, None, Modifiers::default(), false)?;
+        Some(bytes.repeat(rows.unsigned_abs().min(64) as usize))
+    }
+
     pub fn mouse_pressed(&self, button: Button) -> bool {
         self.mouse.pressed & button.mask() != 0
     }
@@ -222,6 +236,42 @@ mod tests {
             t.mouse_input(Release(Left), (1, 1), shift).unwrap(),
             b"\x1b[<4;2;2m"
         );
+    }
+
+    #[test]
+    fn alternate_scroll_uses_the_programs_cursor_keys() {
+        let mut t = Terminal::new(80, 24);
+        assert_eq!(t.alternate_scroll_input(1), None);
+        t.feed(b"\x1b[?1049h");
+        assert_eq!(t.alternate_scroll_input(0), None);
+        assert_eq!(t.alternate_scroll_input(2).unwrap(), b"\x1b[A\x1b[A");
+        t.feed(b"\x1b[?1h");
+        assert_eq!(t.alternate_scroll_input(-2).unwrap(), b"\x1bOB\x1bOB");
+        assert_eq!(
+            t.alternate_scroll_input(i32::MAX).unwrap(),
+            b"\x1bOA".repeat(64)
+        );
+        t.feed(b"\x1b[?1007l");
+        assert_eq!(t.alternate_scroll_input(-1), None);
+        t.feed(b"\x1b[?1007;1000;1006h");
+        assert_eq!(t.alternate_scroll_input(-1), None);
+        assert_eq!(
+            input(
+                &mut t,
+                Scroll {
+                    columns: 0,
+                    rows: -1
+                },
+                0,
+                0
+            )
+            .unwrap(),
+            b"\x1b[<65;1;1M"
+        );
+        t.feed(b"\x1b[?1000l");
+        assert_eq!(t.alternate_scroll_input(1).unwrap(), b"\x1bOA");
+        t.feed(b"\x1b[?1049l");
+        assert_eq!(t.alternate_scroll_input(1), None);
     }
 
     #[test]

@@ -12,10 +12,13 @@ use gpui::{
 };
 use std::path::{Path, PathBuf};
 use std::time::Duration;
+use uuid::Uuid;
 
 use termian_native::edits::{open_path, Associations, EditId, Edited, Edits};
 use termian_native::files::{delete_title, format_size, format_time, join, list_local, name_error, parent, Entry, PERMISSION_BITS};
 use termian_native::remote_fs::{self, Operation, TransferId};
+use termian_native::sftp_queue::{Endpoint, Queue, QueuedCopy};
+use termian_native::store::Store;
 use termian_native::theme;
 use termian_native::transfer::{Conflict, ConflictQuestion, Control, Destination, Direction, Item, Job, Planned, Progress, Resolver, Step, TransferEvent};
 
@@ -47,6 +50,7 @@ pub struct Menu {
 enum Action {
     Open,
     OpenWith,
+    CodeEditor,
     CopyToTarget,
     Rename,
     Delete,
@@ -67,6 +71,7 @@ pub enum Dialog {
     Conflict,
     TransferError(Side, TransferId),
     Transfers,
+    RestartCopy(Uuid),
     Error(String),
     /// Disconnecting this side would lose saved but not uploaded copies.
     EditingInProgress(Side),
@@ -99,6 +104,7 @@ pub struct TransferRow {
     direction: Direction,
     progress: Progress,
     failure: Option<String>,
+    saved: Option<Uuid>,
     after: After,
 }
 
@@ -110,9 +116,9 @@ enum After {
     /// An edited copy went back to the server.
     Uploaded(EditId),
     /// Host-to-host, first half: downloaded into `temp`; now upload it to `to`.
-    Relay { to: Side, temp: PathBuf, destination_dir: String, planned: Planned },
+    Relay { to: Side, temp: tempfile::TempDir, destination_dir: String, planned: Planned },
     /// Host-to-host, second half: the temporary copy can go.
-    Cleanup(PathBuf),
+    Cleanup(tempfile::TempDir),
 }
 
 /// What a row drag carries: the row under the pointer and its panel.
@@ -143,13 +149,95 @@ fn other(side: Side) -> Side {
     side.other()
 }
 
+fn copy_source(copy: &QueuedCopy) -> String {
+    let path = join(&copy.job.source_dir, &copy.job.planned.item.name);
+    match copy.job.direction {
+        Direction::Upload => path,
+        Direction::Download => format!("{}: {path}", copy.endpoint.address()),
+    }
+}
+
+fn copy_target(copy: &QueuedCopy) -> String {
+    let path = join(&copy.job.destination_dir, &copy.job.planned.target);
+    let endpoint = match copy.job.direction {
+        Direction::Upload => Some(&copy.endpoint),
+        Direction::Download => copy.relay.as_ref(),
+    };
+    match endpoint {
+        Some(endpoint) => format!("{}: {path}", endpoint.address()),
+        None => path,
+    }
+}
+
 /// A folder of its own for one host-to-host file.
-fn relay_dir() -> Result<PathBuf, String> {
-    tempfile::Builder::new().prefix("termian-relay-").tempdir()
-        .map(|dir| dir.keep()).map_err(|e| e.to_string())
+fn relay_dir() -> Result<tempfile::TempDir, String> {
+    tempfile::Builder::new().prefix("termian-relay-").tempdir().map_err(|e| e.to_string())
 }
 
 impl SftpState {
+    pub fn forget_side(&mut self, side: Side) {
+        let abandoned: Vec<_> = self.actions.transfers.iter().filter(|row| matches!(&row.after, After::Relay { to, .. } if *to == side))
+            .map(|row| (row.conn, row.id)).collect();
+        for (conn, id) in abandoned {
+            if let Some(remote) = self.remote_mut(conn) {
+                remote.connection.control(id, Control::Cancel);
+            }
+        }
+        self.actions.transfers.retain(|row| {
+            row.conn != side && !matches!(&row.after, After::Relay { to, .. } if *to == side)
+        });
+        self.actions.resolving.retain(|copy| copy.conn != side && copy.relay_to != Some(side));
+        self.actions.menu = None;
+        self.actions.dialog = None;
+    }
+
+    fn side_for(&self, endpoint: &Endpoint, except: Option<Side>) -> Option<Side> {
+        [Side::Left, Side::Right].into_iter().find(|&side| {
+            Some(side) != except && self.is_ready(side)
+                && self.remote(side).and_then(|remote| remote.endpoint.as_ref()) == Some(endpoint)
+        })
+    }
+
+    fn copy_sides(&self, copy: &QueuedCopy) -> Option<(Side, Option<Side>)> {
+        let conn = self.side_for(&copy.endpoint, None)?;
+        let relay = match &copy.relay {
+            Some(endpoint) => Some(self.side_for(endpoint, Some(conn))?),
+            None => None,
+        };
+        Some((conn, relay))
+    }
+
+    fn start_copy(&mut self, copy: QueuedCopy, conn: Side, relay_to: Option<Side>) -> Result<(), String> {
+        let QueuedCopy { id: saved, mut job, .. } = copy;
+        let label = job.planned.target.clone();
+        let is_dir = job.planned.item.is_dir;
+        let direction = job.direction;
+        let after = match relay_to {
+            None => After::Nothing,
+            Some(to) => {
+                let temp = relay_dir()?;
+                let destination_dir = std::mem::replace(&mut job.destination_dir, temp.path().to_string_lossy().into_owned());
+                let planned = job.planned.clone();
+                job.planned.destination = Destination::Create;
+                After::Relay { to, temp, destination_dir, planned }
+            }
+        };
+        let Some(remote) = self.remote_mut(conn) else { return Ok(()) };
+        let id = remote.connection.transfer(job);
+        self.actions.transfers.push(TransferRow {
+            id,
+            conn,
+            label,
+            is_dir,
+            direction,
+            progress: Progress::default(),
+            failure: None,
+            saved: Some(saved),
+            after,
+        });
+        Ok(())
+    }
+
     /// Handles a transfer event from a side's connection.
     pub fn on_transfer(&mut self, conn: Side, id: TransferId, event: TransferEvent) {
         let Some(row) = self.actions.transfers.iter_mut().find(|r| r.conn == conn && r.id == id) else {
@@ -169,10 +257,17 @@ impl SftpState {
             TransferEvent::Finished | TransferEvent::Incomplete | TransferEvent::CommitFailed { .. } | TransferEvent::Cancelled => {
                 let direction = row.direction;
                 let finished = event == TransferEvent::Finished;
-                let (label, is_dir) = (row.label.clone(), row.is_dir);
+                let (label, is_dir, saved) = (row.label.clone(), row.is_dir, row.saved);
                 let after = std::mem::replace(&mut row.after, After::Nothing);
                 self.actions.transfers.retain(|r| !(r.conn == conn && r.id == id));
                 let mut refresh = None;
+                if let Some(saved) = saved.filter(|_| {
+                    event == TransferEvent::Cancelled || (finished && !matches!(&after, After::Relay { .. }))
+                }) {
+                    if let Err(error) = self.actions.remove_saved(&[saved]) {
+                        self.actions.queue_error = Some(error);
+                    }
+                }
                 match after {
                     After::Nothing => {}
                     After::Open { edit, app } if finished => {
@@ -193,28 +288,24 @@ impl SftpState {
                     After::Relay { to, temp, destination_dir, planned } if finished => {
                         // The copy is here: send it on to the other host.
                         let source = Planned { item: Item { name: planned.target.clone(), is_dir: planned.item.is_dir }, ..planned };
-                        let job = Job { direction: Direction::Upload, source_dir: temp.to_string_lossy().into_owned(), destination_dir, planned: source };
-                        match self.remote_mut(to) {
-                            Some(remote) => {
-                                let id = remote.connection.transfer(job);
-                                self.actions.transfers.push(TransferRow {
-                                    id,
-                                    conn: to,
-                                    label,
-                                    is_dir,
-                                    direction: Direction::Upload,
-                                    progress: Progress::default(),
-                                    failure: None,
-                                    after: After::Cleanup(temp),
-                                });
-                            }
-                            None => {
-                                let _ = std::fs::remove_dir_all(temp);
-                            }
+                        let job = Job { direction: Direction::Upload, source_dir: temp.path().to_string_lossy().into_owned(), destination_dir, planned: source };
+                        if let Some(remote) = self.remote_mut(to) {
+                            let id = remote.connection.transfer(job);
+                            self.actions.transfers.push(TransferRow {
+                                id,
+                                conn: to,
+                                label,
+                                is_dir,
+                                direction: Direction::Upload,
+                                progress: Progress::default(),
+                                failure: None,
+                                saved,
+                                after: After::Cleanup(temp),
+                            });
                         }
                     }
                     After::Relay { temp, .. } | After::Cleanup(temp) => {
-                        let _ = std::fs::remove_dir_all(temp);
+                        drop(temp);
                         if finished {
                             refresh = Some(conn);
                         }
@@ -224,7 +315,8 @@ impl SftpState {
                     remote.connection.finished(id);
                 }
                 if matches!(self.actions.dialog, Some(Dialog::TransferError(side, open)) if side == conn && open == id)
-                    || (matches!(self.actions.dialog, Some(Dialog::Transfers)) && self.actions.transfers.is_empty())
+                    || (matches!(self.actions.dialog, Some(Dialog::Transfers))
+                        && self.actions.transfers.is_empty() && self.actions.pending_copies().next().is_none())
                 {
                     self.actions.dialog = None;
                 }
@@ -256,6 +348,8 @@ pub struct Actions {
     pub dialog: Option<Dialog>,
     pub resolving: VecDeque<Resolving>,
     pub transfers: Vec<TransferRow>,
+    queue: Option<Queue>,
+    queue_error: Option<String>,
     /// Counter for [`RemoteFs::names`] requests.
     next_request: u64,
     /// Remote files opened in local apps.
@@ -270,34 +364,18 @@ pub struct Actions {
 }
 
 impl Actions {
-    /// A side's connection closed: its transfers and pending copies stop.
-    pub fn forget_side(&mut self, side: Side) {
-        self.transfers.retain(|r| {
-            let gone = r.conn == side || matches!(&r.after, After::Relay { to, .. } if *to == side);
-            if gone {
-                if let After::Relay { temp, .. } | After::Cleanup(temp) = &r.after {
-                    let _ = std::fs::remove_dir_all(temp);
-                }
-            }
-            !gone
-        });
-        self.resolving.retain(|c| c.conn != side && c.relay_to != Some(side));
-        self.menu = None;
-        self.dialog = None;
-    }
-
-    fn edits_of(&self, side: Side) -> Vec<EditId> {
-        self.edits.changed().iter().map(|f| f.id).filter(|id| self.edit_sides.get(id) == Some(&side)).collect()
-    }
-}
-
-impl Default for Actions {
-    fn default() -> Self {
+    pub fn new(store: &Store) -> Self {
+        let (queue, queue_error) = match Queue::open(store) {
+            Ok(queue) => (Some(queue), None),
+            Err(error) => (None, Some(error)),
+        };
         Self {
             menu: None,
             dialog: None,
             resolving: VecDeque::new(),
             transfers: Vec::new(),
+            queue,
+            queue_error,
             next_request: 0,
             edits: Edits::in_temp_dir(),
             associations: Associations::load_default(),
@@ -305,6 +383,27 @@ impl Default for Actions {
             edits_open: false,
             edit_sides: Default::default(),
         }
+    }
+
+    fn edits_of(&self, side: Side) -> Vec<EditId> {
+        self.edits.changed().iter().map(|f| f.id).filter(|id| self.edit_sides.get(id) == Some(&side)).collect()
+    }
+
+    fn remove_saved(&mut self, ids: &[Uuid]) -> Result<(), String> {
+        if ids.is_empty() {
+            return Ok(());
+        }
+        if let Some(queue) = &mut self.queue {
+            queue.remove(ids)?;
+            self.queue_error = None;
+        }
+        Ok(())
+    }
+
+    fn pending_copies(&self) -> impl DoubleEndedIterator<Item = &QueuedCopy> {
+        self.queue.iter().flat_map(|queue| queue.entries()).filter(|copy| {
+            !self.transfers.iter().any(|row| row.saved == Some(copy.id))
+        })
     }
 }
 
@@ -327,6 +426,7 @@ impl Shell {
         let mut items = vec![
             (Action::Open, tr("Open"), false, selected == 0),
             (Action::OpenWith, tr("Open with..."), false, selected == 0),
+            (Action::CodeEditor, tr("Code & Text Editor"), false, selected != 1),
             (Action::CopyToTarget, tr("Copy to target directory"), false, !can_copy),
             (Action::Rename, tr("Rename"), false, selected != 1),
             (Action::Delete, tr("Delete"), true, selected == 0),
@@ -338,7 +438,7 @@ impl Shell {
         ];
         // Open works on one file: with folders or several rows it is not offered.
         if selected > 1 || panel.selected_entries().iter().any(|e| e.is_dir) {
-            items.retain(|(action, ..)| !matches!(action, Action::Open | Action::OpenWith));
+            items.retain(|(action, ..)| !matches!(action, Action::Open | Action::OpenWith | Action::CodeEditor));
         }
         // Windows has no Unix permission bits, as in the legacy local panel.
         if cfg!(windows) && !self.sftp.is_host(side) {
@@ -353,6 +453,7 @@ impl Shell {
                     action,
                     Action::Open
                         | Action::OpenWith
+                        | Action::CodeEditor
                         | Action::CopyToTarget
                         | Action::Rename
                         | Action::Delete
@@ -378,6 +479,20 @@ impl Shell {
             Action::Open => {
                 if let Some(entry) = selected.into_iter().next() {
                     self.open_entry(side, &entry, None, window, cx);
+                }
+            }
+            Action::CodeEditor => {
+                if let (Some(entry), Some(dir)) = (selected.first(), self.panel_dir(side)) {
+                    let path = join(&dir, &entry.name);
+                    let remote = if self.sftp.is_host(side) {
+                        let Some(r) = self.sftp.remote(side) else {
+                            return self.open_dialog(Dialog::Error(tr("SFTP is not connected.").into()), window);
+                        };
+                        Some((r.label.clone(), r.connection.editor_file(path.clone())))
+                    } else { None };
+                    if let Err(error) = crate::code_editor::open(path, remote, cx) {
+                        self.open_dialog(Dialog::Error(error.to_string()), window);
+                    }
                 }
             }
             Action::OpenWith => {
@@ -460,6 +575,7 @@ impl Shell {
                     direction: Direction::Download,
                     progress: Progress::default(),
                     failure: None,
+                    saved: None,
                     after: After::Open { edit: file.id, app },
                 });
                 self.watch_edits(cx);
@@ -537,6 +653,7 @@ impl Shell {
             direction: Direction::Upload,
             progress: Progress::default(),
             failure: None,
+            saved: None,
             after: After::Uploaded(edit),
         });
     }
@@ -571,7 +688,7 @@ impl Shell {
         }
     }
 
-    fn confirm_dialog(&mut self, _: &mut Window, cx: &mut Context<Self>) {
+    fn confirm_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(dialog) = self.sftp.actions.dialog.take() else { return };
         match dialog {
             Dialog::Rename { side, from, input } => {
@@ -613,6 +730,7 @@ impl Shell {
             }
             // These dialogs have no default button: Enter leaves them open.
             dialog @ (Dialog::Conflict | Dialog::TransferError(..)) => self.sftp.actions.dialog = Some(dialog),
+            Dialog::RestartCopy(id) => self.restart_copy(id, window, cx),
             Dialog::Transfers | Dialog::Error(_) => {}
         }
         cx.notify();
@@ -727,38 +845,38 @@ impl Shell {
                 }
                 Step::Done(planned) => {
                     let Some(copy) = self.sftp.actions.resolving.pop_front() else { return };
-                    for planned in planned {
-                        let label = planned.target.clone();
-                        let is_dir = planned.item.is_dir;
-                        // Host to host: download into a folder of its own first.
-                        let (destination_dir, after) = match copy.relay_to {
-                            Some(to) => match relay_dir() {
-                                Ok(temp) => (
-                                    temp.to_string_lossy().into_owned(),
-                                    After::Relay { to, temp, destination_dir: copy.destination_dir.clone(), planned: planned.clone() },
-                                ),
-                                Err(error) => {
-                                    self.open_dialog(Dialog::Error(error), window);
-                                    continue;
-                                }
-                            },
-                            None => (copy.destination_dir.clone(), After::Nothing),
-                        };
-                        // The temporary folder is empty: the first half never replaces anything.
-                        let planned = if copy.relay_to.is_some() { Planned { destination: Destination::Create, ..planned } } else { planned };
-                        let job = Job { direction: copy.direction, source_dir: copy.source_dir.clone(), destination_dir, planned };
-                        let Some(remote) = self.sftp.remote_mut(copy.conn) else { continue };
-                        let id = remote.connection.transfer(job);
-                        self.sftp.actions.transfers.push(TransferRow {
-                            id,
-                            conn: copy.conn,
-                            label,
-                            is_dir,
+                    let Some(endpoint) = self.sftp.remote(copy.conn).and_then(|remote| remote.endpoint.clone()) else { continue };
+                    let relay = match copy.relay_to {
+                        Some(side) => match self.sftp.remote(side).and_then(|remote| remote.endpoint.clone()) {
+                            Some(endpoint) => Some(endpoint),
+                            None => continue,
+                        },
+                        None => None,
+                    };
+                    let copies: Vec<_> = planned.into_iter().map(|planned| QueuedCopy {
+                        id: Uuid::new_v4(),
+                        endpoint: endpoint.clone(),
+                        relay: relay.clone(),
+                        job: Job {
                             direction: copy.direction,
-                            progress: Progress::default(),
-                            failure: None,
-                            after,
-                        });
+                            source_dir: copy.source_dir.clone(),
+                            destination_dir: copy.destination_dir.clone(),
+                            planned,
+                        },
+                    }).collect();
+                    if copies.is_empty() {
+                        continue;
+                    }
+                    let Some(queue) = &mut self.sftp.actions.queue else { break };
+                    if let Err(error) = queue.add(&copies) {
+                        self.sftp.actions.queue_error = Some(error);
+                        break;
+                    }
+                    self.sftp.actions.queue_error = None;
+                    for queued in copies {
+                        if let Err(error) = self.sftp.start_copy(queued, copy.conn, copy.relay_to) {
+                            self.open_dialog(Dialog::Error(error), window);
+                        }
                     }
                 }
             }
@@ -779,12 +897,49 @@ impl Shell {
         self.advance_copies(window, cx);
     }
 
-    fn control_transfer(&mut self, conn: Side, id: TransferId, control: Control) {
+    fn discard_saved(&mut self, ids: &[Uuid], window: &mut Window) -> bool {
+        if let Err(error) = self.sftp.actions.remove_saved(ids) {
+            self.sftp.actions.queue_error = Some(error.clone());
+            self.open_dialog(Dialog::Error(error), window);
+            return false;
+        }
+        true
+    }
+
+    fn restart_copy(&mut self, id: Uuid, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(copy) = self.sftp.actions.pending_copies().find(|copy| copy.id == id).cloned() else { return };
+        let Some((conn, relay)) = self.sftp.copy_sides(&copy) else { return };
+        if let Err(error) = self.sftp.start_copy(copy, conn, relay) {
+            self.open_dialog(Dialog::Error(error), window);
+        }
+        cx.notify();
+    }
+
+    fn control_transfer(&mut self, conn: Side, id: TransferId, control: Control, window: &mut Window) {
+        if control == Control::Cancel {
+            let saved = self.sftp.actions.transfers.iter().find(|row| row.conn == conn && row.id == id).and_then(|row| row.saved);
+            if let Some(saved) = saved {
+                if !self.discard_saved(&[saved], window) {
+                    return;
+                }
+            }
+        }
+        self.send_transfer_control(conn, id, control);
+    }
+
+    fn send_transfer_control(&mut self, conn: Side, id: TransferId, control: Control) {
         if let Some(remote) = self.sftp.remote_mut(conn) {
             remote.connection.control(id, control);
         }
         if let Some(row) = self.sftp.actions.transfers.iter_mut().find(|r| r.conn == conn && r.id == id) {
             row.failure = None;
+            if control == Control::Cancel {
+                row.saved = None;
+                row.after = match std::mem::replace(&mut row.after, After::Nothing) {
+                    After::Relay { temp, .. } => After::Cleanup(temp),
+                    after => after,
+                };
+            }
         }
         if matches!(self.sftp.actions.dialog, Some(Dialog::TransferError(side, open)) if side == conn && open == id) {
             self.sftp.actions.dialog = None;
@@ -971,8 +1126,8 @@ impl Shell {
             Dialog::TransferError(conn, id) => {
                 let (conn, id) = (*conn, *id);
                 let error = self.sftp.actions.transfers.iter().find(|r| r.conn == conn && r.id == id).and_then(|r| r.failure.clone()).unwrap_or_default();
-                let send = |control: Control| cx.listener(move |shell: &mut Shell, _, _, cx| {
-                    shell.control_transfer(conn, id, control);
+                let send = |control: Control| cx.listener(move |shell: &mut Shell, _, window, cx| {
+                    shell.control_transfer(conn, id, control, window);
                     cx.notify();
                 });
                 dialog::card(tr("Error during transfer"), true, close, dialog::text(&format!("{error} What do you want to do?")), vec![
@@ -984,21 +1139,39 @@ impl Shell {
                 ])
             }
             Dialog::Transfers => {
-                let rows = self.sftp.actions.transfers.iter().rev().map(|row| self.render_transfer(row, true, cx));
-                let body = div().id("transfer-list").max_h(window.viewport_size().height * 0.5).overflow_y_scroll().flex().flex_col().gap(px(6.)).children(rows);
+                let rows: Vec<_> = self.sftp.actions.transfers.iter().rev().map(|row| self.render_transfer(row, true, cx)).collect();
+                let pending = self.sftp.actions.pending_copies().map(|copy| self.render_pending_copy(copy, true, cx));
+                let body = div().id("transfer-list").max_h(window.viewport_size().height * 0.5).overflow_y_scroll().flex().flex_col().gap(px(6.)).children(rows).children(pending);
                 dialog::card(tr("Transfers"), false, close, div().child(body), vec![
                     dialog::button("transfers-discard", tr("Discard all"), Kind::Error, false)
-                        .on_click(cx.listener(|shell, _, _, cx| {
-                            let ids: Vec<_> = shell.sftp.actions.transfers.iter().map(|r| (r.conn, r.id)).collect();
-                            for (conn, id) in ids {
-                                shell.control_transfer(conn, id, Control::Cancel);
+                        .on_click(cx.listener(|shell, _, window, cx| {
+                            let saved: Vec<_> = shell.sftp.actions.queue.iter().flat_map(|queue| queue.entries()).map(|copy| copy.id).collect();
+                            if shell.discard_saved(&saved, window) {
+                                let ids: Vec<_> = shell.sftp.actions.transfers.iter().map(|r| (r.conn, r.id)).collect();
+                                for (conn, id) in ids {
+                                    shell.send_transfer_control(conn, id, Control::Cancel);
+                                }
+                                shell.sftp.actions.dialog = None;
                             }
-                            shell.sftp.actions.dialog = None;
                             cx.notify();
                         }))
                         .into_any_element(),
                     div().flex_1().into_any_element(),
                     dialog::button("transfers-close", tr("Close"), Kind::Accent, false).on_click(cx.listener(|shell, _, _, cx| shell.close_dialog(cx))).into_any_element(),
+                ])
+            }
+            Dialog::RestartCopy(id) => {
+                let Some(copy) = self.sftp.actions.pending_copies().find(|copy| copy.id == *id) else {
+                    return dialog::card(tr("Transfers"), false, close, div(), Vec::new());
+                };
+                let warning = match copy.job.planned.destination {
+                    Destination::Create => tr("This transfer starts from the beginning."),
+                    Destination::Replace => tr("Starting over replaces the item at the destination."),
+                    Destination::Merge => tr("Starting over merges the folder with the destination and replaces matching files."),
+                };
+                let text = format!("{}\n{}\n\n{warning}", copy_source(copy), copy_target(copy));
+                dialog::card(tr("Restart transfer"), false, close, dialog::text(&text), vec![
+                    confirm("restart-copy", tr("Restart transfer"), Kind::Accent, self.sftp.copy_sides(copy).is_none()).into_any_element(),
                 ])
             }
             Dialog::Error(error) => dialog::card(tr("Error"), false, close, dialog::text(error), Vec::new()),
@@ -1133,8 +1306,8 @@ impl Shell {
                             cx.notify();
                         })),
                 )
-                .child(link("retry", tr("Retry")).on_click(cx.listener(move |shell, _, _, cx| {
-                    shell.control_transfer(conn, id, Control::Retry);
+                .child(link("retry", tr("Retry")).on_click(cx.listener(move |shell, _, window, cx| {
+                    shell.control_transfer(conn, id, Control::Retry, window);
                     cx.notify();
                 }))),
             // Legacy bar: 30% of the row, between 80 and 300 px.
@@ -1169,10 +1342,50 @@ impl Shell {
                     }),
             )
             .child(end)
-            .child(link("discard", tr("Discard")).on_click(cx.listener(move |shell, _, _, cx| {
-                shell.control_transfer(conn, id, Control::Cancel);
+            .child(link("discard", tr("Discard")).on_click(cx.listener(move |shell, _, window, cx| {
+                shell.control_transfer(conn, id, Control::Cancel, window);
                 cx.notify();
             })))
+    }
+
+    fn render_pending_copy(&self, copy: &QueuedCopy, in_dialog: bool, cx: &mut Context<Self>) -> Stateful<Div> {
+        let id = copy.id;
+        let ready = self.sftp.copy_sides(copy).is_some();
+        let endpoints = match &copy.relay {
+            Some(relay) => format!("{}, {}", copy.endpoint.address(), relay.address()),
+            None => copy.endpoint.address(),
+        };
+        let details = format!("{}\n{}", copy_source(copy), copy_target(copy));
+        div()
+            .id(SharedString::from(format!("pending-copy-{id}-{in_dialog}")))
+            .min_h(px(40.))
+            .px(px(10.))
+            .flex()
+            .items_center()
+            .gap_2()
+            .text_xs()
+            .when(in_dialog, |d| d.rounded_lg().bg(rgb(theme::DIALOG_ROW)))
+            .child(div().flex_1().min_w_0().flex().flex_col()
+                .child(div().truncate().text_color(rgb(theme::TEXT)).child(copy.job.planned.target.clone()))
+                .child(div().truncate().text_color(rgb(theme::TEXT_MUTED)).child(
+                    if ready { tr("Ready to restart transfer").to_owned() } else { format!("{} {endpoints}", tr("Connect to restart transfer:")) }
+                )))
+            .tooltip(move |_, cx| cx.new(|_| DragPreview(details.clone())).into())
+            .child(dialog::button("restart-pending", tr("Restart transfer"), Kind::Text, !ready)
+                .when(ready, |link| link.on_click(cx.listener(move |shell, _, window, cx| {
+                    shell.open_dialog(Dialog::RestartCopy(id), window);
+                    cx.notify();
+                }))))
+            .child(dialog::button("discard-pending", tr("Discard"), Kind::Text, false)
+                .on_click(cx.listener(move |shell, _, window, cx| {
+                    if shell.discard_saved(&[id], window)
+                        && shell.sftp.actions.pending_copies().next().is_none()
+                        && shell.sftp.actions.transfers.is_empty()
+                    {
+                        shell.sftp.actions.dialog = None;
+                    }
+                    cx.notify();
+                })))
     }
 
     /// Saved copies of opened remote files, with UPLOAD and Discard.
@@ -1261,8 +1474,12 @@ impl Shell {
 
     /// The bar under both panels: newest transfer and the way to see all.
     pub fn render_transfer_bar(&self, cx: &mut Context<Self>) -> Option<Div> {
-        let newest = self.sftp.actions.transfers.last()?;
-        let count = self.sftp.actions.transfers.len();
+        let count = self.sftp.actions.transfers.len() + self.sftp.actions.pending_copies().count();
+        let newest = self.sftp.actions.transfers.last().map(|row| self.render_transfer(row, false, cx))
+            .or_else(|| self.sftp.actions.pending_copies().next_back().map(|copy| self.render_pending_copy(copy, false, cx)));
+        if count == 0 && self.sftp.actions.queue_error.is_none() {
+            return None;
+        }
         let details = if count > 1 { format!("All transfers ({count})") } else { tr("Details").to_owned() };
         Some(
             div()
@@ -1273,8 +1490,15 @@ impl Shell {
                 .bg(rgb(theme::DIALOG_HEADER))
                 .border_t_1()
                 .border_color(rgb(theme::TITLE_BAR))
-                .child(div().flex_1().min_w_0().child(self.render_transfer(newest, false, cx)))
-                .child(
+                .child(div().flex_1().min_w_0().children(newest))
+                .when_some(self.sftp.actions.queue_error.clone(), |d, error| {
+                    d.child(dialog::button("sftp-queue-error", tr("SFTP queue error"), Kind::Error, false)
+                        .on_click(cx.listener(move |shell, _, window, cx| {
+                            shell.open_dialog(Dialog::Error(error.clone()), window);
+                            cx.notify();
+                        })))
+                })
+                .when(count > 0, |d| d.child(
                     div()
                         .id("transfers-details")
                         .px_2()
@@ -1289,7 +1513,7 @@ impl Shell {
                             shell.open_dialog(Dialog::Transfers, window);
                             cx.notify();
                         })),
-                ),
+                )),
         )
     }
 }

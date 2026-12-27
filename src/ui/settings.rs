@@ -180,7 +180,7 @@ impl Shell {
         if !enabled {
             self.store.save(&self.vault)?;
         }
-        if failed != 0 { return Err(termian_native::ui_format!("Could not save logs: {failed}. Recording is off.", "Запись отключена. Не удалось удалить журналов: {failed}.")); }
+        if failed != 0 { return Err(termian_native::ui_format!("Could not save logs: {failed}. Recording is off.", "Запись отключена. Не удалось удалить журналов: {failed}.", failed = failed)); }
         Ok(())
     }
 }

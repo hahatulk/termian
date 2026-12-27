@@ -140,7 +140,7 @@ fn read_for_trust(path: &Path) -> std::io::Result<Option<String>> {
     }
 }
 
-fn host_glob(pattern: &[u8], host: &[u8]) -> bool {
+pub(crate) fn host_glob(pattern: &[u8], host: &[u8]) -> bool {
     let (mut p, mut h) = (0, 0);
     let mut star = None;
     while h < host.len() {

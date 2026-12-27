@@ -118,18 +118,18 @@ impl Status {
     pub fn text(&self, time: impl Fn(u64) -> String) -> String {
         let mb = |bytes: u64| format!("{:.1}", bytes as f64 / 1_048_576.0);
         let version = self.version.as_ref().map_or_else(|| tr("Новая версия").to_owned(), |v| format!("Termian {v}"));
-        let checked = self.checked_at.map(|at| crate::ui_format!(" Checked: {}.", " Проверено: {}.", time(at))).unwrap_or_default();
+        let checked = self.checked_at.map(|at| ui_format!(" Checked: {}.", " Проверено: {}.", time(at))).unwrap_or_default();
         match self.state {
             State::Disabled => tr("Автообновление отключено: это локальная сборка или задан TERMIAN_DISABLE_UPDATES.").into(),
             State::Checking => tr("Проверка обновлений…").into(),
-            State::Available => crate::ui_format!("Available: {version}.{checked}", "Доступна новая версия: {version}.{checked}"),
+            State::Available => ui_format!("Available: {version}.{checked}", "Доступна новая версия: {version}.{checked}", version = version, checked = checked),
             State::Downloading => match self.percent() {
-                Some(percent) => crate::ui_format!("Download {version}: {percent}% ({} of {} MB)", "Загрузка {version}: {percent}% ({} из {} МБ)", mb(self.downloaded.unwrap_or(0)), mb(self.total.unwrap_or(0))),
-                None => crate::ui_format!("Download {version}: {} MB", "Загрузка {version}: {} МБ", mb(self.downloaded.unwrap_or(0))),
+                Some(percent) => ui_format!("Download {version}: {percent}% ({} of {} MB)", "Загрузка {version}: {percent}% ({} из {} МБ)", mb(self.downloaded.unwrap_or(0)), mb(self.total.unwrap_or(0)), version = version, percent = percent),
+                None => ui_format!("Download {version}: {} MB", "Загрузка {version}: {} МБ", mb(self.downloaded.unwrap_or(0)), version = version),
             },
-            State::Installed => crate::ui_format!("{version} is ready to install on restart. Restarting closes open SSH sessions.", "{version} загружена и будет установлена при перезапуске. Открытые SSH-сессии при перезапуске закроются."),
-            State::Error => crate::ui_format!("Could not check for or download an update.{checked}", "Не удалось проверить или загрузить обновление.{checked}"),
-            State::Idle if self.checked_at.is_some() => crate::ui_format!("No newer version in this channel.{checked}", "В выбранном канале нет более новой версии.{checked}"),
+            State::Installed => ui_format!("{version} is ready to install on restart. Restarting closes open SSH sessions.", "{version} загружена и будет установлена при перезапуске. Открытые SSH-сессии при перезапуске закроются.", version = version),
+            State::Error => ui_format!("Could not check for or download an update.{checked}", "Не удалось проверить или загрузить обновление.{checked}", checked = checked),
+            State::Idle if self.checked_at.is_some() => ui_format!("No newer version in this channel.{checked}", "В выбранном канале нет более новой версии.{checked}", checked = checked),
             State::Idle => tr("Обновления ещё не проверялись.").into(),
         }
     }

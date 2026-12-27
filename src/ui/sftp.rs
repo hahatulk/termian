@@ -12,6 +12,8 @@ use termian_native::files::{crumbs, join, Entry, Panel, SortKey};
 use termian_native::login::{Answer, HostKeyDecision, LoginEvent, LoginState};
 use termian_native::remote_fs::{RemoteEvent, RemoteFs};
 use termian_native::session::SshTarget;
+use termian_native::sftp_queue::Endpoint;
+use termian_native::store::Store;
 use termian_native::theme;
 use termian_native::vault::{GroupId, HostId};
 
@@ -74,6 +76,7 @@ pub struct Remote {
     pub label: String,
     os: Option<String>,
     target: SshTarget,
+    pub endpoint: Option<Endpoint>,
     pub connection: RemoteFs,
 }
 
@@ -135,8 +138,8 @@ pub struct SftpState {
 
 impl SftpState {
     /// The disk on the left, a host on the right, as legacy opens the tab.
-    pub fn new() -> Self {
-        Self { sides: [PanelSide::new(false), PanelSide::new(true)], filtering: None, address: None, actions: Actions::default() }
+    pub fn new(store: &Store) -> Self {
+        Self { sides: [PanelSide::new(false), PanelSide::new(true)], filtering: None, address: None, actions: Actions::new(store) }
     }
 
     pub fn side(&self, side: Side) -> &PanelSide {
@@ -232,18 +235,26 @@ impl SftpState {
 
     /// Transfers and pending copies that use a side's connection die with it.
     fn forget_remote_work(&mut self, side: Side) {
-        self.actions.forget_side(side);
+        self.forget_side(side);
     }
 
     fn handle(&mut self, side: Side, event: RemoteEvent) {
         let s = self.side_mut(side);
+        if let RemoteEvent::Closed(Some(reason)) | RemoteEvent::Listed { result: Err(reason), .. } | RemoteEvent::Changed(Err(reason))
+            | RemoteEvent::Transfer { event: termian_native::transfer::TransferEvent::Failed { error: reason, .. }
+                | termian_native::transfer::TransferEvent::CommitFailed { error: reason }, .. } = &event {
+            crate::network_diagnostics::record("SFTP", reason);
+        }
         match (event, &mut s.state) {
             (RemoteEvent::Login(event), RemoteState::Connecting(login)) => login.apply(event),
             (RemoteEvent::Closed(reason), RemoteState::Connecting(login)) => {
                 // Keep the screen (and the target) so the user can read why and retry.
                 login.fail(reason.unwrap_or_else(|| "The connection was closed.".into()));
             }
-            (RemoteEvent::Connected { home }, _) => {
+            (RemoteEvent::Connected { home, username }, _) => {
+                if let Some(remote) = &mut s.remote {
+                    remote.endpoint = Some(Endpoint { host: remote.target.host.clone(), port: remote.target.port, username });
+                }
                 s.state = RemoteState::Connected { panel: Panel::new(&home), error: None };
                 self.reload(side);
             }
@@ -305,7 +316,7 @@ fn folder_icon(size: f32, hidden: bool) -> Div {
         ))
 }
 
-fn entry_icon(entry: &Entry) -> gpui::AnyElement {
+pub(super) fn entry_icon(entry: &Entry) -> gpui::AnyElement {
     if !entry.is_link && entry.is_dir {
         return folder_icon(18., entry.is_hidden()).into_any_element();
     }
@@ -383,15 +394,18 @@ impl Shell {
     }
 
     pub(crate) fn connect_sftp(&mut self, side: Side, host: HostId, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(entry) = self.vault.hosts.iter().find(|h| h.id == host) else { return };
+        let Some(entry) = self.vault.hosts.iter().find(|h| h.id == host && h.settings.desktop.is_none()) else { return };
         let target = SshTarget::for_host(entry, &self.vault);
         let (label, os) = (entry.display_label().to_owned(), entry.os.clone());
         self.connect_sftp_target(side, label, os, target, window, cx);
     }
 
     fn connect_sftp_target(&mut self, side: Side, label: String, os: Option<String>, mut target: SshTarget, window: &mut Window, cx: &mut Context<Self>) {
+        if self.sftp.side(side).remote.is_some() {
+            self.sftp.forget_remote_work(side);
+        }
         target.known_hosts = self.store.known_hosts_path();
-        target.options = termian_native::session::SshOptions::from_vault(&self.vault);
+        target.options = termian_native::session::SshOptions { route: target.options.route, ..termian_native::session::SshOptions::from_vault(&self.vault) };
         let mut connection = RemoteFs::connect(target.clone());
         let panel = self.sftp.side_mut(side);
         panel.generation += 1;
@@ -422,7 +436,7 @@ impl Shell {
         }
         let panel = self.sftp.side_mut(side);
         panel.host = true;
-        panel.remote = Some(Remote { label, os, target, connection });
+        panel.remote = Some(Remote { label, os, target, endpoint: None, connection });
         panel.state = RemoteState::Connecting(LoginState::default());
     }
 
@@ -649,7 +663,8 @@ impl Shell {
                 }
             }
         }
-        let hosts = if searching { self.vault.search(query) } else { self.vault.hosts_under(group) };
+        let mut hosts = if searching { self.vault.search(query) } else { self.vault.hosts_under(group) };
+        hosts.retain(|host| host.settings.desktop.is_none());
         if !hosts.is_empty() {
             list = list.child(title(tr("Hosts")));
             for host in hosts {
@@ -715,7 +730,7 @@ impl Shell {
                 submit: |shell: &mut Shell, _, cx| {
                     let side = if LEFT { Side::Left } else { Side::Right };
                     if let RemoteState::Connecting(login) = &mut shell.sftp.side_mut(side).state {
-                        if let Some(answer) = login.submit_text() {
+                        if let Some(answer) = login.take_text_answer() {
                             shell.sftp_login_answer(side, answer);
                         }
                     }
@@ -723,6 +738,7 @@ impl Shell {
                 },
                 edit_host: None,
                 verbose: None,
+                openssh: None,
                 continue_save: None,
                 ui: None,
             }
@@ -1173,7 +1189,8 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let child = root.path().join("folder with spaces");
         std::fs::create_dir(&child).unwrap();
-        let mut state = SftpState::new();
+        let store = Store::new(root.path().join("vault.bin"), [7; 32]);
+        let mut state = SftpState::new(&store);
         for side in [Side::Left, Side::Right] {
             state.side_mut(side).host = false;
             state.side_mut(side).navigate_local(root.path().to_str().unwrap().into());

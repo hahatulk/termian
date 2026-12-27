@@ -55,11 +55,16 @@ impl Candidates {
 
     /// Commands that start with `typed` and are longer, up to [`LIMIT`].
     /// Nothing for an empty or whitespace-only prefix.
-    pub fn matching(&self, typed: &str) -> Vec<Suggestion> {
+    pub fn matching(&self, typed: &str, bracketed: bool) -> Vec<Suggestion> {
         if typed.trim().is_empty() {
             return Vec::new();
         }
-        self.items.iter().filter(|s| s.text.len() > typed.len() && s.text.starts_with(typed)).take(LIMIT).cloned().collect()
+        self.items.iter()
+            .filter(|s| s.text.len() > typed.len() && s.text.starts_with(typed))
+            .filter(|s| s.text.chars().all(|c| !c.is_control() || (bracketed && matches!(c, '\r' | '\n' | '\t'))))
+            .take(LIMIT)
+            .cloned()
+            .collect()
     }
 }
 
@@ -133,13 +138,13 @@ mod tests {
     #[test]
     fn this_hosts_history_comes_first_then_others_and_snippets() {
         let candidates = Candidates::for_host(&vault(), Some(11));
-        let texts: Vec<String> = candidates.matching("git").into_iter().map(|s| s.text).collect();
+        let texts: Vec<String> = candidates.matching("git", false).into_iter().map(|s| s.text).collect();
         assert_eq!(texts, ["git log --oneline", "git status", "git pull"]);
-        let snippets = candidates.matching("kubectl");
+        let snippets = candidates.matching("kubectl", false);
         assert_eq!(snippets[0].source, Source::Snippet("get pods".into()));
-        assert!(candidates.matching("").is_empty() && candidates.matching("  ").is_empty());
-        assert!(candidates.matching("git status").is_empty(), "nothing longer to offer");
-        assert_eq!(candidates.matching("git s")[0].rest("git s"), "tatus");
+        assert!(candidates.matching("", false).is_empty() && candidates.matching("  ", false).is_empty());
+        assert!(candidates.matching("git status", false).is_empty(), "nothing longer to offer");
+        assert_eq!(candidates.matching("git s", false)[0].rest("git s"), "tatus");
     }
 
     #[test]

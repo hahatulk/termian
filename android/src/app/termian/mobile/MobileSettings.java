@@ -277,11 +277,14 @@ final class MobileSettings {
 
     private void language(LinearLayout page) {
         LinearLayout card = card(page, "Language");
-        boolean russian = preferences.getBoolean("ui:russian", false);
-        card.addView(app.style.section("check", "English", !russian, () -> app.setLanguage(false)),
-            new LinearLayout.LayoutParams(-1, app.dp(48)));
-        card.addView(app.style.section("check", "Русский", russian, () -> app.setLanguage(true)),
-            new LinearLayout.LayoutParams(-1, app.dp(48)));
+        String active = app.languageTag();
+        String[] labels = {"English", "Русский", "Deutsch", "Español", "Français", "简体中文"};
+        String[] tags = {"en", "ru", "de", "es", "fr", "zh-CN"};
+        for (int i = 0; i < tags.length; i++) {
+            String tag = tags[i];
+            card.addView(app.style.section("check", labels[i], active.equals(tag), () -> app.setLanguage(tag)),
+                new LinearLayout.LayoutParams(-1, app.dp(48)));
+        }
     }
 
     private boolean shortcutsEnabled() { return preferences.getBoolean("ui:shortcuts", true); }

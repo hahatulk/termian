@@ -4,7 +4,7 @@
 use termian_native::language::text as tr;
 use gpui::{div, prelude::*, px, rgb, svg, AnyElement, Context, Div, FontWeight, KeyDownEvent, SharedString, Window};
 use termian_native::theme;
-use termian_native::vault::Identity;
+use termian_native::vault::{Identity, IdentityKind};
 
 use super::pointer::PointerFeedback;
 use super::assets::icon;
@@ -20,6 +20,7 @@ const WIDTH: f32 = 420.;
 enum Field {
     Label,
     Username,
+    Domain,
     Password,
 }
 
@@ -105,7 +106,8 @@ impl Shell {
         if event.keystroke.key == "tab" {
             editor.field = match editor.field {
                 Field::Label => Field::Username,
-                Field::Username => Field::Password,
+                Field::Username if !editor.identity.is_ssh() => Field::Domain,
+                Field::Username | Field::Domain => Field::Password,
                 Field::Password => Field::Label,
             };
             cx.stop_propagation();
@@ -115,6 +117,10 @@ impl Shell {
         let value = match editor.field {
             Field::Label => &mut editor.identity.label,
             Field::Username => &mut editor.identity.username,
+            Field::Domain => match &mut editor.identity.kind {
+                IdentityKind::Rdp { domain } => domain,
+                IdentityKind::Ssh => return,
+            },
             Field::Password => editor.identity.password.get_or_insert_with(String::new),
         };
         match text_input::edit(("identity", editor.field), Some(value), &event.keystroke, if editor.field == Field::Password { Mode::Secret } else { Mode::Line }, cx) {
@@ -164,6 +170,30 @@ impl Shell {
                 cx.notify();
             })));
 
+        let protocols = div().flex().rounded_md().p(px(3.)).gap(px(3.)).bg(rgb(theme::BACKGROUND))
+            .children(["SSH", "RDP"].map(|name| {
+                let active = identity.is_ssh() == (name == "SSH");
+                div().id(name).flex_1().h(px(32.)).flex().items_center().justify_center().rounded_md()
+                    .text_color(rgb(if active { theme::TEXT } else { theme::TEXT_MUTED }))
+                    .when(active, |d| d.bg(rgb(theme::INPUT)))
+                    .child(name)
+                    .when(!active && editor.created_here, |d| d.icon_feedback().on_click(cx.listener(move |shell, _, window, cx| {
+                        let Some(editor) = &mut shell.identity_editor else { return };
+                        editor.identity.kind = if name == "RDP" {
+                            editor.identity.key = None;
+                            IdentityKind::Rdp { domain: String::new() }
+                        } else {
+                            IdentityKind::Ssh
+                        };
+                        editor.keys_open = false;
+                        editor.field = Field::Username;
+                        text_input::reset(cx);
+                        window.focus(&shell.editor_focus);
+                        shell.save_identity_draft();
+                        cx.notify();
+                    })))
+            }));
+
         let chosen = identity.key.and_then(|k| self.vault.key(k)).map(|k| format!("{} ({})", k.label, k.kind));
         let picker = field_box(editor.keys_open)
             .id("identity-key")
@@ -207,10 +237,15 @@ impl Shell {
             .gap(px(10.))
             .rounded_lg()
             .bg(rgb(theme::SURFACE))
-            .child(div().flex().items_center().gap_3().child(tile("identity", theme::TILE_BLUE).size(px(36.)).rounded_lg()).child(self.identity_input(Field::Label, tr("Label"), &identity.label, false, window, cx).flex_1()))
-            .child(self.identity_input(Field::Username, "Username*", &identity.username, false, window, cx))
+            .when(editor.created_here, |d| d.child(protocols))
+            .child(div().flex().items_center().gap_3().child(tile(if identity.is_ssh() { "identity" } else { "rdp" }, theme::TILE_BLUE).size(px(36.)).rounded_lg()).child(self.identity_input(Field::Label, tr("Label"), &identity.label, false, window, cx).flex_1()))
+            .child(self.identity_input(Field::Username, tr("Username"), &identity.username, false, window, cx))
+            .when_some(match &identity.kind {
+                IdentityKind::Rdp { domain } => Some(domain),
+                IdentityKind::Ssh => None,
+            }, |form, domain| form.child(self.identity_input(Field::Domain, tr("Domain"), domain, false, window, cx)))
             .child(self.identity_input(Field::Password, tr("Password"), identity.password.as_deref().unwrap_or(""), true, window, cx))
-            .child(div().relative().child(picker).children(list));
+            .when(identity.is_ssh(), |form| form.child(div().relative().child(picker).children(list)));
 
         let id = identity.id;
         let saved = self.vault.identity(id).is_some();

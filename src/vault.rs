@@ -42,6 +42,8 @@ pub struct Host {
 /// Legacy host settings: `backspace` on the host, the rest on its SSH config.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct HostSettings {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub desktop: Option<crate::desktop_host::Desktop>,
     /// «Backspace: Ctrl+H» (legacy `"legacy"`); otherwise DEL is sent.
     #[serde(default)]
     pub ctrl_h_backspace: bool,
@@ -60,6 +62,8 @@ pub struct HostSettings {
     /// The host's terminal theme as legacy stores it (a name or an object with `name`).
     #[serde(default)]
     pub color_scheme: Option<serde_json::Value>,
+    #[serde(default, skip_serializing_if = "crate::session::SshRoute::is_default")]
+    pub route: crate::session::SshRoute,
 }
 
 impl HostSettings {
@@ -113,7 +117,7 @@ impl Host {
 
     /// Card subtitle as in the legacy UI: protocol, user, then tags.
     pub fn subtitle(&self) -> String {
-        std::iter::once("ssh")
+        std::iter::once(self.settings.desktop.as_ref().map_or("ssh", |d| d.name()))
             .chain(self.username.as_deref())
             .chain(self.tags.iter().map(String::as_str))
             .collect::<Vec<_>>()
@@ -166,7 +170,16 @@ pub fn key_kind(public_key: &str) -> String {
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub enum IdentityKind {
+    #[default]
+    Ssh,
+    Rdp { domain: String },
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Identity {
+    #[serde(default)]
+    pub kind: IdentityKind,
     pub id: u64,
     pub label: String,
     pub has_password: bool,
@@ -181,7 +194,22 @@ pub struct Identity {
 }
 
 impl Identity {
+    pub fn is_ssh(&self) -> bool {
+        self.kind == IdentityKind::Ssh
+    }
+
+    pub fn matches_host(&self, host: &Host) -> bool {
+        match &host.settings.desktop {
+            None => self.is_ssh(),
+            Some(crate::desktop_host::Desktop::Rdp { .. }) => !self.is_ssh(),
+            Some(crate::desktop_host::Desktop::Vnc(_)) => false,
+        }
+    }
+
     pub fn subtitle(&self) -> &'static str {
+        if !self.is_ssh() {
+            return "RDP";
+        }
         match (self.has_password, self.has_key) {
             (true, true) => "Auth password and key",
             (true, false) => "Auth password",
@@ -509,7 +537,7 @@ impl Vault {
             }
         }
         for identity in &mut self.identities {
-            if let Some(from) = legacy.identities.iter().find(|i| i.id == identity.id && i.label == identity.label) {
+            if let Some(from) = legacy.identities.iter().find(|i| i.id == identity.id && i.label == identity.label && i.kind == identity.kind) {
                 identity.password = identity.password.take().or_else(|| from.password.clone());
                 identity.key = identity.key.or(from.key);
             }
@@ -534,7 +562,7 @@ impl Vault {
         let stale: Vec<u64> = self
             .identities
             .iter()
-            .filter(|i| !legacy.identities.iter().any(|l| l.id == i.id))
+            .filter(|i| i.is_ssh() && !legacy.identities.iter().any(|l| l.id == i.id))
             .map(|i| i.id)
             .collect();
         let mut folded = Vec::new();
@@ -558,7 +586,7 @@ impl Vault {
     pub fn drop_unused_hidden_identities(&mut self, legacy: &Vault) -> Vec<String> {
         self.legacy_unused_hidden_identities_dropped = true;
         let hosts = &self.hosts;
-        let unused = |i: &Identity| legacy.hidden_identity_ids.contains(&i.id) && !hosts.iter().any(|h| h.identity == Some(i.id));
+        let unused = |i: &Identity| i.is_ssh() && legacy.hidden_identity_ids.contains(&i.id) && !hosts.iter().any(|h| h.identity == Some(i.id));
         let dropped = self.identities.iter().filter(|i| unused(i)).map(|i| i.label.clone()).collect();
         self.identities.retain(|i| !unused(i));
         dropped
@@ -808,6 +836,10 @@ impl Vault {
         self.identities.iter().find(|i| i.id == id)
     }
 
+    pub fn host_identity(&self, host: &Host) -> Option<&Identity> {
+        self.identity(host.identity?).filter(|identity| identity.matches_host(host))
+    }
+
     /// Adds or replaces an identity, keeping its "Auth …" subtitle in step.
     pub fn save_identity(&mut self, mut identity: Identity) {
         identity.has_password = identity.password.is_some();
@@ -831,12 +863,13 @@ impl Vault {
 
     /// Username, password and key a host logs in with: its identity's when it has one.
     pub fn credentials(&self, host: &Host) -> (Option<String>, Option<String>, Option<&SshKey>) {
-        match host.identity.and_then(|id| self.identity(id)) {
+        match self.host_identity(host) {
             Some(identity) => (
                 Some(identity.username.clone()).filter(|u| !u.is_empty()),
                 identity.password.clone(),
                 identity.key.and_then(|k| self.key(k)),
             ),
+            None if host.identity.is_some() => (None, None, None),
             None => (host.username.clone(), host.password.clone(), host.key.and_then(|k| self.key(k))),
         }
     }

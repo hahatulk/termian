@@ -49,7 +49,7 @@ impl App {
             "groups": v.groups.iter().map(|g| json!({"id":g.id.to_string(),"label":g.label,"parent":g.parent.map(|id| id.to_string())})).collect::<Vec<_>>(),
             "keys": v.keys.iter().map(|k| json!({"id":k.id.to_string(),"label":k.label,"kind":k.kind,
                 "subtitle":k.subtitle(),"publicKey":k.public_key,"certificate":k.certificate})).collect::<Vec<_>>(),
-            "identities": v.identities.iter().map(|i| json!({"id":i.id.to_string(),"label":i.label,"username":i.username,
+            "identities": v.identities.iter().filter(|i| i.is_ssh()).map(|i| json!({"id":i.id.to_string(),"label":i.label,"username":i.username,
                 "subtitle":i.subtitle(),"key":i.key.map(|id| id.to_string())})).collect::<Vec<_>>(),
             "snippets": v.snippets.iter().map(|s| json!({"id":s.id.to_string(),"label":s.label,"display":s.display_label(),"script":s.script,
                 "subtitle":s.subtitle(),"package":s.package.map(|id| id.to_string())})).collect::<Vec<_>>(),

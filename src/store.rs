@@ -16,9 +16,9 @@ mod macos;
 
 const MAGIC: &[u8] = b"TMNVLT1\n";
 const NONCE: usize = 24;
-#[cfg(any(target_os = "macos", windows, test))]
+#[cfg(any(target_os = "linux", target_os = "macos", windows, test))]
 const KEYRING_SERVICE: &str = "termian-native";
-#[cfg(any(target_os = "macos", windows, test))]
+#[cfg(any(target_os = "linux", target_os = "macos", windows, test))]
 const KEYRING_USER: &str = "vault-key";
 
 #[cfg(any(target_os = "macos", test))]
@@ -115,12 +115,12 @@ impl Store {
     pub fn load_default(
         import: impl FnOnce() -> Result<Vault, String>,
     ) -> Result<(Self, Vault), String> {
-        #[cfg(not(any(target_os = "macos", windows)))]
+        #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
         {
             let _ = import;
-            Err("Persistent vault storage is only supported on macOS and Windows.".into())
+            Err("Persistent vault storage is only supported on Linux, macOS and Windows.".into())
         }
-        #[cfg(any(target_os = "macos", windows))]
+        #[cfg(any(target_os = "linux", target_os = "macos", windows))]
         {
             let dir = dirs::data_dir()
                 .ok_or("no data directory")?
@@ -131,7 +131,7 @@ impl Store {
         }
     }
 
-    #[cfg(any(target_os = "macos", windows))]
+    #[cfg(any(target_os = "linux", target_os = "macos", windows))]
     fn load_locked(
         path: PathBuf,
         lock: std::fs::File,
@@ -140,10 +140,10 @@ impl Store {
         #[cfg(target_os = "macos")]
         {
             let (mut store, vault, migrated) =
-                Self::load_protected(path, &macos::SecureEnclave, read_legacy_key, import)?;
+                Self::load_protected(path, &macos::SecureEnclave, read_keyring_key, import)?;
             store._lock = Some(Arc::new(lock));
             if migrated {
-                match legacy_entry().and_then(|entry| entry.delete_credential()) {
+                match keyring_entry().and_then(|entry| entry.delete_credential()) {
                     Ok(()) | Err(keyring::Error::NoEntry) => {}
                     Err(_) => eprintln!(
                         "[Termian] The retired vault key could not be deleted from Keychain."
@@ -152,16 +152,16 @@ impl Store {
             }
             Ok((store, vault))
         }
-        #[cfg(windows)]
+        #[cfg(any(target_os = "linux", windows))]
         {
             let bytes = read_vault(&path)?;
-            let key = match read_legacy_key() {
+            let key = match read_keyring_key() {
                 Ok(key) => key,
                 Err(keyring::Error::NoEntry) if bytes.is_none() => {
                     use base64::{engine::general_purpose::STANDARD, Engine};
                     let key = random_key()?;
                     let encoded = Zeroizing::new(STANDARD.encode(&*key));
-                    legacy_entry()
+                    keyring_entry()
                         .and_then(|entry| entry.set_password(&encoded))
                         .map_err(|e| e.to_string())?;
                     key
@@ -347,7 +347,7 @@ impl Store {
     }
 }
 
-#[cfg(any(target_os = "macos", target_os = "android", windows))]
+#[cfg(any(target_os = "android", target_os = "linux", target_os = "macos", windows))]
 fn lock_vault(dir: &Path) -> Result<std::fs::File, String> {
     std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
     let lock = std::fs::OpenOptions::new()
@@ -385,15 +385,15 @@ fn wrapped_header(bytes: &[u8]) -> Result<(&[u8], &[u8]), String> {
     Ok((&bytes[..end], &bytes[start..end]))
 }
 
-#[cfg(any(target_os = "macos", windows))]
-fn legacy_entry() -> Result<keyring::Entry, keyring::Error> {
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
+fn keyring_entry() -> Result<keyring::Entry, keyring::Error> {
     keyring::Entry::new(KEYRING_SERVICE, KEYRING_USER)
 }
 
-#[cfg(any(target_os = "macos", windows))]
-fn read_legacy_key() -> Result<Key, keyring::Error> {
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
+fn read_keyring_key() -> Result<Key, keyring::Error> {
     use base64::{engine::general_purpose::STANDARD, Engine};
-    let saved = Zeroizing::new(legacy_entry()?.get_password()?);
+    let saved = Zeroizing::new(keyring_entry()?.get_password()?);
     let mut key = Zeroizing::new([0; 32]);
     match STANDARD.decode_slice(saved.trim(), &mut *key) {
         Ok(32) => Ok(key),
@@ -404,7 +404,7 @@ fn read_legacy_key() -> Result<Key, keyring::Error> {
     }
 }
 
-#[cfg(any(target_os = "macos", windows, test))]
+#[cfg(any(target_os = "linux", target_os = "macos", windows, test))]
 fn random_key() -> Result<Key, String> {
     let mut key = Zeroizing::new([0; 32]);
     getrandom::getrandom(&mut *key).map_err(|e| e.to_string())?;

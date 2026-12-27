@@ -270,9 +270,9 @@ pub fn match_ids(local: &Value, remote: Option<&Value>, ids: &mut Ids) {
             let name = if kind == "hosts" {
                 let config = ref_id(&record["ssh_config"]).and_then(|id| configs.get(&token(id)).copied()).unwrap_or(&Value::Null);
                 let identity = ref_id(&config["identity"]).and_then(|id| identities.get(&token(id)).copied()).unwrap_or(&Value::Null);
-                json!([label, record["address"].as_str().unwrap_or_default().to_ascii_lowercase(), config["port"].as_u64().unwrap_or(22), identity["username"].as_str().unwrap_or_default()]).to_string()
+                json!([label, record["address"].as_str().unwrap_or_default().to_ascii_lowercase(), config["termian_desktop"].as_object().and_then(|d| d.keys().next()), config["port"].as_u64().unwrap_or(22), identity["username"].as_str().unwrap_or_default()]).to_string()
             } else if kind == "identities" {
-                json!([label, record["username"].as_str().unwrap_or_default(), record["is_visible"] != false]).to_string()
+                json!([label, record["username"].as_str().unwrap_or_default(), record["is_visible"] != false, record["termian_identity"]]).to_string()
             } else { label };
             if names.insert(name.clone(), record).is_some() { duplicates.insert(name); }
         }
@@ -518,14 +518,14 @@ fn same_digests(a: &BTreeMap<String, Record>, b: &BTreeMap<String, Record>) -> b
     a.len() == b.len() && a.iter().all(|(key, r)| b.get(key).is_some_and(|o| o.digest == r.digest))
 }
 
-pub const CREDENTIAL_CONFLICT: &str = "Sync cannot merge these SSH credentials. Compare the conflicting records on your devices.";
+pub const CREDENTIAL_CONFLICT: &str = "Sync cannot merge these credentials. Compare the conflicting records on your devices.";
 
 fn credentials_conflict(kind: &str, local: Option<&Record>, remote: Option<&Record>) -> bool {
     let (Some(l), Some(r)) = (local, remote) else { return matches!(kind, "identities" | "sshKeys") };
     let (l, r) = (&l.value, &r.value);
     let changed = |field: &str| l[field].as_str().unwrap_or_default() != r[field].as_str().unwrap_or_default();
     match kind {
-        "identities" => changed("username") || changed("password") || ref_id(&l["ssh_key"]) != ref_id(&r["ssh_key"])
+        "identities" => l["termian_identity"] != r["termian_identity"] || changed("username") || changed("password") || ref_id(&l["ssh_key"]) != ref_id(&r["ssh_key"])
             || (l["is_visible"] == false) != (r["is_visible"] == false),
         "sshKeys" => ["private_key", "public_key", "passphrase"].into_iter().any(changed)
             || l["certificates"].as_array().into_iter().flatten().ne(r["certificates"].as_array().into_iter().flatten()),
@@ -1266,6 +1266,32 @@ mod tests {
         sync(&mut a, &cloud);
         let keys: HashSet<_> = records(&a.data, "identities").map(|i| token(&i["ssh_key"]["local_id"])).collect();
         assert_eq!(keys.len(), 3);
+    }
+
+    #[test]
+    fn rdp_identities_match_by_domain_and_conflicting_domain_edits_block_sync() {
+        let cloud = TestServer::default();
+        let mut a = TestDevice::new("A", 10);
+        let mut b = TestDevice::new("B", 100);
+        let account = json!({"local_id": 1, "label": "Operations", "username": "service"});
+        let mut rdp = account.clone();
+        rdp["termian_identity"] = json!({"Rdp": {"domain": "LAB"}});
+        a.data["identities"] = json!([account]);
+        b.data["identities"] = json!([rdp]);
+        sync(&mut a, &cloud);
+        sync(&mut b, &cloud);
+        sync(&mut a, &cloud);
+        for (device, domain) in [(&mut a, "DEV"), (&mut b, "TEST")] {
+            let identities = device.data["identities"].as_array_mut().unwrap();
+            assert_eq!(identities.len(), 2);
+            let record = identities.iter_mut().find(|i| i["termian_identity"]["Rdp"]["domain"] == "LAB").unwrap();
+            record["termian_identity"]["Rdp"]["domain"] = json!(domain);
+        }
+        sync(&mut a, &cloud);
+        let revision = *cloud.revision.borrow();
+        let error = sync_once(b.saved.clone(), "server", &mut b, &cloud, NOW).unwrap_err();
+        assert_eq!(error, crate::language::text(CREDENTIAL_CONFLICT));
+        assert_eq!(*cloud.revision.borrow(), revision);
     }
 
     #[test]

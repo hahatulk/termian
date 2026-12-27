@@ -4,6 +4,8 @@
 //! and file operations run concurrently with listings.
 
 mod preview;
+mod editor;
+pub use editor::EditorFile;
 pub use preview::TextPage;
 
 use std::collections::HashMap;
@@ -16,7 +18,7 @@ use tokio::sync::Mutex;
 
 use crate::files::{join, parse_owner, Entry};
 use crate::login::{Answer, LoginEvent, Stage};
-use crate::session::{connect, EventPrompter, Prompter, SshTarget};
+use crate::session::{connect_with_username, EventPrompter, Prompter, SshTarget};
 use crate::transfer::{self, Control, Direction, Fs, Job, TransferEvent};
 
 pub type TransferId = u64;
@@ -24,7 +26,7 @@ pub type TransferId = u64;
 #[derive(Debug, PartialEq)]
 pub enum RemoteEvent {
     Login(LoginEvent),
-    Connected { home: String },
+    Connected { home: String, username: String },
     Listed { path: String, result: Result<Vec<Entry>, String> },
     Transfer { id: TransferId, event: TransferEvent },
     Preview { request: u64, result: Result<TextPage, String> },
@@ -46,6 +48,7 @@ pub enum Operation {
 }
 
 enum Work {
+    Editor { path: String, req: crate::editor_file::Request, reply: futures::channel::oneshot::Sender<crate::editor_file::Reply> },
     List(String),
     Names { request: u64, path: String },
     Transfer { id: TransferId, job: Job, controls: UnboundedReceiver<Control> },
@@ -60,7 +63,7 @@ enum Command {
 
 /// A connection to one host. Dropping it disconnects and stops its transfers.
 pub struct RemoteFs {
-    commands: UnboundedSender<Command>,
+    commands: Arc<UnboundedSender<Command>>,
     events: Option<UnboundedReceiver<RemoteEvent>>,
     controls: HashMap<TransferId, UnboundedSender<Control>>,
     next_transfer: TransferId,
@@ -81,7 +84,7 @@ impl RemoteFs {
             let result = runtime.block_on(run(target, command_rx, events_tx.clone()));
             let _ = events_tx.unbounded_send(RemoteEvent::Closed(result.err()));
         });
-        Self { commands, events: Some(events), controls: HashMap::new(), next_transfer: 0 }
+        Self { commands: Arc::new(commands), events: Some(events), controls: HashMap::new(), next_transfer: 0 }
     }
 
     pub fn take_events(&mut self) -> Option<UnboundedReceiver<RemoteEvent>> {
@@ -135,6 +138,33 @@ impl RemoteFs {
     }
 }
 
+pub(crate) async fn open_sftp(handle: &russh::client::Handle<crate::session::Verifier>) -> Result<SftpSession, String> {
+    let channel = handle.channel_open_session().await.map_err(|e| e.to_string())?;
+    channel.request_subsystem(true, "sftp").await.map_err(|e| e.to_string())?;
+    SftpSession::new(channel.into_stream()).await.map_err(|e| format!("SFTP is not available: {e}"))
+}
+
+pub type FolderListing = Result<(String, Vec<Entry>), String>;
+
+pub(crate) async fn browse(handle: &russh::client::Handle<crate::session::Verifier>, path: Option<String>) -> FolderListing {
+    let sftp = open_sftp(handle).await?;
+    let path = match path {
+        Some(path) => path,
+        None => sftp.canonicalize(".").await.map_err(|e| e.to_string())?,
+    };
+    if !path.starts_with('/') || path.chars().any(char::is_control) {
+        return Err("Invalid server folder path.".into());
+    }
+    let mut entries = directory_entries(&sftp, &path, false).await?;
+    entries.sort_by(|a,b| b.is_dir.cmp(&a.is_dir).then_with(|| a.name.cmp(&b.name)));
+    Ok((path, entries))
+}
+
+pub(crate) async fn text_file(handle: &russh::client::Handle<crate::session::Verifier>, path: String, request: crate::editor_file::Request) -> crate::editor_file::Reply {
+    let sftp = open_sftp(handle).await?;
+    editor::run(handle, &sftp, path, request).await
+}
+
 async fn run(
     target: SshTarget,
     mut commands: UnboundedReceiver<Command>,
@@ -163,20 +193,25 @@ async fn run(
         answers,
         picked: None,
     }));
-    let handle = connect(&target, prompter.clone()).await?;
-    let channel = handle.channel_open_session().await.map_err(|e| e.to_string())?;
-    channel.request_subsystem(true, "sftp").await.map_err(|e| e.to_string())?;
-    let sftp = SftpSession::new(channel.into_stream()).await.map_err(|e| format!("SFTP is not available: {e}"))?;
-    let sftp = Arc::new(sftp);
+    let (handle, username) = connect_with_username(&target, prompter.clone()).await?;
+    let handle = Arc::new(handle);
+    let sftp = Arc::new(open_sftp(&handle).await?);
     // A second, raw session reads directory long names, the only place SFTP
     // v3 names the owner and group. Listings work without it.
     let raw = raw_session(&handle).await.map(Arc::new);
     let home = sftp.canonicalize(".").await.unwrap_or_else(|_| "/".into());
     prompter.lock().await.event(LoginEvent::Stage(Stage::Ready));
-    let _ = events.unbounded_send(RemoteEvent::Connected { home });
+    let _ = events.unbounded_send(RemoteEvent::Connected { home, username });
 
     while let Some(item) = work.next().await {
         match item {
+            Work::Editor { path, req, reply } => {
+                let (handle, sftp) = (handle.clone(), sftp.clone());
+                tokio::spawn(async move {
+                    let result = editor::run(&handle, &sftp, path, req).await;
+                    let _ = reply.send(result);
+                });
+            }
             Work::List(path) => {
                 let mut result = list(&sftp, &path).await;
                 if let (Ok(entries), Some(raw)) = (&mut result, &raw) {
@@ -265,10 +300,17 @@ async fn add_owners(raw: &RawSftpSession, path: &str, entries: &mut [Entry]) {
 }
 
 pub(crate) async fn list(sftp: &SftpSession, path: &str) -> Result<Vec<Entry>, String> {
+    directory_entries(sftp, path, true).await
+}
+
+async fn directory_entries(sftp: &SftpSession, path: &str, include_special: bool) -> Result<Vec<Entry>, String> {
     let mut entries = Vec::new();
     for item in sftp.read_dir(path).await.map_err(|e| format!("{path}: {e}"))? {
         let meta = item.metadata();
         let name = item.file_name();
+        if !include_special && ((!meta.is_dir() && !meta.file_type().is_file()) || name.chars().any(char::is_control)) {
+            continue;
+        }
         if !crate::files::valid_entry_name(&name) {
             return Err(format!("{path}: invalid directory entry name"));
         }
@@ -356,7 +398,8 @@ mod tests {
             }
         };
 
-        let RemoteEvent::Connected { home } = event else { panic!("expected connection, got {event:?}") };
+        let RemoteEvent::Connected { home, username } = event else { panic!("expected connection, got {event:?}") };
+        assert_eq!(username, "root");
         assert_eq!(home, "/");
         remote.list("/");
         let RemoteEvent::Listed { path, result } = next(&mut events) else { panic!("expected listing") };

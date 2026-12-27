@@ -32,11 +32,19 @@ use crate::{
 static APP: Mutex<Option<App>> = Mutex::new(None);
 
 #[no_mangle]
-pub extern "system" fn Java_app_termian_mobile_MainActivity_setRussian(
-    _: JNIEnv, _: JClass, russian: jni::sys::jboolean,
+pub extern "system" fn Java_app_termian_mobile_MainActivity_applyLanguage(
+    mut env: JNIEnv, _: JClass, tag: JString,
 ) {
     use crate::language::{self, Language};
-    language::set(if russian == jni::sys::JNI_TRUE { Language::Russian } else { Language::English });
+    let Ok(tag) = env.get_string(&tag) else { return };
+    language::set(match tag.to_string_lossy().as_ref() {
+        "ru" => Language::Russian,
+        "de" => Language::German,
+        "es" => Language::Spanish,
+        "fr" => Language::French,
+        "zh-CN" => Language::SimplifiedChinese,
+        _ => Language::English,
+    });
 }
 
 #[no_mangle]
@@ -248,7 +256,7 @@ impl App {
     }
 
     fn hosts(&self) -> Value {
-        let mut hosts: Vec<_> = self.vault.hosts.iter().collect();
+        let mut hosts: Vec<_> = self.vault.hosts.iter().filter(|h| h.settings.desktop.is_none()).collect();
         hosts.sort_by_cached_key(|h| h.label.to_lowercase());
         json!(hosts.iter().map(|h| json!({
             "id": h.id.to_string(), "label": h.label, "address": h.address,
@@ -314,6 +322,7 @@ impl App {
         } else {
             self.vault
                 .host(id.parse().map_err(|_| "Некорректный хост.")?)
+                .filter(|h| h.settings.desktop.is_none())
                 .cloned()
                 .ok_or("Хост не найден.")?
         };
@@ -329,7 +338,7 @@ impl App {
             h.identity = vault::optional_id(args, "identity")?;
         }
         if let Some(identity) = h.identity {
-            if self.vault.identity(identity).is_none() {
+            if self.vault.identity(identity).is_none_or(|i| !i.is_ssh()) {
                 return Err("Identity not found.".into());
             }
         }
@@ -389,7 +398,7 @@ impl App {
     }
 
     fn target(&self, id: u64) -> Result<SshTarget, String> {
-        let host = self.vault.host(id).ok_or("Host not found.")?;
+        let host = self.vault.host(id).filter(|h| h.settings.desktop.is_none()).ok_or("Host not found.")?;
         let mut target = SshTarget::for_host(host, &self.vault);
         target.known_hosts = self.root.join("known_hosts");
         target.identity_files.clear();

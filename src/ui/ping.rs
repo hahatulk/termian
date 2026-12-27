@@ -283,10 +283,10 @@ impl Shell {
                 theme::ACCENT,
                 ms.map_or_else(
                     || "Ping replied. Click to ping again".to_owned(),
-                    |ms| termian_native::ui_format!("Ping: {ms:.1} ms. Click to ping again", "Пинг: {ms:.1} мс. Нажмите для повторной проверки"),
+                    |ms| termian_native::ui_format!("Ping: {ms:.1} ms. Click to ping again", "Пинг: {ms:.1} мс. Нажмите для повторной проверки", ms = ms),
                 ),
             ),
-            Some(Status::Done(Reply::SshPort(ms))) => (theme::ACCENT, termian_native::ui_format!("SSH port reached in {ms:.1} ms. No ICMP reply", "Порт SSH доступен за {ms:.1} мс. Нет ответа ICMP")),
+            Some(Status::Done(Reply::SshPort(ms))) => (theme::ACCENT, termian_native::ui_format!("SSH port reached in {ms:.1} ms. No ICMP reply", "Порт SSH доступен за {ms:.1} мс. Нет ответа ICMP", ms = ms)),
             Some(Status::Done(Reply::NoReply)) => {
                 (theme::ERROR, tr("No ping reply. Click to try again").to_owned())
             }

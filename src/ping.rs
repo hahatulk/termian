@@ -54,6 +54,11 @@ pub fn check(address: &str, ssh_port: u16) -> Reply {
     result
 }
 
+pub fn echo_addr(addr: SocketAddr) -> Reply {
+    if addr.ip().is_unspecified() || addr.ip().is_multicast() || matches!(addr.ip(), IpAddr::V4(ip) if ip.is_broadcast()) {return Reply::Unavailable;}
+    send(addr)
+}
+
 fn probe(mut addr: SocketAddr, ssh_port: u16, echo: impl FnOnce(SocketAddr) -> Reply, tcp: impl FnOnce(SocketAddr) -> Option<f64>) -> Reply {
     let answer = echo(addr);
     let local = match addr.ip().to_canonical() {

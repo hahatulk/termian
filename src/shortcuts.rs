@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
 /// Legacy `getAvailableActions`, in the order the tab lists them: type and name.
-pub const ACTIONS: [(&str, &str); 18] = [
+pub const ACTIONS: [(&str, &str); 19] = [
     ("copyFromTerminal", "Copy from Terminal"),
     ("pasteToTerminal", "Paste to Terminal"),
     ("selectAllInTerminal", "Select All in Terminal"),
@@ -27,6 +27,7 @@ pub const ACTIONS: [(&str, &str); 18] = [
     ("toggleSidepanel", "Show Terminal Side-panel"),
     ("toggleSplitViewBroadcastMode", "Switch the Broadcast Mode"),
     ("snippets", "Open Snippets"),
+    ("replayTerminalMacro", "Replay terminal macro"),
 ];
 
 pub const MAC_PRESET: &str = "Mac hotkeys";
@@ -87,6 +88,7 @@ pub fn mac_preset() -> Scheme {
             ("terminals", None),
             ("close", Some("meta+w")),
             ("snippets", Some("meta+shift+s")),
+            ("replayTerminalMacro", None),
             ("forwarding", Some("meta+p")),
             ("commandPalette", Some("meta+k")),
             ("jumpTo", Some("meta+j")),
@@ -114,6 +116,7 @@ pub fn pc_preset() -> Scheme {
             ("terminals", None),
             ("close", Some("ctrl+shift+w")),
             ("snippets", Some("ctrl+shift+s")),
+            ("replayTerminalMacro", None),
             ("forwarding", Some("ctrl+p")),
             ("commandPalette", Some("ctrl+k")),
             ("jumpTo", Some("ctrl+j")),

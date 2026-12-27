@@ -214,7 +214,16 @@ impl Shell {
                         });
                     }
                 }
+                TerminalEvent::QuickPanel(which) => {
+                    if shell.active_terminal().as_ref() == Some(&view) {
+                        shell.open_quick_panel(*which, cx);
+                    }
+                }
                 TerminalEvent::Input(bytes) => shell.broadcast_input(tab, pane, bytes, cx),
+                TerminalEvent::PromptReady | TerminalEvent::AssistantChanged | TerminalEvent::MacroChanged => {
+                    if shell.side_panel.is_some() && shell.tabs.active().id == tab { cx.notify(); }
+                }
+                TerminalEvent::ExplorerChanged => cx.notify(),
                 TerminalEvent::Copied => {
                     shell.copied = Some(cx.spawn(async move |this, cx| {
                         cx.background_executor().timer(std::time::Duration::from_millis(1100)).await;
@@ -884,6 +893,25 @@ impl Shell {
 
     pub(crate) fn is_broadcasting(&self, tab: TabId) -> bool {
         self.workspaces.get(&tab).is_some_and(|w| w.broadcast)
+    }
+
+    pub(crate) fn render_explorer_button(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let view = self.focused_view(self.tabs.active().id)?;
+        let terminal = view.read(cx);
+        if !terminal.can_explore() { return None; }
+        let open = terminal.explorer_open();
+        Some(div()
+            .id("ssh-explorer-toggle")
+            .size(px(30.))
+            .flex()
+            .items_center()
+            .justify_center()
+            .rounded_md()
+            .icon_feedback()
+            .child(gpui::svg().path(super::assets::icon("sftp")).size(px(16.)).text_color(rgb(if open { theme::TEXT } else { theme::TEXT_MUTED })))
+            .tooltip(|_, cx| cx.new(|_| super::cloud::Tooltip(tr("SSH Explorer").into())).into())
+            .on_click(cx.listener(move |_, _, _, cx| view.update(cx, |view, cx| view.toggle_explorer(cx))))
+            .into_any_element())
     }
 
     /// «Broadcast input» in the title bar while the active tab is split.

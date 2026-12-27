@@ -1,5 +1,5 @@
 use serde::{Deserialize, Serialize};
-use std::{collections::HashMap, sync::{OnceLock, atomic::{AtomicBool, Ordering}}};
+use std::{collections::HashMap, sync::{OnceLock, atomic::{AtomicU8, Ordering}}};
 
 #[derive(Clone, Copy, Default, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -7,58 +7,68 @@ pub enum Language {
     #[default]
     English,
     Russian,
+    German,
+    Spanish,
+    French,
+    #[serde(rename = "zh-cn")]
+    SimplifiedChinese,
 }
 
 type Entries = HashMap<&'static str, &'static str>;
-static RUSSIAN: AtomicBool = AtomicBool::new(false);
-static CATALOG: OnceLock<(Entries, Entries)> = OnceLock::new();
+static CURRENT: AtomicU8 = AtomicU8::new(Language::English as u8);
+static CATALOG: OnceLock<[Entries; Language::ALL.len()]> = OnceLock::new();
 
 impl Language {
-    pub const ALL: [Self; 2] = [Self::English, Self::Russian];
+    pub const ALL: [Self; 6] = [Self::English, Self::Russian, Self::German, Self::Spanish, Self::French, Self::SimplifiedChinese];
 
     pub fn label(self) -> &'static str {
         match self {
             Self::English => "English",
             Self::Russian => "Русский",
+            Self::German => "Deutsch",
+            Self::Spanish => "Español",
+            Self::French => "Français",
+            Self::SimplifiedChinese => "简体中文",
         }
     }
 
     pub fn text(self, source: &str) -> &str {
-        let (en, ru) = CATALOG.get_or_init(|| {
-            let mut en = Entries::new();
-            let mut ru = Entries::new();
-            for (english, russian) in include_str!("../assets/app/languages.tsv").lines().filter_map(|line| line.split_once('\t')) {
-                en.insert(russian, english);
-                ru.insert(english, russian);
+        let catalog = CATALOG.get_or_init(|| {
+            let mut entries = std::array::from_fn(|_| Entries::new());
+            for line in include_str!("../assets/app/languages.tsv").lines() {
+                let mut fields = line.split('\t');
+                let (Some(english), Some(russian)) = (fields.next(), fields.next()) else {
+                    continue;
+                };
+                entries[Self::English as usize].insert(russian, english);
+                entries[Self::Russian as usize].insert(english, russian);
+                for (locale, value) in entries[2..].iter_mut().zip(fields) {
+                    if !value.is_empty() {
+                        locale.insert(english, value);
+                    }
+                }
             }
-            (en, ru)
+            entries
         });
-        let catalog = if self == Self::Russian { ru } else { en };
-        catalog.get(source).copied().unwrap_or(source)
+        let locale = &catalog[self as usize];
+        if matches!(self, Self::English | Self::Russian) {
+            return locale.get(source).copied().unwrap_or(source);
+        }
+        let english = catalog[Self::English as usize].get(source).copied().unwrap_or(source);
+        locale.get(source).or_else(|| locale.get(english)).copied().unwrap_or(english)
     }
 }
 
 pub fn set(language: Language) {
-    RUSSIAN.store(language == Language::Russian, Ordering::Relaxed);
+    CURRENT.store(language as u8, Ordering::Relaxed);
 }
 
 pub fn current() -> Language {
-    if RUSSIAN.load(Ordering::Relaxed) { Language::Russian } else { Language::English }
+    Language::ALL[usize::from(CURRENT.load(Ordering::Relaxed))]
 }
 
 pub fn text(source: &str) -> &str {
     current().text(source)
-}
-
-#[macro_export]
-macro_rules! ui_format {
-    ($english:literal, $russian:literal $(, $($args:tt)*)?) => {{
-        if $crate::language::current() == $crate::language::Language::Russian {
-            format!($russian $(, $($args)*)?)
-        } else {
-            format!($english $(, $($args)*)?)
-        }
-    }};
 }
 
 #[cfg(test)]
@@ -71,5 +81,32 @@ mod tests {
         assert_eq!(Language::Russian.text("Settings"), "Настройки");
         assert_eq!(Language::English.text("Настройки"), "Settings");
         assert_eq!(Language::Russian.text("SSH"), "SSH");
+    }
+
+    #[test]
+    fn new_locales_translate_english_and_russian_sources() {
+        for (locale, settings) in [
+            (Language::German, "Einstellungen"),
+            (Language::Spanish, "Configuración"),
+            (Language::French, "Paramètres"),
+            (Language::SimplifiedChinese, "设置"),
+        ] {
+            assert_eq!(locale.text("Settings"), settings);
+            assert_eq!(locale.text("Настройки"), settings);
+            assert_eq!(locale.text("my-host"), "my-host");
+            let saved = serde_json::to_string(&locale).unwrap();
+            assert_eq!(serde_json::from_str::<Language>(&saved).unwrap(), locale);
+        }
+    }
+
+    #[test]
+    fn each_catalog_row_has_six_non_empty_fields() {
+        let mut sources = std::collections::HashSet::new();
+        for row in include_str!("../assets/app/languages.tsv").lines() {
+            let fields: Vec<_> = row.split('\t').collect();
+            assert_eq!(fields.len(), Language::ALL.len(), "{row}");
+            assert!(fields.iter().all(|field| !field.trim().is_empty()), "{row}");
+            assert!(sources.insert(fields[0]), "{row}");
+        }
     }
 }

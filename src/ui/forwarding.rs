@@ -13,7 +13,7 @@ use termian_native::forwarding_wizard::{self as wizard, Step};
 use termian_native::login::{Answer, HostKeyDecision, LoginEvent, LoginState};
 use termian_native::session::SshTarget;
 use termian_native::theme;
-use termian_native::vault::{ForwardingRule, RuleKind};
+use termian_native::vault::{ForwardingRule, Host, HostId, RuleKind, Vault};
 
 use super::pointer::PointerFeedback;
 use super::assets::icon;
@@ -40,7 +40,7 @@ pub struct RuleEditor {
     rule: ForwardingRule,
     created_here: bool,
     field: Field,
-    hosts_open: bool,
+    host_query: Option<String>,
     confirm_remove: bool,
     /// The Port Forwarding Wizard step; `None` shows the form.
     wizard: Option<Step>,
@@ -68,6 +68,10 @@ impl Rules {
     pub(crate) fn is_running(&self) -> bool { !self.running.is_empty() }
 }
 
+fn rule_hosts<'a>(vault: &'a Vault, query: &str) -> impl Iterator<Item = &'a Host> {
+    vault.search(query).into_iter().filter(|host| host.settings.desktop.is_none())
+}
+
 fn kind_name(kind: RuleKind) -> &'static str {
     match kind {
         RuleKind::Local => tr("Local"),
@@ -90,7 +94,7 @@ impl Shell {
     pub fn new_rule_of(&mut self, kind: RuleKind, window: &mut Window, cx: &mut Context<Self>) {
         text_input::reset(cx);
         let rule = ForwardingRule::new(self.vault.next_id(), kind);
-        self.rules.editor = Some(RuleEditor { rule, created_here: true, field: Field::Label, hosts_open: false, confirm_remove: false, wizard: None });
+        self.rules.editor = Some(RuleEditor { rule, created_here: true, field: Field::Label, host_query: None, confirm_remove: false, wizard: None });
         window.focus(&self.editor_focus);
         cx.notify();
     }
@@ -99,7 +103,7 @@ impl Shell {
         text_input::reset(cx);
         let Some(rule) = self.vault.rule(id).cloned() else { return };
         self.rules.menu = None;
-        self.rules.editor = Some(RuleEditor { rule, created_here: false, field: Field::Label, hosts_open: false, confirm_remove: false, wizard: None });
+        self.rules.editor = Some(RuleEditor { rule, created_here: false, field: Field::Label, host_query: None, confirm_remove: false, wizard: None });
         window.focus(&self.editor_focus);
         cx.notify();
     }
@@ -133,7 +137,7 @@ impl Shell {
         if !wizard::can_continue(step, &editor.rule) {
             return;
         }
-        editor.hosts_open = false;
+        editor.host_query = None;
         editor.wizard = wizard::next(editor.rule.kind, step);
         editor.field = match editor.wizard {
             Some(Step::Destination) => Field::Destination,
@@ -172,7 +176,7 @@ impl Shell {
             return;
         }
         let Some(rule) = self.vault.rule(id).cloned() else { return };
-        let Some(host) = rule.host.and_then(|h| self.vault.host(h)) else {
+        let Some(host) = rule.host.and_then(|h| self.vault.host(h)).filter(|h| h.settings.desktop.is_none()) else {
             self.rules.status.insert(id, RuleStatus::Failed(tr("Choose a host for this rule.").into()));
             cx.notify();
             return;
@@ -184,7 +188,7 @@ impl Shell {
         }
         let mut target = SshTarget::for_host(host, &self.vault);
         target.known_hosts = self.store.known_hosts_path();
-        target.options = termian_native::session::SshOptions::from_vault(&self.vault);
+        target.options = termian_native::session::SshOptions { route: target.options.route, ..termian_native::session::SshOptions::from_vault(&self.vault) };
         let spec = Spec {
             kind: rule.kind,
             bind_address: if rule.bind_address.trim().is_empty() { "127.0.0.1".into() } else { rule.bind_address.clone() },
@@ -272,6 +276,22 @@ impl Shell {
             }
             return;
         }
+        if let Some(query) = &mut editor.host_query {
+            match text_input::edit("rule-host-search", Some(query), &event.keystroke, Mode::Line, cx) {
+                Key::Escape => editor.host_query = None,
+                Key::Enter => {
+                    let first = rule_hosts(&self.vault, query).next().map(|host| host.id);
+                    if let Some(id) = first {
+                        self.select_rule_host(id, window, cx);
+                    }
+                }
+                Key::Ignored if event.keystroke.key == "tab" => editor.host_query = None,
+                Key::Edited | Key::Ignored => return,
+            }
+            cx.stop_propagation();
+            cx.notify();
+            return;
+        }
         let port_text = |value: Option<u16>| value.map(|p| p.to_string()).unwrap_or_default();
         let (mut text, numeric) = match editor.field {
             Field::Label => (editor.rule.label.clone(), false),
@@ -319,7 +339,7 @@ impl Shell {
     }
 
     fn rule_input(&self, field: Field, label: &str, value: String, window: &Window, cx: &mut Context<Self>) -> Div {
-        let focused = self.rules.editor.as_ref().is_some_and(|e| e.field == field) && self.editor_focus.is_focused(window);
+        let focused = self.rules.editor.as_ref().is_some_and(|e| e.host_query.is_none() && e.field == field) && self.editor_focus.is_focused(window);
         let key = ("rule", field);
         let input = field_box(focused)
             .id(SharedString::from(format!("rule-{label}")))
@@ -327,7 +347,7 @@ impl Shell {
         let input = text_input::field(input, key, Mode::Line, move |shell, window, _| {
             if let Some(editor) = &mut shell.rules.editor {
                 editor.field = field;
-                editor.hosts_open = false;
+                editor.host_query = None;
             }
             window.focus(&shell.editor_focus);
         }, cx);
@@ -336,34 +356,59 @@ impl Shell {
             .child(input)
     }
 
-    fn host_field(&self, label: &str, cx: &mut Context<Self>) -> Div {
-        let Some(editor) = &self.rules.editor else { return div() };
-        let chosen = editor.rule.host.and_then(|h| self.vault.host(h)).map(|h| h.display_label().to_owned());
-        let picker = field_box(editor.hosts_open)
+    fn toggle_rule_hosts(&mut self, _: &gpui::ClickEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(editor) = &mut self.rules.editor else { return };
+        editor.host_query = editor.host_query.is_none().then(String::new);
+        text_input::reset(cx);
+        window.focus(&self.editor_focus);
+        cx.notify();
+    }
+
+    fn select_rule_host(&mut self, id: HostId, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(editor) = &mut self.rules.editor else { return };
+        editor.rule.host = Some(id);
+        editor.host_query = None;
+        text_input::reset(cx);
+        if editor.wizard.is_some() {
+            self.wizard_continue(window, cx);
+        } else {
+            self.save_rule_draft();
+            cx.notify();
+        }
+    }
+
+    fn rule_host_list(&self, query: &str, window: &Window, cx: &mut Context<Self>) -> Div {
+        let focused = self.editor_focus.is_focused(window);
+        let search = field_box(focused)
+            .id("rule-host-search")
+            .child(svg().path(icon("search")).size(px(14.)).text_color(rgb(theme::TEXT_MUTED)))
+            .child(text_input::text("rule-host-search", query, tr("Search"), focused, Mode::Line, cx));
+        let search = text_input::field(search, "rule-host-search", Mode::Line, |shell, window, _| window.focus(&shell.editor_focus), cx);
+        let mut hosts = rule_hosts(&self.vault, query).peekable();
+        let mut list = div().id(SharedString::from(format!("rule-host-list-{query}"))).max_h(px(192.)).overflow_y_scroll();
+        if hosts.peek().is_none() {
+            list = list.child(div().px_3().py_2().text_sm().text_color(rgb(theme::TEXT_MUTED)).child(tr("No hosts found")));
+        }
+        for host in hosts {
+            let id = host.id;
+            list = list.child(menu_row(format!("rule-host-{id}"), host.display_label(), false, false)
+                .on_click(cx.listener(move |shell, _, window, cx| shell.select_rule_host(id, window, cx))));
+        }
+        div().occlude().p_1().rounded_md().bg(rgb(theme::INPUT)).child(search).child(list)
+    }
+
+    fn host_field(&self, label: &str, window: &Window, cx: &mut Context<Self>) -> Div {
+        let Some(editor) = self.rules.editor.as_ref().filter(|editor| editor.wizard.is_none()) else { return div() };
+        let chosen = editor.rule.host.and_then(|h| self.vault.host(h)).filter(|h| h.settings.desktop.is_none()).map(|h| h.display_label().to_owned());
+        let picker = field_box(editor.host_query.is_some())
             .id("rule-host")
             .surface_feedback(theme::INPUT)
             .border_dashed()
             .child(div().flex_1().text_color(rgb(if chosen.is_some() { theme::TEXT } else { theme::TEXT_MUTED })).child(chosen.unwrap_or_else(|| "Hosts".into())))
             .child(svg().path(icon("caret_down")).size(px(10.)).text_color(rgb(theme::TEXT_MUTED)))
-            .on_click(cx.listener(|shell, _, _, cx| {
-                if let Some(editor) = &mut shell.rules.editor {
-                    editor.hosts_open = !editor.hosts_open;
-                }
-                cx.notify();
-            }));
-        let list = editor.hosts_open.then(|| {
-            let mut list = div().id("rule-host-list").max_h(px(240.)).overflow_y_scroll().p_1().rounded_md().bg(rgb(theme::INPUT)).shadow_lg();
-            for host in &self.vault.hosts {
-                let id = host.id;
-                list = list.child(menu_row(format!("rule-host-{id}"), host.display_label(), false, false).on_click(cx.listener(move |shell, _, _, cx| {
-                    if let Some(editor) = &mut shell.rules.editor {
-                        editor.rule.host = Some(id);
-                        editor.hosts_open = false;
-                    }
-                    shell.save_rule_draft();
-                    cx.notify();
-                })));
-            }
+            .on_click(cx.listener(Self::toggle_rule_hosts));
+        let list = editor.host_query.as_deref().map(|query| {
+            let list = self.rule_host_list(query, window, cx).shadow_lg();
             // Opens upwards: the field sits low in a long form.
             gpui::deferred(div().absolute().bottom_full().left_0().right_0().mb_1().child(list))
         });
@@ -451,36 +496,16 @@ impl Shell {
                 .child(self.rule_input(Field::DestinationPort, tr("Destination port number *"), port(rule.destination_port), window, cx))
                 .child(continue_button(tr("Continue"), cx)),
             Step::Label => content.child(self.rule_input(Field::Label, tr("Label"), rule.label.clone(), window, cx)).child(continue_button(tr("Done"), cx)),
-            Step::Host => {
-                let list = editor.hosts_open.then(|| {
-                    let mut list = div().id("wizard-host-list").max_h(px(240.)).overflow_y_scroll().p_1().rounded_md().bg(rgb(theme::INPUT));
-                    for host in &self.vault.hosts {
-                        let id = host.id;
-                        list = list.child(menu_row(format!("wizard-host-{id}"), host.display_label(), false, false).on_click(cx.listener(move |shell, _, window, cx| {
-                            if let Some(editor) = &mut shell.rules.editor {
-                                editor.rule.host = Some(id);
-                            }
-                            shell.wizard_continue(window, cx);
-                        })));
-                    }
-                    list
-                });
-                content
-                    .child(dialog::button("wizard-select-host", tr("Select a host"), Kind::Accent, false).w_full().on_click(cx.listener(|shell, _, _, cx| {
-                        if let Some(editor) = &mut shell.rules.editor {
-                            editor.hosts_open = !editor.hosts_open;
-                        }
-                        cx.notify();
-                    })))
-                    .children(list)
-            }
+            Step::Host => content
+                .child(dialog::button("wizard-select-host", tr("Select a host"), Kind::Accent, false).w_full().on_click(cx.listener(Self::toggle_rule_hosts)))
+                .children(editor.host_query.as_deref().map(|query| self.rule_host_list(query, window, cx))),
         };
         let back = (step != Step::Kind).then(|| {
             div().id("wizard-back").flex().items_center().gap_1().rounded_sm().icon_feedback().text_sm().text_color(rgb(theme::TEXT_MUTED)).child("‹ Back").on_click(cx.listener(|shell, _, window, cx| {
                 if let Some(editor) = &mut shell.rules.editor {
                     if let Some(step) = editor.wizard {
                         editor.wizard = Some(wizard::back(editor.rule.kind, step));
-                        editor.hosts_open = false;
+                        editor.host_query = None;
                     }
                 }
                 window.focus(&shell.editor_focus);
@@ -559,12 +584,12 @@ impl Shell {
                 let form = form
                     .child(self.rule_input(Field::Port, tr("Local port number *"), port(rule.port), window, cx))
                     .child(self.rule_input(Field::Bind, tr("Bind address"), rule.bind_address.clone(), window, cx))
-                    .child(self.host_field(tr("Intermediate host"), cx));
+                    .child(self.host_field(tr("Intermediate host"), window, cx));
                 destination(form, cx)
             }
             RuleKind::Remote => {
                 let form = form
-                    .child(self.host_field(tr("Remote host"), cx))
+                    .child(self.host_field(tr("Remote host"), window, cx))
                     .child(self.rule_input(Field::Port, tr("Remote port number *"), port(rule.port), window, cx))
                     .child(self.rule_input(Field::Bind, tr("Bind address"), rule.bind_address.clone(), window, cx));
                 destination(form, cx)
@@ -572,7 +597,7 @@ impl Shell {
             RuleKind::Dynamic => form
                 .child(self.rule_input(Field::Port, tr("Local port number *"), port(rule.port), window, cx))
                 .child(self.rule_input(Field::Bind, tr("Bind address"), rule.bind_address.clone(), window, cx))
-                .child(self.host_field(tr("Intermediate host"), cx)),
+                .child(self.host_field(tr("Intermediate host"), window, cx)),
         };
 
         // "Need help…" while adding a rule, as in the legacy form.
@@ -589,7 +614,7 @@ impl Shell {
                     .child(div().id("rule-open-wizard").rounded_sm().icon_feedback().text_color(rgb(theme::ACCENT)).child(tr("Open Port Forwarding Wizard")).on_click(cx.listener(|shell, _, window, cx| {
                         if let Some(editor) = &mut shell.rules.editor {
                             editor.wizard = Some(Step::Kind);
-                            editor.hosts_open = false;
+                            editor.host_query = None;
                         }
                         window.focus(&shell.editor_focus);
                         cx.notify();
@@ -719,7 +744,7 @@ impl Shell {
     pub fn render_forwarding_overlay(&self, window: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         if let Some(id) = self.rules.login {
             if let (Some(RuleStatus::Connecting(login)), Some(rule)) = (self.rules.status.get(&id), self.vault.rule(id)) {
-                let host = rule.host.and_then(|h| self.vault.host(h));
+                let host = rule.host.and_then(|h| self.vault.host(h)).filter(|h| h.settings.desktop.is_none());
                 let target = LoginTarget {
                     label: host.map(|h| h.display_label()).unwrap_or(""),
                     subtitle: format!("SSH {}", host.map(|h| h.destination()).unwrap_or_default()),
@@ -763,7 +788,7 @@ impl Shell {
                     submit: |shell: &mut Shell, _, cx| {
                         let Some(id) = shell.rules.login else { return };
                         if let Some(RuleStatus::Connecting(login)) = shell.rules.status.get_mut(&id) {
-                            if let Some(answer) = login.submit_text() {
+                            if let Some(answer) = login.take_text_answer() {
                                 shell.forward_answer(answer);
                             }
                         }
@@ -771,6 +796,7 @@ impl Shell {
                     },
                     edit_host: None,
                     verbose: None,
+                    openssh: None,
                     continue_save: None,
                     ui: None,
                 };

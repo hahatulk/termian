@@ -80,7 +80,7 @@ impl Shell {
         if !vault.identities.is_empty() {
             body = body.child(section_title(tr("Identities"))).child(self.cards("keychain").children(self.listed("keychain", &vault.identities, |i| i.label.as_str(), |i| i.id).into_iter().map(|identity| {
                 let id = identity.id;
-                super::keyboard::target(card(format!("identity-{id}").into(), tile("identity", theme::TILE_BLUE), identity.label.clone(), identity.subtitle().to_owned()))
+                super::keyboard::target(card(format!("identity-{id}").into(), tile(if identity.is_ssh() { "identity" } else { "rdp" }, theme::TILE_BLUE), identity.label.clone(), identity.subtitle().to_owned()))
                     .on_click(cx.listener(move |shell, _, window, cx| shell.edit_identity(id, window, cx)))
             })));
         }

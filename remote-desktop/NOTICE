@@ -1,0 +1,5 @@
+The Entra callback and Windows smart-card certificate selection code in src/entra.rs and src/smartcard.rs is adapted from QUASAR Terminal.
+Copyright 2026 Andrey Filatov, Egor Filatov.
+https://github.com/qzartec/quasar
+Licensed under the Apache License, Version 2.0 (LICENSE-QUASAR).
+Termian changes the callback path and smart-card error messages.
