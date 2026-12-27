@@ -40,7 +40,7 @@ public final class MainActivity extends Activity {
     static { System.loadLibrary("termian_native"); }
 
     private static native String nativeCall(String request, byte[] key);
-    private static native void setRussian(boolean russian);
+    private static native void applyLanguage(String tag);
     static native String text(String value);
     private static final int BACKGROUND = TermianStyle.BG;
     private static final int ACCENT = TermianStyle.GREEN_TEXT;
@@ -112,7 +112,7 @@ public final class MainActivity extends Activity {
 
     @Override public void onCreate(Bundle state) {
         super.onCreate(state);
-        setRussian(getPreferences(MODE_PRIVATE).getBoolean("ui:russian",false));
+        applyLanguage(languageTag());
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
         style = new TermianStyle(this);
         deviceAuth = new DeviceAuth(this, state);
@@ -1295,10 +1295,15 @@ public final class MainActivity extends Activity {
         arrange();
     }
 
-    void setLanguage(boolean russian) {
-        if (getPreferences(MODE_PRIVATE).getBoolean("ui:russian",false)==russian) return;
-        getPreferences(MODE_PRIVATE).edit().putBoolean("ui:russian",russian).apply();
-        setRussian(russian);
+    String languageTag() {
+        android.content.SharedPreferences prefs = getPreferences(MODE_PRIVATE);
+        return prefs.getString("ui:language", prefs.getBoolean("ui:russian", false) ? "ru" : "en");
+    }
+
+    void setLanguage(String tag) {
+        if (languageTag().equals(tag)) return;
+        getPreferences(MODE_PRIVATE).edit().putString("ui:language", tag).apply();
+        applyLanguage(tag);
         vaultName=call("vaultList").optString("vaultName",vaultName);
         drawerButton.setContentDescription(text("Open navigation menu"));
         settingsBack.setContentDescription(text("Back"));

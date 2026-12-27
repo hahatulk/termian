@@ -9,7 +9,8 @@ use gpui::{
 };
 use termian_native::terminal_settings::themes;
 use termian_native::theme;
-use termian_native::vault::{EnvVar, Identity, SshKey};
+use termian_native::desktop_host::Desktop;
+use termian_native::vault::{EnvVar, Identity, IdentityKind, SshKey};
 
 use super::pointer::PointerFeedback;
 use super::assets::icon;
@@ -23,6 +24,7 @@ pub enum Picker {
     Agent,
     Startup,
     Charset,
+    Desktop(&'static str),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -32,7 +34,7 @@ pub enum Panel {
 }
 
 /// A setting as a legacy field: icon, title, and the value on the right.
-fn row(id: &str, icon_name: &str, title: String, value: Option<&str>, active: bool) -> Stateful<Div> {
+pub(super) fn row(id: &str, icon_name: &str, title: String, value: Option<&str>, active: bool) -> Stateful<Div> {
     field_box(false)
         .id(SharedString::from(id.to_owned()))
         .surface_feedback(theme::INPUT)
@@ -42,7 +44,7 @@ fn row(id: &str, icon_name: &str, title: String, value: Option<&str>, active: bo
 }
 
 /// A menu choice with the legacy check mark on the chosen one.
-fn choice(id: String, label: &str, value: Option<&str>, checked: bool) -> Stateful<Div> {
+pub(super) fn choice(id: String, label: &str, value: Option<&str>, checked: bool) -> Stateful<Div> {
     menu_row(id, "", false, false)
         .gap_2()
         .child(div().w(px(14.)).children(checked.then(|| svg().path(icon("check")).size(px(12.)).text_color(rgb(theme::TEXT)))))
@@ -52,7 +54,7 @@ fn choice(id: String, label: &str, value: Option<&str>, checked: bool) -> Statef
 
 const LIST_MAX_HEIGHT: f32 = 240.;
 
-fn list(id: &str) -> Stateful<Div> {
+pub(super) fn list(id: &str) -> Stateful<Div> {
     // Menus open over other rows: clicks must not reach them.
     div().id(SharedString::from(id.to_owned())).occlude().max_h(px(LIST_MAX_HEIGHT)).overflow_y_scroll().p_1().rounded_md().bg(rgb(theme::INPUT)).shadow_lg()
 }
@@ -169,7 +171,13 @@ impl Shell {
         let mut menu = list("credentials-identities");
         for identity in identities {
             let id = identity.id;
-            let detail = std::iter::once(identity.username.clone())
+            let account = match &identity.kind {
+                IdentityKind::Rdp { domain } if !domain.is_empty() && !identity.username.contains('\\') => {
+                    format!("{domain}\\{}", identity.username)
+                }
+                _ => identity.username.clone(),
+            };
+            let detail = std::iter::once(account)
                 .chain(identity.password.as_ref().map(|_| "••••••".to_owned()))
                 .chain(identity.key.and_then(|k| self.vault.key(k)).map(|k| k.label.clone()))
                 .filter(|s| !s.is_empty())
@@ -190,6 +198,7 @@ impl Shell {
                         editor.credentials_menu = None;
                         if editor.host.identity != Some(id) {
                             editor.host.identity = Some(id);
+                            editor.desktop.message.clear();
                             if selected.is_none() {
                                 editor.host.username = None;
                                 editor.field = Field::Label;
@@ -240,32 +249,50 @@ impl Shell {
         let Some(editor) = &self.host_editor else { return Vec::new() };
         let host = &editor.host;
         let open = editor.credentials_menu;
-        if let Some(identity) = host.identity.and_then(|id| self.vault.identity(id)) {
+        let identities = self.vault.identities.iter().filter(|identity| identity.matches_host(host));
+        if let Some(identity) = self.vault.host_identity(host) {
             let mode = CredentialsMenu::Identities;
             let value = self.credential_value("credentials-identity-field", "identity", identity.label.clone(), Some(identity.subtitle().to_owned()), mode, cx);
             let clear = clear_credential("credentials-identity-clear").on_click(cx.listener(|shell, _, _, cx| {
                 if let Some(editor) = &mut shell.host_editor {
                     editor.host.identity = None;
+                    editor.desktop.message.clear();
                     editor.credentials_menu = None;
                 }
                 shell.autosave();
                 cx.notify();
             }));
             let anchor = field_box(open == Some(mode)).px_0().gap_0().child(value).child(clear);
-            let menu = (open == Some(mode)).then(|| self.identity_choices(&self.vault.identities, Some(identity.id), cx));
+            let menu = (open == Some(mode)).then(|| self.identity_choices(identities, Some(identity.id), cx));
             return vec![credentials_picker(anchor, menu, true, cx)];
         }
 
         let username = host.username.as_deref().unwrap_or_default();
         let suggestions = if open.is_none() && editor.field == Field::Username && self.editor_focus.is_focused(window) {
             let typed = username.to_lowercase();
-            let mut matches = self.vault.identities.iter()
+            let mut matches = identities
                 .filter(|i| typed.is_empty() || i.label.to_lowercase().contains(&typed) || i.username.to_lowercase().contains(&typed))
                 .peekable();
             matches.peek().is_some().then(|| self.identity_choices(matches, None, cx))
         } else {
             None
         };
+        if let Some(Desktop::Rdp { domain, .. }) = &host.settings.desktop {
+            let labeled = |label, field: AnyElement| {
+                div().flex().flex_col().gap_1()
+                    .child(div().text_sm().text_color(rgb(theme::TEXT_MUTED)).child(tr(label)))
+                    .child(field).into_any_element()
+            };
+            let input = self.input(Field::Username, r"DOMAIN\user", username, window, cx);
+            let mut fields = vec![
+                labeled("Username", credentials_picker(input, suggestions, false, cx)),
+                labeled("Domain", self.input(Field::Domain, tr(r"Domain or use DOMAIN\user above"), domain, window, cx).into_any_element()),
+            ];
+            if !editor.desktop.profile.card {
+                fields.push(self.input(Field::Password, tr("Password"), host.password.as_deref().unwrap_or(""), window, cx).into_any_element());
+            }
+            return fields;
+        }
         let key = host.key.and_then(|id| self.vault.key(id));
         let key_field = if key.is_some() || matches!(open, Some(CredentialsMenu::Keys | CredentialsMenu::Certificates)) {
             let mode = if key.is_none() && open == Some(CredentialsMenu::Certificates) {
@@ -342,7 +369,7 @@ impl Shell {
     }
 
     /// A row whose menu opens under it, over the form.
-    fn with_picker(&self, picker: Picker, row: Stateful<Div>, menu: impl FnOnce(&mut Context<Self>) -> Stateful<Div>, cx: &mut Context<Self>) -> Div {
+    pub(super) fn with_picker(&self, picker: Picker, row: Stateful<Div>, menu: impl FnOnce(&mut Context<Self>) -> Stateful<Div>, cx: &mut Context<Self>) -> Div {
         let open = self.host_editor.as_ref().is_some_and(|e| e.picker == Some(picker));
         let row = row.on_click(cx.listener(move |shell, _, _, cx| shell.toggle_picker(picker, cx)));
         let menu = open.then(|| menu(cx));
@@ -376,6 +403,17 @@ impl Shell {
                 .child(choice("agent-off".into(), tr("Disabled"), None, !agent).on_click(cx.listener(|shell, _, _, cx| shell.change_host_settings(|s| s.agent_forwarding = false, cx))))
         };
         rows.push(self.with_picker(Picker::Agent, agent_row, agent_menu, cx).into_any_element());
+
+        for (field, label, placeholder, value) in [
+            (Field::JumpHosts, tr("Jump hosts"), "[user@]host[:port], ...", settings.route.jumps.as_str()),
+            (Field::SshProxy, tr("SSH proxy"), "http://host:port / socks5://host:port", settings.route.proxy.as_str()),
+            (Field::IdentityFile, tr("Identity files"), tr("Absolute paths, separated by semicolons"), editor.identity_files.as_str()),
+        ] {
+            rows.push(div().flex().flex_col().gap_1()
+                .child(div().text_sm().text_color(rgb(theme::TEXT)).child(label))
+                .child(self.input(field, placeholder, value, window, cx))
+                .into_any_element());
+        }
 
         let mut startup = div().flex().flex_col().gap_1()
             .child(div().text_sm().text_color(rgb(theme::TEXT)).child(tr("Startup Command")))
@@ -496,7 +534,7 @@ impl Shell {
     fn env_panel(&self, window: &Window, cx: &mut Context<Self>) -> Div {
         let Some(editor) = &self.host_editor else { return div() };
         let host = [&editor.host.label, &editor.host.address].into_iter().find(|s| !s.trim().is_empty()).cloned().unwrap_or_else(|| "this host".into());
-        let mut panel = card("Variables").child(div().text_sm().text_color(rgb(theme::TEXT_MUTED)).child(termian_native::ui_format!("Set an environment variable for {host}", "Задайте переменную окружения для {host}")));
+        let mut panel = card("Variables").child(div().text_sm().text_color(rgb(theme::TEXT_MUTED)).child(termian_native::ui_format!("Set an environment variable for {host}", "Задайте переменную окружения для {host}", host = host)));
         for (i, var) in editor.host.settings.env.iter().enumerate() {
             let remove = div()
                 .id(SharedString::from(format!("env-remove-{i}")))
@@ -574,7 +612,7 @@ impl Shell {
                     }
                 }))
         };
-        let mut list = div().flex().flex_col().gap_1().child(option("theme-global".into(), &global, termian_native::ui_format!("Default ({global})", "По умолчанию ({global})"), chosen.is_none(), None, cx));
+        let mut list = div().flex().flex_col().gap_1().child(option("theme-global".into(), &global, termian_native::ui_format!("Default ({global})", "По умолчанию ({global})", global = global), chosen.is_none(), None, cx));
         for theme in themes() {
             list = list.child(option(format!("theme-{}", theme.name), &theme.name, theme.name.clone(), chosen.as_deref() == Some(theme.name.as_str()), Some(theme.name.clone()), cx));
         }

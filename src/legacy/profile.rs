@@ -138,6 +138,7 @@ pub fn load_vault(indexeddb_dir: &Path, cipher: &FieldCipher) -> Result<Vault, S
         .iter()
         .filter(|(id, _)| !hidden.contains(id))
         .map(|(id, v)| Identity {
+            kind: Default::default(),
             id: *id,
             label: text(v.get("label")).filter(|l| !l.is_empty()).or_else(|| usernames.get(id).cloned()).unwrap_or_default(),
             has_password: v.get("password").and_then(Value::as_str).is_some_and(|p| !p.is_empty()),
@@ -338,6 +339,7 @@ fn host_settings(host: &Value, config: Option<&Value>, cipher: &FieldCipher) -> 
         None => serde_json::Value::Null,
     };
     crate::vault::HostSettings {
+        desktop: None,
         ctrl_h_backspace: host.get("backspace").and_then(Value::as_str).is_some_and(|b| b != "default"),
         agent_forwarding: matches!(config.get("agent_forwarding"), Some(Value::Bool(true))),
         charset: config.get("charset").and_then(Value::as_str).map(|c| decrypt_or_plain(cipher, c)).filter(|c| !c.is_empty() && !c.eq_ignore_ascii_case("UTF-8")),
@@ -351,6 +353,7 @@ fn host_settings(host: &Value, config: Option<&Value>, cipher: &FieldCipher) -> 
         startup_snippet: link(config, "startup_snippet"),
         startup_command: None,
         color_scheme: config.get("color_scheme").map(to_json).filter(|c| !c.is_null()),
+        route: Default::default(),
     }
 }
 

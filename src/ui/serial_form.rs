@@ -79,6 +79,7 @@ impl TerminalView {
         match termian_native::session::serial(&options) {
             Ok(session) => {
                 self.serial_form = None;
+                self.reset_automation();
                 self.generation += 1;
                 self.session = session;
                 Self::listen(&mut self.session, self.generation, window, cx);

@@ -1,0 +1,575 @@
+mod remote_app;
+pub mod usb;
+
+use crate::{
+    monitors::{Layout, Monitor},
+    profile::{AudioMode, GatewayMode, Profile},
+    viewer::{Input, Output, Patch, Transfer},
+};
+use anyhow::{bail, ensure, Context, Result};
+use eframe::egui::{Color32, ColorImage, TouchPhase};
+use std::{
+    ffi::{c_char, c_int, c_void, CStr, CString},
+    io::{Read, Seek, SeekFrom},
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc, Mutex,
+    },
+};
+use tokio::sync::mpsc::{error::TryRecvError, Receiver};
+use tokio_rustls::rustls::{
+    self,
+    client::{danger::ServerCertVerifier, WebPkiServerVerifier},
+    pki_types::{pem::PemObject, CertificateDer, ServerName, UnixTime},
+    RootCertStore,
+};
+use zeroize::{Zeroize, Zeroizing};
+
+#[repr(C)]
+struct Options {
+    host: *const c_char,
+    user: *const c_char,
+    domain: *const c_char,
+    password: *const c_char,
+    gateway: *const c_char,
+    gateway_user: *const c_char,
+    gateway_domain: *const c_char,
+    gateway_password: *const c_char,
+    drive: *const c_char,
+    program: *const c_char,
+    arguments: *const c_char,
+    directory: *const c_char,
+    reader: *const c_char,
+    container: *const c_char,
+    provider: *const c_char,
+    monitors: *const Monitor,
+    count: u32,
+    width: u32,
+    height: u32,
+    port: u32,
+    gateway_port: u32,
+    detect: bool,
+    audio: u8,
+    clipboard: bool,
+    relative: bool,
+    aad: bool,
+    dynamic: bool,
+}
+
+struct Callbacks {
+    out: Output,
+    profile: Profile,
+    app: Option<Mutex<remote_app::Canvas>>,
+    received: AtomicBool,
+    error: Mutex<Option<String>>,
+    file: Mutex<Option<std::fs::File>>,
+}
+
+unsafe extern "C" {
+    fn term_new(output: *const c_void) -> *mut c_void;
+    fn term_connect(session: *mut c_void, options: *const Options) -> c_int;
+    fn term_logon_failed(session: *mut c_void) -> c_int;
+    fn term_error(session: *mut c_void) -> *const c_char;
+    fn term_close(session: *mut c_void);
+    fn term_step(session: *mut c_void) -> c_int;
+    fn term_resize(session: *mut c_void, width: u32, height: u32);
+    fn term_key(session: *mut c_void, code: u16, down: c_int, unicode: c_int) -> c_int;
+    fn term_pointer(
+        session: *mut c_void,
+        x: u16,
+        y: u16,
+        button: u8,
+        down: c_int,
+        wheel: i16,
+    ) -> c_int;
+    fn term_relative(session: *mut c_void, x: i16, y: i16) -> c_int;
+    fn term_touch(session: *mut c_void, id: i32, phase: u32, x: u16, y: u16) -> c_int;
+    fn term_paste_file(session: *mut c_void);
+    fn term_share_folder(session: *mut c_void, path: *const c_char) -> c_int;
+    fn term_upload(session: *mut c_void, name: *const u16, units: u32, size: u64) -> c_int;
+    fn term_paste(session: *mut c_void, data: *const u16, units: u32) -> c_int;
+}
+
+struct Session(*mut c_void);
+
+impl Drop for Session {
+    fn drop(&mut self) {
+        unsafe { term_close(self.0) };
+    }
+}
+
+impl Callbacks {
+    fn verify(&self, pem: &[u8], host: &str, port: u16, direct: bool) -> Result<()> {
+        let p = &self.profile;
+        let host = host.trim_matches(['[', ']']);
+        if direct {
+            ensure!(
+                port == p.port && host.eq_ignore_ascii_case(p.host.trim_matches(['[', ']'])),
+                "Unexpected RDP certificate endpoint"
+            );
+        }
+        let name = ServerName::try_from(host)?;
+        let mut chain = CertificateDer::pem_slice_iter(pem);
+        let leaf = chain.next().context("Missing server certificate")??;
+        let intermediates = chain.collect::<Result<Vec<_>, _>>()?;
+        let mut roots = RootCertStore::empty();
+        roots.add_parsable_certificates(rustls_native_certs::load_native_certs().certs);
+        let verifier = WebPkiServerVerifier::builder_with_provider(
+            Arc::new(roots),
+            Arc::new(rustls::crypto::aws_lc_rs::default_provider()),
+        )
+        .build()?;
+        if let Err(error) =
+            verifier.verify_server_cert(&leaf, &intermediates, &name, &[], UnixTime::now())
+        {
+            let endpoint = if host.contains(':') {
+                format!("[{host}]:{port}")
+            } else {
+                format!("{host}:{port}")
+            };
+            if !direct
+                || !p.entra_id.is_empty()
+                || !self
+                    .out
+                    .verify_rdp_certificate(&leaf, &endpoint, &error.to_string())
+            {
+                return Err(error.into());
+            }
+        }
+        Ok(())
+    }
+
+    fn failure(&self, session: &Session) -> anyhow::Error {
+        if let Some(message) = self.error.lock().unwrap().take() {
+            return anyhow::anyhow!(message);
+        }
+        let p = &self.profile;
+        if !p.card && p.entra_id.is_empty() && unsafe { term_logon_failed(session.0) } != 0 {
+            let message = if p.domain.is_empty() && !p.user.contains('@') {
+                r"Windows rejected the sign-in (0xc000006d). Enter the full DOMAIN\user name shown in Remote Desktop Connection and check the password."
+            } else {
+                "Windows rejected the sign-in (0xc000006d). Check the username, domain and password. For a local account, use the remote computer name as the domain."
+            };
+            return anyhow::anyhow!(crate::language::text(message));
+        }
+        let reason = unsafe { term_error(session.0) };
+        if !reason.is_null() {
+            return anyhow::anyhow!("{}", unsafe { CStr::from_ptr(reason) }.to_string_lossy());
+        }
+        anyhow::anyhow!("RDP session ended before the next frame")
+    }
+}
+
+#[no_mangle]
+unsafe extern "C" fn term_verify(
+    output: &Callbacks,
+    data: *const u8,
+    len: usize,
+    host: *const c_char,
+    port: u16,
+    direct: c_int,
+) -> c_int {
+    let result = CStr::from_ptr(host)
+        .to_str()
+        .context("Invalid server name")
+        .and_then(|host| {
+            output.verify(
+                std::slice::from_raw_parts(data, len),
+                host,
+                port,
+                direct != 0,
+            )
+        });
+    if let Err(error) = result {
+        *output.error.lock().unwrap() = Some(error.to_string());
+        return 0;
+    }
+    1
+}
+
+#[no_mangle]
+unsafe extern "C" fn term_token(
+    output: &Callbacks,
+    scope: *const c_char,
+    key: *const c_char,
+) -> *mut c_char {
+    let result = (|| -> Result<CString> {
+        output.out.status("Waiting for browser sign-in");
+        let p = &output.profile;
+        let token = tokio::runtime::Handle::current().block_on(crate::entra::sign_in(
+            &p.entra_id,
+            &p.host,
+            p.port,
+            CStr::from_ptr(scope).to_str()?,
+            CStr::from_ptr(key).to_str()?,
+        ))?;
+        Ok(CString::new(token.as_bytes())?)
+    })();
+    match result {
+        Ok(value) => value.into_raw(),
+        Err(e) => {
+            *output.error.lock().unwrap() = Some(e.to_string());
+            std::ptr::null_mut()
+        }
+    }
+}
+
+#[no_mangle]
+unsafe extern "C" fn term_free_token(value: *mut c_char) {
+    CString::from_raw(value).into_bytes().zeroize();
+}
+
+#[no_mangle]
+extern "C" fn term_keyboard_indicators(output: &Callbacks, caps: c_int, num: c_int) {
+    output.out.keyboard_indicators(caps != 0, num != 0);
+}
+
+#[repr(C)]
+struct Rect {
+    left: u16,
+    top: u16,
+    right: u16,
+    bottom: u16,
+}
+
+#[no_mangle]
+unsafe extern "C" fn term_frame(
+    output: &Callbacks,
+    data: *const u8,
+    w: u32,
+    h: u32,
+    stride: u32,
+    rects: *const Rect,
+    count: u32,
+) -> c_int {
+    if output.app.is_none() && output.out.frame_pending() {
+        return 0;
+    }
+    let size = [w as usize, h as usize];
+    if let Some(app) = &output.app {
+        let mut pixels = Vec::with_capacity(size[0] * size[1]);
+        for y in 0..size[1] {
+            let row = std::slice::from_raw_parts(data.add(y * stride as usize), size[0] * 4);
+            pixels.extend(row.chunks_exact(4).map(|p| Color32::from_rgb(p[2], p[1], p[0])));
+        }
+        app.lock().unwrap().desktop(ColorImage { size, pixels });
+    } else {
+        let mut patches = Vec::with_capacity(count as usize);
+        for rect in std::slice::from_raw_parts(rects, count as usize) {
+            let [x, y, right, bottom] = [rect.left, rect.top, rect.right, rect.bottom].map(usize::from);
+            if right > size[0] || bottom > size[1] || x >= right || y >= bottom {
+                return 0;
+            }
+            let width = right - x;
+            let height = bottom - y;
+            let start = data.add(y * stride as usize + x * 4);
+            let mut bytes = Vec::with_capacity(width * height * 4);
+            if width * 4 == stride as usize {
+                bytes.extend_from_slice(std::slice::from_raw_parts(start, width * height * 4));
+            } else {
+                for row in 0..height {
+                    let src = start.add(row * stride as usize);
+                    bytes.extend_from_slice(std::slice::from_raw_parts(src, width * 4));
+                }
+            }
+            patches.push(Patch { pos: [x, y], size: [width, height], bytes });
+        }
+        output.out.patches(size, patches);
+    }
+    output.received.store(true, Ordering::Relaxed);
+    1
+}
+
+#[no_mangle]
+extern "C" fn term_file_state(output: &Callbacks, state: c_int) {
+    if state != 1 {
+        output.file.lock().unwrap().take();
+    }
+    output.out.transfer(match state {
+        0 => Transfer::Idle,
+        1 => Transfer::Ready,
+        _ => Transfer::Failed,
+    });
+}
+
+#[no_mangle]
+unsafe extern "C" fn term_file_read(output: &Callbacks, offset: u64, data: *mut u8, count: u32) -> c_int {
+    let mut guard = output.file.lock().unwrap();
+    let Some(file) = guard.as_mut() else { return 0 };
+    let bytes = std::slice::from_raw_parts_mut(data, count as usize);
+    file.seek(SeekFrom::Start(offset)).and_then(|_| file.read_exact(bytes)).is_ok().into()
+}
+
+fn upload(session: &Session, output: &Callbacks, path: &std::path::Path) -> Result<()> {
+    let name = path.file_name().and_then(|n| n.to_str()).context("Invalid filename")?;
+    ensure!(!name.contains(['\\', ':', '*', '?', '"', '<', '>', '|']), "Invalid Windows filename");
+    let name: Vec<_> = name.encode_utf16().collect();
+    ensure!(name.len() <= 255 && path.is_file(), "Select a regular file");
+    let file = std::fs::File::open(path)?;
+    let metadata = file.metadata()?;
+    ensure!(metadata.is_file(), "Select a regular file");
+    *output.file.lock().unwrap() = Some(file);
+    match unsafe { term_upload(session.0, name.as_ptr(), name.len() as u32, metadata.len()) } {
+        1 => (),
+        -1 => {
+            output.file.lock().unwrap().take();
+            output.out.transfer(Transfer::Unavailable);
+        }
+        _ => term_file_state(output, -1),
+    }
+    Ok(())
+}
+
+#[no_mangle]
+unsafe extern "C" fn term_clipboard(output: &Callbacks, data: *const u8, len: usize) {
+    if !output.profile.clipboard {
+        return;
+    }
+    let bytes = std::slice::from_raw_parts(data, len);
+    let units: Vec<_> = bytes
+        .chunks_exact(2)
+        .map(|pair| u16::from_le_bytes([pair[0], pair[1]]))
+        .take_while(|&unit| unit != 0)
+        .collect();
+    if let Ok(text) = String::from_utf16(&units) {
+        output.out.clipboard(text);
+    }
+}
+
+fn folder_path(path: &std::path::Path) -> Result<CString> {
+    let path = std::fs::canonicalize(path)?;
+    ensure!(path.is_dir(), "Select a directory to share.");
+    Ok(CString::new(path.to_str().context("Invalid directory name")?)?)
+}
+
+fn connect(
+    session: &Session,
+    output: &Callbacks,
+    layout: Layout,
+    password: Zeroizing<String>,
+    gateway_password: Zeroizing<String>,
+) -> Result<()> {
+    let p = &output.profile;
+    let mut gateway = String::new();
+    let mut gateway_port = 443;
+    if p.gateway_mode != GatewayMode::Disabled {
+        let url = url::Url::parse(&format!("https://{}", p.gateway_endpoint()?))?;
+        gateway = url
+            .host_str()
+            .context("Missing gateway host")?
+            .trim_matches(['[', ']'])
+            .to_owned();
+        gateway_port = url.port().unwrap_or(443);
+    }
+    let (gw_user, gw_domain, gw_password) = if p.separate_gateway_account {
+        let (domain, user) = p
+            .gateway_user
+            .split_once('\\')
+            .unwrap_or((&p.gateway_domain, &p.gateway_user));
+        (user, domain, &gateway_password)
+    } else {
+        (p.user.as_str(), p.domain.as_str(), &password)
+    };
+    let drive = p.drive.as_deref().map(folder_path).transpose()?.unwrap_or_default();
+    let app = &p.remote_app;
+    #[cfg(windows)]
+    let (reader, container, provider) = if p.card {
+        let card = crate::smartcard::resolve(&p.user, "")?;
+        (card.reader_name, card.container_name, card.csp_name)
+    } else {
+        Default::default()
+    };
+    #[cfg(not(windows))]
+    let (reader, container, provider) = {
+        ensure!(!p.card, "Smart-card sign-in requires Windows.");
+        ("", "", "")
+    };
+    let mut strings = Vec::new();
+    let mut string = |v: &str| -> Result<*const c_char> {
+        ensure!(
+            !v.contains('\0'),
+            "Unexpected null character in RDP settings"
+        );
+        let mut value = Zeroizing::new(Vec::with_capacity(v.len() + 1));
+        value.extend_from_slice(v.as_bytes());
+        value.push(0);
+        let ptr = value.as_ptr().cast();
+        strings.push(value);
+        Ok(ptr)
+    };
+    let options = Options {
+        host: string(p.host.trim_matches(['[', ']']))?,
+        user: string(&p.user)?,
+        domain: string(&p.domain)?,
+        password: string(&password)?,
+        gateway: string(&gateway)?,
+        gateway_user: string(gw_user)?,
+        gateway_domain: string(gw_domain)?,
+        gateway_password: string(gw_password)?,
+        drive: drive.as_ptr(),
+        program: string(if app.enabled {
+            app.program().trim()
+        } else {
+            ""
+        })?,
+        arguments: string(app.property("remoteapplicationcmdline"))?,
+        directory: string(app.directory())?,
+        reader: string(&reader)?,
+        container: string(&container)?,
+        provider: string(&provider)?,
+        monitors: layout.monitors.as_ptr(),
+        count: layout.monitors.len().try_into()?,
+        width: layout.width.into(),
+        height: layout.height.into(),
+        port: p.port.into(),
+        gateway_port: gateway_port.into(),
+        detect: p.gateway_mode == GatewayMode::Detect,
+        audio: match p.audio {
+            AudioMode::Client => 1,
+            AudioMode::Server => 2,
+            AudioMode::Disabled => 0,
+        },
+        clipboard: p.clipboard,
+        relative: p.relative && !app.enabled,
+        aad: !p.entra_id.is_empty(),
+        dynamic: p.dynamic_resolution(),
+    };
+    match unsafe { term_connect(session.0, &options) } {
+        1 => Ok(()),
+        -1 => bail!("FreeRDP rejected the connection settings"),
+        _ => Err(output.failure(session)),
+    }
+}
+
+impl Session {
+    fn send(&self, event: Input, p: &Profile) -> Result<()> {
+        let s = self.0;
+        let ok = unsafe {
+            match event {
+                Input::Key { scan, down, .. } if scan != 0 => term_key(s, scan, down.into(), 0),
+                Input::Resize(w, h) if p.dynamic_resolution() => {
+                    term_resize(s, w.into(), h.into());
+                    1
+                }
+                Input::Text(text) => {
+                    for unit in text.encode_utf16() {
+                        ensure!(
+                            term_key(s, unit, 1, 1) != 0 && term_key(s, unit, 0, 1) != 0,
+                            "RDP text input failed"
+                        );
+                    }
+                    1
+                }
+                Input::Pointer {
+                    x,
+                    y,
+                    button,
+                    down,
+                    wheel,
+                } => term_pointer(s, x, y, button, down.into(), wheel),
+                Input::Relative(x, y) if p.relative && !p.remote_app.enabled => {
+                    term_relative(s, x, y)
+                }
+                Input::Touch(id, phase, x, y) => {
+                    let flag = match phase {
+                        TouchPhase::Start => 1,
+                        TouchPhase::End => 2,
+                        TouchPhase::Move => 4,
+                        TouchPhase::Cancel => 8,
+                    };
+                    term_touch(s, id as i32, flag, x, y)
+                }
+                Input::Clipboard(text) if p.clipboard => {
+                    let data = Zeroizing::new(text.encode_utf16().chain([0]).collect::<Vec<_>>());
+                    term_paste(s, data.as_ptr(), data.len().try_into()?)
+                }
+                _ => 1,
+            }
+        };
+        ensure!(ok != 0, "RDP input failed");
+        Ok(())
+    }
+}
+
+pub async fn run(
+    p: Profile,
+    password: Zeroizing<String>,
+    gateway_password: Zeroizing<String>,
+    layout: Layout,
+    mut input: Receiver<Input>,
+    out: Output,
+) -> Result<()> {
+    tokio::task::spawn_blocking(move || -> Result<()> {
+        let app = p.remote_app.enabled.then(|| {
+            let origin = (
+                layout.monitors.iter().map(|m| m.left).min().unwrap_or(0),
+                layout.monitors.iter().map(|m| m.top).min().unwrap_or(0),
+            );
+            Mutex::new(remote_app::Canvas::new(
+                origin,
+                [layout.width.into(), layout.height.into()],
+            ))
+        });
+        let output = Callbacks {
+            out,
+            app,
+            profile: p,
+            received: AtomicBool::new(false),
+            error: Mutex::new(None),
+            file: Mutex::new(None),
+        };
+        let ptr = unsafe { term_new(std::ptr::from_ref(&output).cast()) };
+        ensure!(!ptr.is_null(), "Could not initialize FreeRDP");
+        let session = Session(ptr);
+        connect(&session, &output, layout, password, gateway_password)?;
+        let mut folder = output.profile.drive.clone();
+        output.out.folder_changed(folder.clone(), false);
+        output.out.status("Connected");
+        loop {
+            for _ in 0..256 {
+                match input.try_recv() {
+                    Ok(Input::Usb(request)) => output.out.usb_changed(usb::update(&session, request)),
+                    Ok(Input::ShareFolder(path)) => {
+                        let result = match path.as_deref().map(folder_path).transpose() {
+                            Ok(name) => unsafe {
+                                term_share_folder(ptr, name.as_ref().map_or(std::ptr::null(), |s| s.as_ptr()))
+                            },
+                            Err(_) => 0,
+                        };
+                        match result {
+                            1 => folder = path,
+                            -1 => folder = None,
+                            _ => (),
+                        }
+                        output.out.folder_changed(folder.clone(), result != 1);
+                    }
+                    Ok(Input::Upload(Some(path))) => {
+                        if upload(&session, &output, &path).is_err() {
+                            output.out.transfer(Transfer::Failed);
+                        }
+                    }
+                    Ok(Input::PasteFile) => unsafe { term_paste_file(session.0) },
+                    Ok(Input::Upload(None)) => unsafe {
+                        term_upload(session.0, std::ptr::null(), 0, 0);
+                    },
+                    Ok(event) => session.send(event, &output.profile)?,
+                    Err(TryRecvError::Disconnected) => return Ok(()),
+                    Err(TryRecvError::Empty) => break,
+                }
+            }
+            if let Some(app) = &output.app {
+                let mut canvas = app.lock().unwrap();
+                if canvas.dirty {
+                    output.out.frame(canvas.render());
+                }
+            }
+            match unsafe { term_step(ptr) } {
+                1 => (),
+                0 if output.received.load(Ordering::Relaxed) => return Ok(()),
+                _ => return Err(output.failure(&session)),
+            }
+        }
+    })
+    .await?
+    .context("RDP connection failed")
+}

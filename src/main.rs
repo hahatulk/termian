@@ -1,6 +1,11 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
 mod ui;
+mod code_editor;
+mod file_client_window;
+mod network_diagnostics;
+mod local_server_window;
+mod desktop_style;
 
 use termian_native::language::text as tr;
 use gpui::{
@@ -298,6 +303,7 @@ impl Shell {
         }
         // Logs older than 60 days are deleted at start (FR-L5).
         session_log::prune(&logs_dir, std::time::SystemTime::now(), session_log::RETENTION);
+        let sftp = ui::sftp::SftpState::new(&store);
         Self { tabs: Tabs::default(), vault, store, logs_dir, vaults, vault_picker: None, vault_error: None, log_read_pending: false, section: Section::Hosts,
             editor_motion: ui::motion::Tween::at(0.),
             editor_reveal: 0.,
@@ -339,7 +345,7 @@ impl Shell {
             candidates_key: Default::default(),
             query: String::new(),
             search_focus: cx.focus_handle().tab_stop(true),
-            sftp: ui::sftp::SftpState::new(),
+            sftp,
             sftp_filter_focus: cx.focus_handle(),
             sftp_answer_focus: cx.focus_handle(),
             sftp_dialog_focus: cx.focus_handle(),
@@ -509,7 +515,8 @@ impl Shell {
     pub fn open_terminal(&mut self, title: String, session: session::Session, window: &mut Window, cx: &mut Context<Self>) {
         let (history, log) = self.record_session(None, &title, "local".into(), None);
         let settings = self.vault.terminal.clone();
-        let view = cx.new(|cx| TerminalView::new(session, &settings, window, cx).with_log(log));
+        let macros = termian_native::terminal_macro::Archive::new(&self.store, self.vaults.selected(), None, None);
+        let view = cx.new(|cx| TerminalView::new(session, &settings, window, cx).with_log(log).with_macro_archive(macros));
         self.add_terminal(title, view, Some(history), ui::workspace::Origin::Local, cx);
     }
 
@@ -523,7 +530,7 @@ impl Shell {
         // Terminal settings, keeping what the host itself asks for.
         target.known_hosts = self.store.known_hosts_path();
         let host_options = std::mem::take(&mut target.options);
-        target.options = session::SshOptions { env: host_options.env, agent_forwarding: host_options.agent_forwarding, charset: host_options.charset, ..session::SshOptions::from_vault(&self.vault) };
+        target.options = session::SshOptions { env: host_options.env, agent_forwarding: host_options.agent_forwarding, charset: host_options.charset, route: host_options.route, ..session::SshOptions::from_vault(&self.vault) };
         // Legacy runs the detection only for saved hosts whose system is unknown.
         let unknown = host.and_then(|id| self.vault.hosts.iter().find(|h| h.id == id)).is_some_and(|h| h.os.is_none());
         target.options.detect_os = self.vault.terminal.detect_os && unknown;
@@ -533,6 +540,10 @@ impl Shell {
             Some(host) => ui::workspace::Origin::Host(host),
             None => ui::workspace::Origin::Ssh { label: label.clone(), os: os.clone(), target: Box::new(target.clone()) },
         };
+        let macros = termian_native::terminal_macro::Archive::new(
+            &self.store, self.vaults.selected(), host,
+            Some((&target.host, target.port, target.username.as_deref())),
+        );
         let identities = termian_native::login::IdentityChoice::all(&self.vault);
         let connection = Connection { label: label.clone(), os, target, identities, saved_host: host.is_some() };
         // A host's own theme and Backspace (legacy host form).
@@ -542,7 +553,7 @@ impl Shell {
             settings.color_scheme = theme.to_owned();
         }
         let ctrl_h = saved.is_some_and(|h| h.settings.ctrl_h_backspace);
-        let view = cx.new(|cx| TerminalView::ssh(connection, &settings, window, cx).with_log(log).with_startup(startup).with_ctrl_h_backspace(ctrl_h));
+        let view = cx.new(|cx| TerminalView::ssh(connection, &settings, window, cx).with_log(log).with_startup(startup).with_ctrl_h_backspace(ctrl_h).with_macro_archive(macros));
         self.add_terminal(label, view, Some(history), origin, cx);
     }
 
@@ -553,6 +564,10 @@ impl Shell {
     /// Connects to a saved host; `startup` is typed once its shell is ready.
     pub fn connect_host_with(&mut self, host: HostId, startup: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
         let Some(entry) = self.vault.hosts.iter().find(|h| h.id == host) else { return };
+        if entry.settings.desktop.is_some() {
+            self.open_desktop_host(host, window, cx);
+            return;
+        }
         let target = SshTarget::for_host(entry, &self.vault);
         let startup = entry.settings.ssh_startup(&self.vault, startup);
         let (label, os) = (entry.display_label().to_owned(), entry.os.clone());
@@ -692,6 +707,7 @@ impl Render for Shell {
                     .child(self.render_privacy_button(cx))
                     .child(self.render_cloud_button(cx))
                     .children(self.render_broadcast_button(cx))
+                    .children(self.render_explorer_button(cx))
                     .when(matches!(self.tabs.active().kind, TabKind::Session { .. }), |d| d.child(self.render_side_panel_button(cx)))
                     .child(self.render_app_menu_button(cx)),
             )
@@ -728,6 +744,20 @@ impl Render for Shell {
 }
 
 fn main() {
+    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--file-clients")) {
+        file_client_window::run();
+        return;
+    }
+    if std::env::args_os().nth(1).as_deref()==Some(std::ffi::OsStr::new("--local-servers")){local_server_window::run();return;}
+
+    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--network-diagnostics")) {
+        network_diagnostics::run();
+        return;
+    }
+    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--code-editor")) {
+        code_editor::run();
+        return;
+    }
     Application::new().with_assets(Assets).run(|cx: &mut App| {
         let fonts = [
             include_bytes!("../assets/fonts/CircularXX-Book.ttf").as_slice(),

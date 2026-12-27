@@ -46,6 +46,7 @@ gpui::actions!(
         FocusPaneLeft,
         FocusPaneRight,
         FocusWindowControls,
+        ReplayTerminalMacro,
     ]
 );
 
@@ -68,6 +69,7 @@ fn binding(kind: &str, keys: &str) -> Option<KeyBinding> {
         "selectAllInTerminal" => KeyBinding::new(keys, SelectAllInTerminal, terminal),
         "clearTerminalBuffer" => KeyBinding::new(keys, ClearTerminalBuffer, terminal),
         "openTerminalSearch" => KeyBinding::new(keys, OpenTerminalSearch, terminal),
+        "replayTerminalMacro" => KeyBinding::new(keys, ReplayTerminalMacro, Some("Terminal")),
         "toggleSidepanel" => KeyBinding::new(keys, ToggleSidepanel, terminal),
         "terminals" => KeyBinding::new(keys, OpenHostsPage, window),
         "localTerminal" => KeyBinding::new(keys, OpenLocalTerminal, window),

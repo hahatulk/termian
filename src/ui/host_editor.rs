@@ -12,6 +12,8 @@ use termian_native::theme;
 use termian_native::vault::{GroupId, Host, HostId};
 
 use super::assets::icon;
+use super::desktop_settings::{DesktopField, SessionSettings};
+use termian_native::desktop_host::{Desktop, VncTransport};
 use super::dialog::{self, Key, Kind};
 use super::host_settings::{CredentialsMenu, Picker};
 use super::hosts::host_tile;
@@ -29,7 +31,12 @@ pub enum Field {
     Tags,
     Port,
     Username,
+    Domain,
+    Desktop(DesktopField),
     Password,
+    JumpHosts,
+    SshProxy,
+    IdentityFile,
     StartupCommand,
     /// A row of «Environment Variables».
     EnvName(usize),
@@ -40,6 +47,8 @@ impl Field {
     fn mode(self) -> Mode {
         match self {
             Self::StartupCommand => Mode::Multiline,
+            #[cfg(windows)]
+            Self::Desktop(DesktopField::Pin) => Mode::Secret,
             Self::Password => Mode::Secret,
             _ => Mode::Line,
         }
@@ -48,6 +57,7 @@ impl Field {
 
 pub struct HostEditor {
     pub host: Host,
+    pub(super) desktop: SessionSettings,
     /// Not in the vault yet: saved once an address is typed.
     pub is_new: bool,
     /// Opened with NEW HOST: the title stays "New Host" while it is open.
@@ -55,7 +65,8 @@ pub struct HostEditor {
     pub(super) field: Field,
     /// Tag being typed, added with Enter.
     tag: String,
-    port: String,
+    pub(super) port: String,
+    pub(super) identity_files: String,
     groups_open: bool,
     vaults_open: bool,
     move_host: Option<MoveHost>,
@@ -187,16 +198,19 @@ impl Shell {
     fn open_editor(&mut self, host: Host, is_new: bool, window: &mut Window, cx: &mut Context<Self>) {
         text_input::reset(cx);
         let port = host.port.map(|p| p.to_string()).unwrap_or_default();
+        let identity_files = host.settings.route.identity_files.join("; ");
         self.host_menu = None;
         self.group_editor = None;
         self.group_menu = None;
         self.host_editor = Some(HostEditor {
+            desktop: SessionSettings::for_host(&host),
             host,
             is_new,
             created_here: is_new,
             field: Field::Address,
             tag: String::new(),
             port,
+            identity_files,
             groups_open: false,
             vaults_open: false,
             move_host: None,
@@ -253,6 +267,14 @@ impl Shell {
             return;
         }
         let id = editor.host.id;
+        if editor.host.settings.desktop.is_some() {
+            if let Some(editor) = &mut self.host_editor {
+                editor.desktop.message.clear();
+                editor.menu_open = false;
+            }
+            self.open_desktop_host(id, window, cx);
+            return;
+        }
         self.host_editor = None;
         self.connect_host(id, window, cx);
     }
@@ -310,7 +332,7 @@ impl Shell {
             return;
         }
         let stroke = &event.keystroke;
-        if editor.picker == Some(Picker::Startup) && stroke.key == "escape" {
+        if matches!(editor.picker, Some(Picker::Startup | Picker::Desktop(_))) && stroke.key == "escape" {
             editor.picker = None;
             cx.stop_propagation();
             cx.notify();
@@ -337,9 +359,22 @@ impl Shell {
         }
         let mods = stroke.modifiers;
         if stroke.key == "tab" && !mods.control && !mods.alt && !mods.platform {
-            const ORDER: [Field; 7] = [Field::Address, Field::Label, Field::Tags, Field::Port, Field::Username, Field::Password, Field::StartupCommand];
-            let using_identity = editor.host.identity.and_then(|id| self.vault.identity(id)).is_some();
-            let order = ORDER.into_iter().filter(|field| !using_identity || !matches!(field, Field::Username | Field::Password));
+            const ORDER: [Field; 13] = [Field::Address, Field::Label, Field::Tags, Field::Port, Field::Desktop(DesktopField::Width), Field::Desktop(DesktopField::Height), Field::Username, Field::Domain, Field::Password, Field::JumpHosts, Field::SshProxy, Field::IdentityFile, Field::StartupCommand];
+            let using_identity = self.vault.host_identity(&editor.host).is_some();
+            let order = ORDER.into_iter().filter(|field| match field {
+                Field::Desktop(DesktopField::Width | DesktopField::Height) => editor.desktop.editing_resolution(),
+                Field::Domain => !using_identity && matches!(editor.host.settings.desktop, Some(Desktop::Rdp { .. })),
+                Field::Username => !using_identity && !matches!(editor.host.settings.desktop, Some(Desktop::Vnc(VncTransport::Tls | VncTransport::Unencrypted))),
+                Field::Password => !using_identity && !editor.desktop.profile.card,
+                Field::JumpHosts | Field::SshProxy | Field::IdentityFile | Field::StartupCommand => editor.host.settings.desktop.is_none(),
+                _ => true,
+            });
+            let extra = if matches!(editor.host.settings.desktop, Some(Desktop::Rdp { .. })) {
+                editor.desktop.tab_fields()
+            } else {
+                Vec::new()
+            };
+            let order = order.chain(extra);
             let next = order.clone().position(|f| f == editor.field)
                 .and_then(|at| if mods.shift { at.checked_sub(1) } else { Some(at + 1) })
                 .and_then(|at| order.clone().nth(at));
@@ -358,8 +393,16 @@ impl Shell {
             Field::Label => &mut editor.host.label,
             Field::Tags => &mut editor.tag,
             Field::Port => &mut editor.port,
+            Field::Desktop(field) => editor.desktop.value_mut(field),
+            Field::Domain => match &mut editor.host.settings.desktop {
+                Some(Desktop::Rdp { domain, .. }) => domain,
+                _ => return,
+            },
             Field::Username => editor.host.username.get_or_insert_with(String::new),
             Field::Password => editor.host.password.get_or_insert_with(String::new),
+            Field::JumpHosts => &mut editor.host.settings.route.jumps,
+            Field::SshProxy => &mut editor.host.settings.route.proxy,
+            Field::IdentityFile => &mut editor.identity_files,
             Field::StartupCommand => {
                 startup.push_str(editor.host.settings.startup_text(&self.vault));
                 &mut startup
@@ -387,9 +430,26 @@ impl Shell {
         }
         match key {
             Key::Edited => {
+                if matches!(editor.field, Field::Address | Field::Port | Field::Username | Field::Domain | Field::Password) {
+                    editor.desktop.message.clear();
+                }
                 let changed = match editor.field {
+                    Field::Desktop(DesktopField::Width | DesktopField::Height) => editor.desktop.save_resolution(&mut editor.host),
+                    Field::Desktop(_) => false,
+                    Field::Address => {
+                        editor.desktop.destination_changed();
+                        true
+                    }
                     Field::Tags => false,
-                    Field::Port => before.as_ref() != Some(&editor.port),
+                    Field::Port => {
+                        let changed = before.as_ref() != Some(&editor.port);
+                        if changed { editor.desktop.destination_changed(); }
+                        changed
+                    }
+                    Field::IdentityFile => {
+                        editor.host.settings.route.identity_files = editor.identity_files.split(';').map(str::trim).filter(|path| !path.is_empty()).map(str::to_owned).collect();
+                        true
+                    }
                     Field::StartupCommand => {
                         editor.host.settings.set_startup_command(startup);
                         editor.picker = None;
@@ -410,8 +470,8 @@ impl Shell {
                     }
                 }
                 // Enter in the connection fields connects, as in the legacy form.
-                Field::Address | Field::Port | Field::Username | Field::Password => self.connect_from_editor(window, cx),
-                Field::Label | Field::StartupCommand | Field::EnvName(_) | Field::EnvValue(_) => {}
+                Field::Address | Field::Port | Field::Username | Field::Domain | Field::Password => self.connect_from_editor(window, cx),
+                Field::Desktop(_) | Field::Label | Field::JumpHosts | Field::SshProxy | Field::IdentityFile | Field::StartupCommand | Field::EnvName(_) | Field::EnvValue(_) => {}
             },
             // Escape leaves a sub-panel first, then the form.
             Key::Escape if editor.panel.is_some() => editor.panel = None,
@@ -442,7 +502,7 @@ impl Shell {
             if let Some(editor) = &mut shell.host_editor {
                 editor.field = field;
                 editor.groups_open = false;
-                if editor.picker == Some(Picker::Startup) {
+                if matches!(editor.picker, Some(Picker::Startup | Picker::Desktop(_))) {
                     editor.picker = None;
                 }
             }
@@ -582,7 +642,40 @@ impl Shell {
             )
             .child(dialog::collapse_button("editor-close").on_click(cx.listener(|shell, _, _, cx| shell.close_editor(cx))));
 
+        let protocol = host.settings.desktop.as_ref().map_or("SSH", Desktop::name);
         let address = card(tr("Address")).child(
+            div().flex().rounded_md().p(px(3.)).gap(px(3.)).bg(rgb(theme::BACKGROUND)).children(["SSH", "RDP", "VNC"].map(|name| {
+                let active = protocol == name;
+                div().id(name).flex_1().h(px(32.)).flex().items_center().justify_center().gap_2().rounded_md()
+                    .text_color(rgb(if active { theme::TEXT } else { theme::TEXT_MUTED }))
+                    .when(active, |d| d.bg(rgb(theme::INPUT)))
+                    .child(svg().path(icon(match name { "RDP" => "rdp", "VNC" => "vnc", _ => "terminal" })).size(px(14.))
+                        .text_color(rgb(if active { theme::TEXT } else { theme::TEXT_MUTED })))
+                    .child(name)
+                    .when(!active, |button| button.icon_feedback().on_click(cx.listener(move |shell, _, window, cx| {
+                        let Some(editor) = &mut shell.host_editor else { return };
+                        let default_port = editor.host.settings.desktop.as_ref().map_or(22, Desktop::port);
+                        if editor.host.port == Some(default_port) {
+                            editor.port.clear();
+                        }
+                        editor.desktop = SessionSettings::default();
+                        editor.host.settings.desktop = match name {
+                            "RDP" => Some(Desktop::Rdp { domain: String::new(), resolution: None }),
+                            "VNC" => Some(Desktop::Vnc(VncTransport::Unencrypted)),
+                            _ => None,
+                        };
+                        editor.host.key = None;
+                        editor.host.identity = shell.vault.host_identity(&editor.host).map(|identity| identity.id);
+                        editor.field = Field::Address;
+                        editor.picker = None;
+                        editor.credentials_menu = None;
+                        text_input::reset(cx);
+                        window.focus(&shell.editor_focus);
+                        shell.autosave();
+                        cx.notify();
+                    })))
+            })),
+        ).child(
             div()
                 .flex()
                 .items_center()
@@ -596,7 +689,7 @@ impl Shell {
             .id("editor-group")
             .surface_feedback(theme::INPUT)
             .child(svg().path(icon("group")).size(px(14.)).text_color(rgb(theme::TEXT_MUTED)))
-            .child(div().flex_1().text_color(rgb(if group_label.is_some() { theme::TEXT } else { theme::TEXT_MUTED })).child(group_label.clone().unwrap_or_else(|| "Parent Group".into())))
+            .child(div().flex_1().text_color(rgb(if group_label.is_some() { theme::TEXT } else { theme::TEXT_MUTED })).child(group_label.clone().unwrap_or_else(|| tr("Parent Group").into())))
             .child(svg().path(icon("caret_down")).size(px(10.)).text_color(rgb(theme::TEXT_MUTED)))
             .on_click(cx.listener(|shell, _, _, cx| {
                 if let Some(editor) = &mut shell.host_editor {
@@ -703,37 +796,61 @@ impl Shell {
             // Lists open over the form, like the legacy autocomplete menus.
             .child(div().relative().child(group_picker).children(groups.map(|list| gpui::deferred(div().absolute().top_full().left_0().right_0().mt_1().child(list)))))
             .child(div().relative().child(tags).children(suggestions.map(gpui::deferred)))
-            .child(self.render_backspace_row(cx));
+            .when(host.settings.desktop.is_none(), |d| d.child(self.render_backspace_row(cx)));
 
         // Legacy: «SSH on [22] port», then «Credentials», then the other settings.
         let divider = || div().h(px(1.)).bg(rgb(theme::SURFACE_ACTIVE));
-        let ssh = div()
-            .p(px(15.))
-            .pb(px(20.))
-            .flex()
-            .flex_col()
-            .gap(px(10.))
-            .rounded_lg()
-            .bg(rgb(theme::SURFACE))
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .font_weight(FontWeight::MEDIUM)
-                    .text_color(rgb(theme::TEXT))
-                    .child(tr("SSH on"))
-                    .child(self.input(Field::Port, "22", &editor.port, window, cx).w(px(90.)))
-                    .child("port"),
-            )
-            .child(divider())
-            .child(div().font_weight(FontWeight::MEDIUM).text_color(rgb(theme::TEXT)).child(tr("Credentials")))
-            .children(self.render_credentials(window, cx))
-            .child(divider())
-            .children(self.render_ssh_settings(window, cx));
+        let connection = if let Some(desktop) = &host.settings.desktop {
+            let mut fields = card(protocol).text_color(rgb(theme::TEXT))
+                .child(div().flex().items_center().justify_between().gap_2().child(tr("Port"))
+                    .child(self.input(Field::Port, &desktop.port().to_string(), &editor.port, window, cx).w(px(90.))));
+            fields = match desktop {
+                Desktop::Rdp { .. } => fields.children(self.rdp_resolution(editor, window, cx)),
+                Desktop::Vnc(transport) => fields.child(self.vnc_security(*transport, cx)),
+            };
+            fields = fields.child(divider())
+                .child(div().font_weight(FontWeight::MEDIUM).child(tr("Credentials")));
+            if let Desktop::Vnc(mode) = desktop {
+                if *mode == VncTransport::VeNCrypt {
+                    fields = fields.child(self.input(Field::Username, tr("Username"), host.username.as_deref().unwrap_or_default(), window, cx));
+                }
+                fields = fields.child(self.input(Field::Password, tr("Password"), host.password.as_deref().unwrap_or_default(), window, cx));
+            } else {
+                fields = fields.children(self.render_credentials(window, cx));
+            }
+            self.desktop_options(fields, editor, window, cx)
+        } else {
+            div()
+                .p(px(15.))
+                .pb(px(20.))
+                .flex()
+                .flex_col()
+                .gap(px(10.))
+                .rounded_lg()
+                .bg(rgb(theme::SURFACE))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(rgb(theme::TEXT))
+                        .child(tr("SSH on"))
+                        .child(self.input(Field::Port, "22", &editor.port, window, cx).w(px(90.)))
+                        .child("port"),
+                )
+                .child(divider())
+                .child(div().font_weight(FontWeight::MEDIUM).text_color(rgb(theme::TEXT)).child(tr("Credentials")))
+                .children(self.render_credentials(window, cx))
+                .child(divider())
+                .children(self.render_ssh_settings(window, cx))
+        };
 
         let can_connect = !editor.is_new && !host.address.trim().is_empty();
-        let footer = div().flex_none().p(px(15.)).border_t_1().border_color(rgb(theme::TITLE_BAR)).child(
+        let footer = div().flex_none().p(px(15.)).border_t_1().border_color(rgb(theme::TITLE_BAR))
+            .when(!editor.desktop.message.is_empty(), |d| d.child(div().id("desktop-message").max_h(px(100.)).overflow_y_scroll()
+                .text_sm().mb_2().text_color(rgb(theme::TEXT)).child(editor.desktop.message.clone())))
+            .child(
             dialog::button("editor-connect", tr("Connect"), Kind::Accent, !can_connect)
                 .w_full()
                 .when(can_connect, |d| d.on_click(cx.listener(|shell, _, window, cx| shell.connect_from_editor(window, cx)))),
@@ -820,7 +937,7 @@ impl Shell {
                 .map(|d| match editor.panel {
                     // A sub-panel takes the form's place, as the legacy nested sliders do.
                     Some(panel) => d.child(div().flex_1().min_h_0().child(self.render_host_panel(panel, window, cx))),
-                    None => d.child(div().id("editor-body").flex_1().overflow_y_scroll().p(px(15.)).flex().flex_col().gap(px(15.)).child(address).child(general).child(ssh)),
+                    None => d.child(div().id("editor-body").flex_1().overflow_y_scroll().p(px(15.)).flex().flex_col().gap(px(15.)).child(address).child(general).child(connection)),
                 })
                 .child(footer)
                 .children(menu),
@@ -858,7 +975,7 @@ impl Shell {
                 shell.host_menu = None;
                 shell.connect_host(id, window, cx);
             })))
-            .child(menu_row("host-menu-sftp".into(), tr("Connect with SFTP"), false, false).on_click(cx.listener(move |shell, _, window, cx| {
+            .when(host.settings.desktop.is_none(), |items| items.child(menu_row("host-menu-sftp".into(), tr("Connect with SFTP"), false, false).on_click(cx.listener(move |shell, _, window, cx| {
                 shell.host_menu = None;
                 shell.open_sftp_for(id, window, cx);
             })))
@@ -868,7 +985,7 @@ impl Shell {
                     shell.host_menu = None;
                     shell.add_to_workspace(tab, id, window, cx);
                 }))
-            }))
+            })))
             .child(menu_row("host-menu-edit".into(), tr("Edit"), false, false).on_click(cx.listener(move |shell, _, window, cx| {
                 shell.edit_host(id, window, cx);
             })))

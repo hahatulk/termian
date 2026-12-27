@@ -12,7 +12,7 @@ use termian_native::vault::HostId;
 use termian_native::workspace_template::{self as templates, Target, TemplateTerminal, WorkspaceTemplate};
 
 use super::dialog::{self, Key, Kind};
-use super::hosts::os_tile_sized;
+use super::hosts::host_tile_sized;
 use super::pointer::PointerFeedback;
 use super::text_input::{self, Mode};
 use crate::Shell;
@@ -20,6 +20,7 @@ use crate::Shell;
 /// State of the New Tab screen; one is shared by every New Tab.
 #[derive(Default)]
 pub struct Launcher {
+    desktop_error: Option<String>,
     query: String,
     selected: Vec<HostId>,
     template: Option<u64>,
@@ -147,7 +148,7 @@ impl Shell {
                 .when(selected, |d| d.bg(rgb(0x41455c)))
                 .when(!selected && striped, |d| d.bg(rgb(theme::SURFACE_ACTIVE)))
                 .surface_feedback(if selected { 0x41455c } else if striped { theme::SURFACE_ACTIVE } else { theme::SURFACE })
-                .child(os_tile_sized(host.os.as_deref(), 24., 14.).rounded(px(5.)))
+                .child(host_tile_sized(host, 24., 14.).rounded(px(5.)))
                 .child(div().flex_1().min_w_0().truncate().text_color(rgb(theme::TEXT)).child(host.display_label().to_owned()))
                 .child(div().flex_none().text_xs().text_color(rgb(theme::TEXT_MUTED)).child(self.vault.host_location(host)))
                 .on_click(cx.listener(move |shell, event: &ClickEvent, window, cx| {
@@ -287,6 +288,19 @@ impl Shell {
             .child(div().mx(px(5.)).text_color(rgb(theme::TEXT_MUTED)).child(PALETTE_SHORTCUT))
             .on_click(cx.listener(|shell, _, window, cx| shell.open_palette(String::new(), window, cx)));
 
+        let servers=dialog::button("open-local-servers",tr("Local Servers"),Kind::Regular,false).on_click(cx.listener(|shell,_,_,cx|{
+            shell.launcher.desktop_error=super::remote_desktop::Windows::open_servers(cx).err().map(|e|e.to_string());cx.notify();
+        }));
+        let files = dialog::button("open-file-clients", tr("File Clients"), Kind::Regular, false)
+            .on_click(cx.listener(|shell, _, _, cx| {
+                shell.launcher.desktop_error = super::remote_desktop::Windows::open_file_clients(cx).err().map(|error| error.to_string());
+                cx.notify();
+            }));
+        let diagnostics = dialog::button("open-network-diagnostics", tr("Network Diagnostics"), Kind::Regular, false)
+            .on_click(cx.listener(|shell, _, _, cx| {
+                shell.launcher.desktop_error = crate::network_diagnostics::open().err().map(|error| error.to_string());
+                cx.notify();
+            }));
         let section = |title: &str, actions: Vec<AnyElement>| {
             div()
                 .w_full()
@@ -315,7 +329,7 @@ impl Shell {
                         div()
                             .text_sm()
                             .text_color(rgb(theme::TEXT_MUTED))
-                            .child(termian_native::ui_format!("Your recent sessions will be visible here. In the meantime, start connecting with {PALETTE_SHORTCUT}", "Здесь появятся недавние сеансы. Для подключения нажмите {PALETTE_SHORTCUT}")),
+                            .child(termian_native::ui_format!("Your recent sessions will be visible here. In the meantime, start connecting with {PALETTE_SHORTCUT}", "Здесь появятся недавние сеансы. Для подключения нажмите {PALETTE_SHORTCUT}", PALETTE_SHORTCUT = PALETTE_SHORTCUT)),
                     )
             } else {
                 let any = !self.launcher.selected.is_empty();
@@ -352,7 +366,7 @@ impl Shell {
             .overflow_y_scroll()
             .px(px(20.))
             .py(px(40.))
-            .child(div().max_w(px(720.)).w_full().mx_auto().flex().flex_col().gap(px(20.)).child(search).child(body))
+            .child(div().max_w(px(720.)).w_full().mx_auto().flex().flex_col().gap(px(20.)).child(search).child(diagnostics).child(servers).child(files).children(self.launcher.desktop_error.clone()).child(body))
             .into_any_element()
     }
 }

@@ -224,6 +224,9 @@ impl Shell {
 
     fn activate_privacy_lock(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.privacy.setting_up = false;
+        cx.default_global::<super::remote_desktop::Windows>().close();
+        crate::code_editor::lock(true, cx);
+        crate::network_diagnostics::close();
         self.privacy.locked = true;
         self.privacy.recent_unlock = false;
         self.privacy.version += 1;
@@ -258,6 +261,7 @@ impl Shell {
                 let _ = this.update(cx, |shell, cx| {
                     shell.privacy.opening = false;
                     shell.privacy.locked = false;
+                    crate::code_editor::lock(false, cx);
                     shell.privacy.recent_unlock = true;
                     window.focus(&shell.root_focus);
                     cx.notify();

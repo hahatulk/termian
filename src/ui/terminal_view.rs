@@ -20,6 +20,8 @@ use super::text_input::{self, Mode};
 use super::login_view::{self, LoginActions, LoginTarget};
 #[path = "serial_form.rs"]
 mod serial_form;
+#[path = "ssh_explorer.rs"]
+mod ssh_explorer;
 
 use super::assets::icon;
 use super::shortcut_actions::{ClearTerminalBuffer, CopyFromTerminal, OpenTerminalSearch, PasteToTerminal, SelectAllInTerminal};
@@ -38,6 +40,7 @@ pub struct Connection {
 
 /// Requests from the tab to the window.
 pub enum TerminalEvent {
+    QuickPanel(super::side_panel::Tab),
     Close,
     Connected,
     /// The session ended (the tab may stay open).
@@ -53,6 +56,10 @@ pub enum TerminalEvent {
     /// Bytes the user typed or pasted (for Broadcast input).
     Input(Vec<u8>),
     Copied,
+    PromptReady,
+    AssistantChanged,
+    ExplorerChanged,
+    MacroChanged,
     /// Shell integration saw a command finish.
     Command(String),
     /// Existing shell history extracted outside the terminal stream.
@@ -163,8 +170,14 @@ const PADDING: f32 = 10.;
 const LINE_SPACING: f32 = 1.38;
 
 pub struct TerminalView {
+    quick_panel: Option<gpui::Task<()>>,
+    pub(super) assistant: super::assistant::Assistant,
+    pub(super) assistant_command: super::assistant::CommandState,
     terminal: Terminal,
     session: Session,
+    terminal_macro: TerminalMacro,
+    macro_archive: Option<termian_native::terminal_macro::Archive>,
+    macro_archive_has_commands: bool,
     focus: FocusHandle,
     _selection_blur: gpui::Subscription,
     closed: bool,
@@ -175,6 +188,7 @@ pub struct TerminalView {
     local_scroll: f32,
     /// SSH tabs show the connection screen until the shell is ready.
     connection: Option<Connection>,
+    openssh: bool,
     login: Option<LoginState>,
     /// The shell became ready: the connection screen hands over (legacy animation).
     connected: Option<LoginProgress>,
@@ -182,7 +196,7 @@ pub struct TerminalView {
     ctrl_h_backspace: bool,
     login_focus: FocusHandle,
     /// Bumped on retry; events from the replaced session are ignored.
-    generation: u64,
+    pub(super) generation: u64,
     /// Where the output is recorded; dropping it finishes the log.
     log: Option<termian_native::session_log::SessionLog>,
     /// Set when the session closes; reported as [`TerminalEvent::Ended`].
@@ -206,6 +220,7 @@ pub struct TerminalView {
     /// The Serial tab's form, until it connects.
     serial_form: Option<serial_form::SerialForm>,
     integration: Integration,
+    explorer: ssh_explorer::Explorer,
     /// The screen as it was before the install line: shown instead of the
     /// alternate screen the line is typed on, until the shell leaves it.
     frozen: Option<termian_native::terminal::Snapshot>,
@@ -226,13 +241,90 @@ struct Autocomplete {
     candidates: std::sync::Arc<termian_native::autocomplete::Candidates>,
     line: termian_native::autocomplete::Line,
     shown: Vec<termian_native::autocomplete::Suggestion>,
+    selected: Option<usize>,
     dismissed: bool,
+}
+
+#[derive(Debug, PartialEq)]
+enum SuggestionAction {
+    Cycle,
+    Accept(usize),
+}
+
+impl Autocomplete {
+    fn key(&mut self, key: &gpui::Keystroke) -> Option<SuggestionAction> {
+        if self.shown.is_empty() || self.line.text().is_none() || key.modifiers != gpui::Modifiers::default() {
+            return None;
+        }
+        match key.key.as_str() {
+            "tab" => {
+                self.selected = Some(self.selected.map_or(0, |i| (i + 1) % self.shown.len()));
+                Some(SuggestionAction::Cycle)
+            }
+            "enter" => self.selected.map(SuggestionAction::Accept),
+            _ => None,
+        }
+    }
+
+    fn refresh(&mut self, bracketed: bool) {
+        self.selected = None;
+        self.shown = match self.line.text() {
+            Some(typed) if self.enabled && !self.dismissed => self.candidates.matching(typed, bracketed),
+            _ => Vec::new(),
+        };
+    }
+
+    fn accept(&mut self, index: usize, bracketed: bool) -> Option<Vec<u8>> {
+        let rest = self.shown.get(index)?.rest(self.line.text()?);
+        if rest.is_empty() || (!bracketed && rest.chars().any(char::is_control)) {
+            return None;
+        }
+        let bytes = paste_bytes(rest, bracketed);
+        self.line.insert(rest);
+        self.shown.clear();
+        self.selected = None;
+        Some(bytes)
+    }
+}
+
+fn suggestion_preview(text: &str) -> String {
+    text.replace("\r\n", "\n").replace(['\r', '\n', '\u{2028}', '\u{2029}'], " ↵ ").replace(char::is_control, " ")
 }
 
 type Faces = ((SharedString, f32), (SharedString, f32));
 
 /// Used when a bundled font's files cannot be found.
 const FALLBACK_FONT: &str = "Menlo";
+
+#[derive(Clone, Copy)]
+enum ReplayEnd {
+    Completed,
+    Stopped,
+    Unconfirmed,
+    Failed(i32),
+}
+
+#[derive(Default)]
+struct TerminalMacro {
+    review_open: bool,
+    commands: Vec<String>,
+    recording: bool,
+    submitted: Option<String>,
+    replay: Option<usize>,
+    outcome: Option<(usize, ReplayEnd)>,
+    exited: bool,
+    storage_status: Option<(&'static str, bool)>,
+    schedule: Option<(chrono::DateTime<chrono::Local>, gpui::Task<()>)>,
+    schedule_skipped: bool,
+}
+
+impl TerminalMacro {
+    fn finish(&mut self, reason: ReplayEnd) {
+        if let Some(index) = self.replay.take() {
+            self.outcome = Some((index + 1, reason));
+        }
+    }
+}
 
 impl TerminalView {
     /// The login screen is up and has not failed: the tab is shown green.
@@ -264,6 +356,11 @@ impl TerminalView {
             view.selection_drag = None;
         });
         Self {
+            assistant: Default::default(),
+            assistant_command: Default::default(),
+            terminal_macro: Default::default(),
+            macro_archive: None,
+            macro_archive_has_commands: false,
             terminal: Terminal::with_settings(80, 24, settings),
             session,
             focus,
@@ -278,8 +375,10 @@ impl TerminalView {
             connected: None,
             ctrl_h_backspace: false,
             connection,
+            openssh: false,
             login_focus,
             generation: 0,
+            quick_panel: None,
             log: None,
             ended: false,
             settings: settings.clone(),
@@ -294,6 +393,7 @@ impl TerminalView {
             area: None,
             serial_form: None,
             integration: Integration::default(),
+            explorer: Default::default(),
             frozen: None,
             last_output: std::time::Instant::now(),
             autocomplete: Autocomplete::default(),
@@ -372,6 +472,7 @@ impl TerminalView {
     fn reconnect_now(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(connection) = self.connection.clone() else { return };
         let (columns, rows) = self.terminal.size();
+        self.reset_automation();
         self.generation += 1;
         self.session = session::ssh(connection.target, columns as u16, rows as u16);
         Self::listen(&mut self.session, self.generation, window, cx);
@@ -464,6 +565,13 @@ impl TerminalView {
     }
 
     fn handle(&mut self, event: SessionEvent, window: &mut Window, cx: &mut Context<Self>) -> Option<Box<dyn FnOnce() + Send>> {
+        if let SessionEvent::Closed(Some(reason)) = &event {
+            crate::network_diagnostics::record("Terminal", reason);
+        }
+        if matches!(&event, SessionEvent::Closed(_)) {
+            self.reset_automation();
+            self.explorer.disconnected();
+        }
         match event {
             SessionEvent::Login(LoginEvent::Stage(Stage::Ready)) => {
                 if let Some(mut login) = self.login.take() {
@@ -503,6 +611,7 @@ impl TerminalView {
                 } else if let Some(script) = self.startup.take() {
                     self.run(&script);
                 }
+                self.reload_explorer(cx);
                 window.focus(&self.focus);
             }
             // A reconnect that needs an answer from the user shows the connection screen.
@@ -533,12 +642,24 @@ impl TerminalView {
                     login.fail(reason.unwrap_or_else(|| "The connection was closed.".into()));
                 }
             }
+            SessionEvent::Output(bytes) if self.openssh => {
+                self.terminal.feed(&bytes);
+                let replies = self.terminal.take_replies();
+                if !replies.is_empty() {
+                    self.session.write(&replies);
+                }
+                return self.log.as_ref().and_then(|log| log.queue(bytes));
+            }
             SessionEvent::Output(bytes) => {
                 self.last_output = std::time::Instant::now();
-                let (bytes, events) = self.integration.scanner.scan(&bytes);
-                for event in events {
+                let (bytes, events) = self.integration.scanner.scan_with_offsets(&bytes);
+                let mut start = 0;
+                for (offset, event) in events {
+                    self.assistant.capture(&bytes[start..offset]);
                     self.shell_event(event, cx);
+                    start = offset;
                 }
+                self.assistant.capture(&bytes[start..]);
                 self.terminal.feed(&bytes);
                 if self.frozen.is_some() && !self.terminal.alt_screen() {
                     self.frozen = None;
@@ -681,8 +802,236 @@ impl TerminalView {
         Some(text_input::field(field, "terminal-search", Mode::Line, |view, window, _| window.focus(&view.search_focus), cx))
     }
 
-    fn accepts_input(&self) -> bool {
+    fn reset_automation(&mut self) {
+        self.assistant = Default::default();
+        self.assistant_command = Default::default();
+        self.terminal_macro = Default::default();
+        self.load_macro();
+        self.autocomplete.line.stop();
+    }
+
+    pub(super) fn automation_ready(&self) -> bool {
+        self.accepts_input() && self.integration.ready && !self.terminal.alt_screen()
+            && self.integration.command.is_none() && self.autocomplete.line.text() == Some("")
+            && self.terminal_macro.replay.is_none() && self.assistant_command.active_id().is_none()
+    }
+
+    pub(super) fn interrupt_assistant(&mut self, id: uuid::Uuid) {
+        if self.accepts_input() && self.assistant_command.active_id() == Some(id) {
+            self.session.write_raw(vec![3]);
+            if let super::assistant::CommandState::Active { interrupted, .. } = &mut self.assistant_command {
+                *interrupted = true;
+            }
+        }
+    }
+
+    pub fn with_macro_archive(mut self, archive: termian_native::terminal_macro::Archive) -> Self {
+        self.macro_archive = Some(archive);
+        self.load_macro();
+        self
+    }
+
+    fn load_macro(&mut self) {
+        if let Some(archive) = &self.macro_archive {
+            match archive.load() {
+                Ok(commands) => {
+                    self.macro_archive_has_commands = !commands.is_empty();
+                    self.terminal_macro.commands = commands;
+                }
+                Err(_) => self.terminal_macro.storage_status = Some(("Could not read the saved macro.", true)),
+            }
+        }
+    }
+
+    pub(super) fn macro_can_save(&self) -> bool {
+        self.macro_archive.is_some()
+            && (self.macro_archive_has_commands || !self.terminal_macro.commands.is_empty())
+            && !self.terminal_macro.recording
+            && self.terminal_macro.replay.is_none()
+    }
+
+    pub(super) fn save_macro(&mut self) {
+        if !self.macro_can_save() { return; }
+        let Some(archive) = &self.macro_archive else { return };
+        self.terminal_macro.schedule_skipped = false;
+        self.terminal_macro.outcome = None;
+        self.terminal_macro.storage_status = Some(match archive.save(&self.terminal_macro.commands) {
+            Ok(()) => {
+                self.macro_archive_has_commands = !self.terminal_macro.commands.is_empty();
+                (if self.macro_archive_has_commands { "Macro saved on this device." } else { "Saved macro cleared." }, false)
+            }
+            Err(_) => ("Could not save the macro.", true),
+        });
+    }
+
+    pub(super) fn macro_scheduled(&self) -> bool {
+        self.terminal_macro.schedule.is_some()
+    }
+
+    pub(super) fn cancel_macro_schedule(&mut self) {
+        self.terminal_macro.schedule = None;
+    }
+
+    pub(super) fn schedule_macro(&mut self, minutes: u64, owner: gpui::WeakEntity<crate::Shell>, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.automation_ready() || self.terminal_macro.recording || self.terminal_macro.commands.is_empty() {
+            return;
+        }
+        let delay = std::time::Duration::from_secs(minutes * 60);
+        let generation = self.generation;
+        let task = cx.spawn_in(window, async move |this, cx| {
+            cx.background_executor().timer(delay).await;
+            let _ = this.update_in(cx, |view, _, cx| {
+                if view.generation != generation { return; }
+                if let Some((_, task)) = view.terminal_macro.schedule.take() { task.detach(); }
+                let allowed = owner.upgrade().is_some_and(|shell| {
+                    let shell = shell.read(cx);
+                    shell.main_window.is_some() && !shell.privacy_locked()
+                });
+                if allowed && view.automation_ready() && !view.terminal_macro.recording {
+                    view.set_macro_replay(true);
+                } else {
+                    view.terminal_macro.schedule_skipped = true;
+                }
+                cx.emit(TerminalEvent::MacroChanged);
+                cx.notify();
+            });
+        });
+        self.terminal_macro.schedule = Some((chrono::Local::now() + chrono::Duration::minutes(minutes as i64), task));
+        self.terminal_macro.schedule_skipped = false;
+    }
+
+    pub(super) fn macro_controls(&self) -> (bool, bool, bool) {
+        (self.terminal_macro.recording, self.terminal_macro.replay.is_some(),
+            !self.terminal_macro.commands.is_empty())
+    }
+
+    pub(super) fn macro_progress(&self) -> Option<(String, bool)> {
+        let m = &self.terminal_macro;
+        let total = m.commands.len();
+        if let Some((when, _)) = &m.schedule {
+            return Some((format!("{} {}", tr("Replay scheduled for"), when.format("%H:%M:%S")), false));
+        }
+        if m.schedule_skipped {
+            return Some((tr("Scheduled replay skipped. The terminal was unavailable.").into(), true));
+        }
+        if let Some(index) = m.replay {
+            return Some((format!("{}: {}/{}", tr("Replaying command"), index + 1, total), false));
+        }
+        let Some((step, outcome)) = m.outcome else {
+            return m.storage_status.map(|(message, error)| (tr(message).into(), error));
+        };
+        let (label, error) = match outcome {
+            ReplayEnd::Completed => ("Replay completed", false),
+            ReplayEnd::Stopped => ("Replay stopped", false),
+            ReplayEnd::Unconfirmed => ("Shell did not confirm the command", true),
+            ReplayEnd::Failed(code) => return Some((format!("{}: {step}/{total}. {}: {code}", tr("Replay stopped"), tr("Command exit code")), true)),
+        };
+        Some((format!("{}: {step}/{total}", tr(label)), error))
+    }
+
+    pub(super) fn macro_review(&self) -> Option<&[String]> {
+        self.terminal_macro.review_open.then_some(self.terminal_macro.commands.as_slice())
+    }
+
+    pub(super) fn toggle_macro_review(&mut self) {
+        let m = &mut self.terminal_macro;
+        m.review_open = !m.commands.is_empty() && !m.review_open;
+    }
+
+    pub(super) fn remove_macro_command(&mut self, index: usize, expected: &str) {
+        let m = &mut self.terminal_macro;
+        if m.review_open && !m.recording && m.replay.is_none()
+            && m.commands.get(index).map(String::as_str) == Some(expected)
+        {
+            m.commands.remove(index);
+            m.schedule = None;
+            m.schedule_skipped = false;
+            m.storage_status = None;
+            m.outcome = None;
+            if m.commands.is_empty() { m.review_open = false; }
+        }
+    }
+
+    pub(super) fn toggle_record(&mut self) {
+        if self.terminal_macro.recording {
+            self.terminal_macro.recording = false;
+            self.terminal_macro.submitted = None;
+        } else if self.automation_ready() {
+            self.terminal_macro = TerminalMacro { recording: true, ..Default::default() };
+        }
+    }
+
+    pub(super) fn set_macro_replay(&mut self, start: bool) {
+        if !start && self.terminal_macro.replay.is_some() {
+            self.terminal_macro.finish(ReplayEnd::Stopped);
+            if self.accepts_input() { self.session.write_raw(vec![3]); }
+        } else if start && self.automation_ready() && !self.terminal_macro.recording && !self.terminal_macro.commands.is_empty() {
+            self.cancel_macro_schedule();
+            self.terminal_macro.schedule_skipped = false;
+            self.play_macro_command(0);
+        }
+    }
+
+    fn play_macro_command(&mut self, index: usize) {
+        if let Some(command) = self.terminal_macro.commands.get(index) {
+            self.session.run_command(command);
+            self.autocomplete.line.stop();
+            self.terminal_macro.replay = Some(index);
+            self.terminal_macro.outcome = None;
+            self.terminal_macro.exited = false;
+        } else {
+            self.terminal_macro.finish(ReplayEnd::Completed);
+        }
+    }
+
+    pub(super) fn accepts_input(&self) -> bool {
         !self.closed && self.login.is_none() && self.serial_form.is_none()
+    }
+
+    fn terminal_key_down(&mut self, popup_visible: bool, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let key = &event.keystroke;
+        let mods = key.modifiers;
+        if mods.control && mods.shift && !mods.platform && !mods.alt && self.assistant_ssh().is_some() {
+            let tab = match key.key.as_str() {
+                "p" => Some(super::side_panel::Tab::Passwords),
+                "h" => Some(super::side_panel::Tab::History),
+                _ => None,
+            };
+            if let Some(tab) = tab {
+                cx.stop_propagation();
+                if !event.is_held {
+                    let generation = self.generation;
+                    self.quick_panel = Some(cx.spawn_in(window, async move |this, cx| {
+                        cx.background_executor().timer(std::time::Duration::from_millis(450)).await;
+                        let _ = this.update_in(cx, |view, window, cx| {
+                            if window.is_window_active() && view.focus.is_focused(window)
+                                && view.generation == generation && view.assistant_ssh().is_some()
+                            {
+                                cx.emit(TerminalEvent::QuickPanel(tab));
+                            }
+                        });
+                    }));
+                }
+                return;
+            }
+        }
+        self.quick_panel = None;
+        if popup_visible && self.accepts_input() {
+            match self.autocomplete.key(key) {
+                Some(SuggestionAction::Cycle) => {}
+                Some(SuggestionAction::Accept(index)) => self.accept_suggestion(index, cx),
+                None => return self.input_key(key, cx),
+            }
+            cx.stop_propagation();
+            cx.notify();
+            return;
+        }
+        self.input_key(key, cx);
+    }
+
+    pub(super) fn saved_password(&self) -> Option<&str> {
+        self.assistant_ssh()?;
+        self.connection.as_ref()?.target.password.as_deref()
     }
 
     fn input_key(&mut self, keystroke: &gpui::Keystroke, cx: &mut Context<Self>) {
@@ -696,10 +1045,20 @@ impl TerminalView {
             self.selection_drag = None;
             self.terminal.scroll(i32::MIN / 2);
             self.terminal.clear_selection();
+            self.terminal_macro.finish(ReplayEnd::Stopped);
+            if self.terminal_macro.recording && keystroke.key == "enter" {
+                self.terminal_macro.submitted = self.autocomplete.line.text()
+                    .filter(|s| termian_native::terminal_macro::valid_command(s))
+                    .map(str::to_owned);
+            }
             if bytes.is_ascii() {
                 self.session.write_raw(bytes.clone());
             } else {
                 self.session.write(&bytes);
+            }
+            if self.openssh {
+                cx.notify();
+                return;
             }
             cx.emit(TerminalEvent::Input(bytes));
             self.autocomplete.line.key(&keystroke.key, typed, mods.control || mods.alt);
@@ -709,6 +1068,14 @@ impl TerminalView {
             self.refresh_suggestions();
             cx.notify();
         }
+    }
+
+    pub(super) fn assistant_ssh(&self) -> Option<&Session> {
+        (self.connection.is_some() && self.accepts_input()).then_some(&self.session)
+    }
+
+    pub(super) fn selected_for_assistant(&self) -> Option<String> {
+        self.terminal.selection_text()
     }
 
     pub(super) fn copy_selection(&mut self, cx: &mut Context<Self>) {
@@ -726,11 +1093,14 @@ impl TerminalView {
         }
         if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
             self.terminal.scroll(i32::MIN / 2);
+            self.terminal_macro.finish(ReplayEnd::Stopped);
             let bytes = paste_bytes(&text, self.terminal.bracketed_paste());
             self.session.write(&bytes);
-            cx.emit(TerminalEvent::Input(bytes));
-            self.autocomplete.line.insert(&text);
-            self.refresh_suggestions();
+            if !self.openssh {
+                cx.emit(TerminalEvent::Input(bytes));
+                self.autocomplete.line.insert(&text);
+                self.refresh_suggestions();
+            }
             cx.notify();
         }
     }
@@ -884,14 +1254,19 @@ impl TerminalView {
     }
 
     fn paste_on_right_click(&mut self, cx: &mut Context<Self>) {
-        if self.closed || !self.settings.copy_on_select {
+        if !self.accepts_input() || !self.settings.copy_on_select {
             return;
         }
         if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
             self.terminal.scroll(i32::MIN / 2);
+            self.terminal_macro.finish(ReplayEnd::Stopped);
             let bytes = paste_bytes(&text, self.terminal.bracketed_paste());
             self.session.write(&bytes);
-            cx.emit(TerminalEvent::Input(bytes));
+            if !self.openssh {
+                self.autocomplete.line.insert(&text);
+                self.refresh_suggestions();
+                cx.emit(TerminalEvent::Input(bytes));
+            }
         }
         cx.stop_propagation();
     }
@@ -902,7 +1277,9 @@ impl TerminalView {
 
     /// Input from another pane while broadcasting, as if typed here.
     pub fn write_input(&mut self, bytes: &[u8]) {
-        if !self.closed && self.serial_form.is_none() && self.login.is_none() {
+        if !self.openssh && !self.closed && self.serial_form.is_none() && self.login.is_none() {
+            self.terminal_macro.finish(ReplayEnd::Stopped);
+            self.autocomplete.line.stop();
             self.terminal.scroll(i32::MIN / 2);
             if bytes.is_ascii() {
                 self.session.write_raw(bytes.to_vec());
@@ -990,16 +1367,49 @@ impl TerminalView {
             }
             // Events before Ready come from the install line itself.
             ShellEvent::CommandStarted(command) if state.ready => {
+                let m = &mut self.terminal_macro;
+                if m.recording && m.submitted.take().as_deref() == Some(command.as_str()) {
+                    m.commands.push(command.clone());
+                    if m.commands.len() == termian_native::terminal_macro::MAX_COMMANDS { m.recording = false; }
+                }
+                if m.replay.is_some_and(|i| m.commands.get(i) != Some(&command)) { m.finish(ReplayEnd::Unconfirmed); }
+                self.assistant.start_capture(&self.assistant_command, &command);
                 state.command = Some(command);
                 self.autocomplete.line.stop();
                 self.refresh_suggestions();
             }
             ShellEvent::PromptEnds if state.ready => {
                 self.autocomplete.line.reset();
+                self.assistant.stop_capture();
+                self.assistant_command.prompt();
+                cx.emit(TerminalEvent::PromptReady);
+                if let Some(index) = self.terminal_macro.replay {
+                    if self.terminal_macro.exited { self.play_macro_command(index + 1); }
+                    else { self.terminal_macro.finish(ReplayEnd::Unconfirmed); }
+                }
                 self.autocomplete.dismissed = false;
                 self.refresh_suggestions();
             }
-            ShellEvent::CommandExited(_) => {
+            ShellEvent::Cwd(path) if state.ready => self.explorer_cwd(path, cx),
+            ShellEvent::CommandExited(status) => {
+                let m = &mut self.terminal_macro;
+                if let Some(index) = m.replay {
+                    if state.command.as_ref() != m.commands.get(index) {
+                        m.finish(ReplayEnd::Unconfirmed);
+                    } else {
+                        match status {
+                            Some(0) => m.exited = true,
+                            Some(code) => m.finish(ReplayEnd::Failed(code)),
+                            None => m.finish(ReplayEnd::Unconfirmed),
+                        }
+                    }
+                }
+                if let Some(code) = status {
+                    if let Some(turn) = self.assistant_command.exited(state.command.as_deref(), code) {
+                        self.assistant.record_exit(turn, code, cx);
+                    }
+                }
+                self.assistant.stop_capture();
                 if let Some(command) = state.command.take() {
                     cx.emit(TerminalEvent::Command(command));
                 }
@@ -1019,23 +1429,15 @@ impl TerminalView {
     }
 
     fn refresh_suggestions(&mut self) {
-        let a = &mut self.autocomplete;
-        a.shown = match a.line.text() {
-            Some(typed) if a.enabled && !a.dismissed => a.candidates.matching(typed),
-            _ => Vec::new(),
-        };
+        self.autocomplete.refresh(self.terminal.bracketed_paste());
     }
 
     fn accept_suggestion(&mut self, index: usize, cx: &mut Context<Self>) {
-        let a = &mut self.autocomplete;
-        let (Some(typed), Some(suggestion)) = (a.line.text(), a.shown.get(index)) else { return };
-        let rest = suggestion.rest(typed).to_owned();
-        a.line.insert(&rest);
-        let bytes = rest.into_bytes();
+        let Some(bytes) = self.autocomplete.accept(index, self.terminal.bracketed_paste()) else { return };
+        self.terminal_macro.finish(ReplayEnd::Stopped);
         self.terminal.scroll(i32::MIN / 2);
         self.session.write(&bytes);
         cx.emit(TerminalEvent::Input(bytes));
-        self.refresh_suggestions();
     }
 
     /// The popup under the cursor (above it near the bottom), as legacy draws it.
@@ -1043,7 +1445,7 @@ impl TerminalView {
         let a = &self.autocomplete;
         let (row, column) = cursor?;
         let typed = a.line.text()?;
-        if a.shown.is_empty() {
+        if a.shown.is_empty() || self.terminal.alt_screen() || self.openssh {
             return None;
         }
         let (_, rows) = self.terminal.size();
@@ -1055,7 +1457,7 @@ impl TerminalView {
         let rows = a.shown.iter().enumerate().map(|(i, s)| {
             let source = match &s.source {
                 termian_native::autocomplete::Source::History => "history".to_owned(),
-                termian_native::autocomplete::Source::Snippet(label) => label.clone(),
+                termian_native::autocomplete::Source::Snippet(label) => suggestion_preview(label),
             };
             div()
                 .id(SharedString::from(format!("suggestion-{i}")))
@@ -1065,9 +1467,14 @@ impl TerminalView {
                 .items_center()
                 .gap_3()
                 .rounded_sm()
+                .overflow_hidden()
+                .line_height(px(26.))
+                .when(Some(i) == a.selected, |row| row.bg(rgb(termian_native::theme::SURFACE_ACTIVE)))
                 .hover(|style| style.bg(rgb(termian_native::theme::SURFACE_ACTIVE)))
-                .child(div().flex_1().min_w_0().truncate().child(div().flex().child(div().text_color(rgb(termian_native::theme::TEXT)).child(typed.to_owned())).child(div().text_color(rgb(termian_native::theme::TEXT_MUTED)).child(s.rest(typed).to_owned()))))
-                .child(div().flex_none().text_xs().font_family(".SystemUIFont").text_color(rgb(termian_native::theme::TEXT_MUTED)).child(source))
+                .child(div().flex_1().min_w_0().truncate()
+                    .text_color(rgb(if Some(i) == a.selected { termian_native::theme::ACCENT } else { termian_native::theme::TEXT }))
+                    .child(suggestion_preview(&s.text)))
+                .child(div().flex_none().max_w(px(120.)).truncate().text_xs().font_family(".SystemUIFont").text_color(rgb(termian_native::theme::TEXT_MUTED)).child(source))
                 .on_mouse_down(MouseButton::Left, cx.listener(move |view, _, _, cx| {
                     cx.stop_propagation();
                     view.accept_suggestion(i, cx);
@@ -1093,6 +1500,8 @@ impl TerminalView {
     /// Pastes `text` into the session without running it (legacy «Paste»).
     pub fn paste(&mut self, text: &str) {
         if !self.closed {
+            self.terminal_macro.finish(ReplayEnd::Stopped);
+            self.autocomplete.line.stop();
             self.terminal.scroll(i32::MIN / 2);
             self.session.write(&paste_bytes(text, self.terminal.bracketed_paste()));
         }
@@ -1100,7 +1509,9 @@ impl TerminalView {
 
     /// Types `text` into the session as if pasted, followed by Enter.
     pub fn run(&mut self, text: &str) {
-        if !self.closed {
+        if !self.openssh && !self.closed {
+            self.terminal_macro.finish(ReplayEnd::Stopped);
+            self.autocomplete.line.stop();
             self.terminal.scroll(i32::MIN / 2);
             self.session.run_command(text);
         }
@@ -1123,7 +1534,7 @@ impl TerminalView {
     }
 
     fn login_submit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(answer) = self.login.as_mut().and_then(LoginState::submit_text) {
+        if let Some(answer) = self.login.as_mut().and_then(LoginState::take_text_answer) {
             self.login_answer(answer, window, cx);
         }
     }
@@ -1171,10 +1582,41 @@ impl TerminalView {
         self.login_retry(window, cx);
     }
 
+    fn login_openssh(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(connection) = self.connection.as_ref() else { return };
+        let (cols, rows) = self.terminal.size();
+        match session::openssh(&connection.target, cols as u16, rows as u16) {
+            Ok(session) => {
+                self.reconnect = None;
+                self.connected = None;
+                self.reset_automation();
+                self.generation += 1;
+                self.session = session;
+                Self::listen(&mut self.session, self.generation, window, cx);
+                self.selection_drag = None;
+                self.terminal = Terminal::with_settings(cols, rows, &self.settings);
+                self.terminal.feed(tr("OpenSSH: enter credentials in this terminal if prompted.").as_bytes());
+                self.terminal.feed(b"\r\n");
+                self.connection = None;
+                self.openssh = true;
+                self.closed = false;
+                self.login = None;
+                window.focus(&self.focus);
+            }
+            Err(error) => {
+                if let Some(login) = &mut self.login {
+                    login.fail(error);
+                }
+            }
+        }
+        cx.notify();
+    }
+
     fn login_retry(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(connection) = self.connection.clone() else { return };
         self.reconnect = None;
         self.connected = None;
+        self.reset_automation();
         self.generation += 1;
         self.session = session::ssh(connection.target, 80, 24);
         Self::listen(&mut self.session, self.generation, window, cx);
@@ -1228,7 +1670,10 @@ impl TerminalView {
 
     fn on_scroll(&mut self, event: &ScrollWheelEvent, _: &mut Window, cx: &mut Context<Self>) {
         let delta = self.wheel_delta(event);
-        if self.mouse_tracking() && !event.modifiers.shift {
+        let send_input = !event.modifiers.shift && self.accepts_input()
+            && self.frozen.is_none() && self.selection_drag.is_none();
+        let tracking = self.terminal.mouse_tracking();
+        if send_input && (tracking || self.terminal.alt_screen()) {
             self.local_scroll = 0.;
             if matches!(event.touch_phase, gpui::TouchPhase::Started) {
                 self.mouse_scroll = point(0., 0.);
@@ -1236,8 +1681,10 @@ impl TerminalView {
             self.mouse_scroll = self.mouse_scroll + delta;
             let (columns, rows) = (self.mouse_scroll.x as i32, self.mouse_scroll.y as i32);
             self.mouse_scroll = self.mouse_scroll - point(columns as f32, rows as f32);
-            if columns != 0 || rows != 0 {
+            if tracking && (columns != 0 || rows != 0) {
                 self.send_mouse(TerminalMouse::Scroll { columns, rows }, event.position, event.modifiers, false);
+            } else if let Some(bytes) = self.terminal.alternate_scroll_input(rows) {
+                self.session.write_raw(bytes);
             }
             cx.stop_propagation();
             return;
@@ -1293,6 +1740,7 @@ impl Render for TerminalView {
                 submit: Self::login_submit,
                 edit_host: Some(Self::login_edit_host),
                 verbose: Some(Self::login_verbose),
+                openssh: session::openssh_available(&connection.target).then_some(Self::login_openssh as fn(&mut Self, &mut Window, &mut Context<Self>)),
                 continue_save: connection.saved_host.then_some(Self::login_continue_save as fn(&mut Self, &mut Window, &mut Context<Self>)),
                 ui: Some(Self::login_ui),
             };
@@ -1303,7 +1751,8 @@ impl Render for TerminalView {
         }
         let viewport = window.viewport_size();
         let (width, height) = self.area.map_or((viewport.width, viewport.height - px(TOP_INSET)), |(w, h)| (px(w), px(h)));
-        self.fit(width, height, window);
+        let explorer_width = if self.explorer.is_open() { width.min(px(700.)) * 0.4 } else { px(0.) };
+        self.fit(width - explorer_width, height, window);
         let snapshot = self.frozen.clone().unwrap_or_else(|| self.terminal.snapshot());
         let focused = self.focus.is_focused(window);
         let cell_width = self.cell_width.unwrap_or(8.);
@@ -1368,13 +1817,16 @@ impl Render for TerminalView {
             },
         ).size_full();
 
-        div()
+        let popup = self.render_autocomplete(terminal_cursor.filter(|_| focused), cell_width, line_height, cx);
+        let popup_visible = popup.is_some();
+        let terminal = div()
             .id("terminal")
             .track_focus(&self.focus)
             .when(focused, |pane| {
                 let context = if self.accepts_input() && !self.terminal.has_selection() { "Terminal raw_control" } else { "Terminal" };
                 pane.key_context(context)
-                    .on_key_down(cx.listener(|view, event: &KeyDownEvent, _, cx| view.input_key(&event.keystroke, cx)))
+                    .on_key_down(cx.listener(move |view, event, window, cx| view.terminal_key_down(popup_visible, event, window, cx)))
+                    .on_key_up(cx.listener(|view, _, _, _| view.quick_panel = None))
             })
             .on_action(cx.listener(|view, _: &CopyFromTerminal, _, cx| view.copy_selection(cx)))
             .on_action(cx.listener(|view, _: &PasteToTerminal, _, cx| view.paste_clipboard(cx)))
@@ -1389,6 +1841,11 @@ impl Render for TerminalView {
                 cx.notify();
             }))
             .on_action(cx.listener(|view, _: &OpenTerminalSearch, window, cx| view.open_search(window, cx)))
+            .on_action(cx.listener(|view, _: &super::shortcut_actions::ReplayTerminalMacro, _, cx| {
+                view.set_macro_replay(true);
+                cx.emit(TerminalEvent::MacroChanged);
+                cx.notify();
+            }))
             .on_scroll_wheel(cx.listener(Self::on_scroll))
             .on_mouse_down(MouseButton::Left, cx.listener(Self::on_mouse_down))
             .on_mouse_down(MouseButton::Middle, cx.listener(Self::on_mouse_down))
@@ -1404,13 +1861,20 @@ impl Render for TerminalView {
             .text_size(px(self.font_size()))
             .line_height(px(line_height))
             .child(grid)
-            .children(self.render_autocomplete(terminal_cursor.filter(|_| focused), cell_width, line_height, cx))
+            .children(popup)
             .children(self.render_search(window, cx))
             .children(self.connected.as_ref().and_then(|progress| {
                 let connection = self.connection.as_ref()?;
                 Some(login_view::render_connected(&connection.label, format!("SSH {}:{}", connection.target.host, connection.target.port), connection.os.as_deref(), progress, window))
-            }))
-            .into_any_element()
+            }));
+        if self.explorer.is_open() {
+            div().size_full().flex()
+                .child(self.render_explorer(explorer_width, cx))
+                .child(div().flex_1().min_w_0().h_full().child(terminal))
+                .into_any_element()
+        } else {
+            terminal.into_any_element()
+        }
     }
 }
 
@@ -1459,6 +1923,52 @@ fn terminal_button(button: MouseButton) -> Option<TerminalButton> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn autocomplete_cycles_and_inserts_only_the_suffix() {
+        use termian_native::vault::{demo, ShellCommand};
+        let mut vault = demo();
+        vault.shell_history = ["echo one", "echo two", "echo two more", "echo a\r\necho b", "echo \x1b"]
+            .into_iter().map(|script| ShellCommand { script: script.into(), completed_at: 1, rating: 1, host: None }).collect();
+        let mut a = Autocomplete::default();
+        a.candidates = termian_native::autocomplete::Candidates::for_host(&vault, None).into();
+        a.line.reset();
+        a.line.insert("echo ");
+        let tab = gpui::Keystroke::parse("tab").unwrap();
+        let enter = gpui::Keystroke::parse("enter").unwrap();
+        a.refresh(false);
+        assert_eq!(a.key(&tab), None);
+        a.enabled = true;
+        a.refresh(false);
+        assert_eq!(a.shown.len(), 3);
+        assert_eq!(a.key(&gpui::Keystroke::parse("shift-tab").unwrap()), None);
+        assert_eq!(a.key(&enter), None);
+        for index in [0, 1, 2, 0, 1] {
+            assert_eq!(a.key(&tab), Some(SuggestionAction::Cycle));
+            assert_eq!(a.selected, Some(index));
+        }
+        assert_eq!(a.key(&enter), Some(SuggestionAction::Accept(1)));
+        assert_eq!(a.accept(a.selected.unwrap(), false).unwrap(), b"two");
+        assert_eq!(a.line.text(), Some("echo two"));
+        assert_eq!(a.key(&enter), None);
+        assert_eq!(a.key(&tab), None);
+        a.refresh(false);
+        assert_eq!(a.shown.len(), 1);
+        assert_eq!(a.key(&enter), None);
+        assert_eq!(a.key(&tab), Some(SuggestionAction::Cycle));
+        assert_eq!(a.key(&enter), Some(SuggestionAction::Accept(0)));
+        a.line.insert(" m");
+        a.refresh(false);
+        assert_eq!(a.key(&enter), None);
+        a.line.reset();
+        a.line.insert("echo ");
+        a.refresh(true);
+        assert_eq!(a.selected, None);
+        assert_eq!(a.shown.len(), 4);
+        assert_eq!(suggestion_preview(&a.shown[3].text), "echo a ↵ echo b");
+        assert_eq!(a.accept(3, false), None);
+        assert_eq!(a.accept(3, true).unwrap(), b"\x1b[200~a\recho b\x1b[201~");
+    }
 
     #[test]
     fn desktop_keystrokes_encode_control_and_meta_for_the_pty() {

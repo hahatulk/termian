@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Termian
+Comment=SSH and SFTP client
+Exec=termian
+Icon=termian
+Terminal=false
+Categories=Network;RemoteAccess;

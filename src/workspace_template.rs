@@ -66,7 +66,7 @@ impl TemplateTerminal {
     pub fn target(&self, vault: &Vault) -> Option<Target> {
         match (self.protocol.as_deref(), self.host.as_ref().and_then(|h| h.local_id)) {
             (Some("local"), _) => Some(Target::Local),
-            (None | Some("ssh"), Some(id)) if vault.host(id).is_some() => Some(Target::Host(id)),
+            (None | Some("ssh"), Some(id)) if vault.host(id).is_some_and(|h| h.settings.desktop.is_none()) => Some(Target::Host(id)),
             _ => None,
         }
     }

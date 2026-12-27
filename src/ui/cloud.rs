@@ -536,7 +536,7 @@ impl Shell {
                     if !adopt(&mut candidate, &started, vault) {
                         result = Err(tr("Конфигурация изменилась во время операции. Проверьте изменения и повторите.").into());
                     } else if let Err(error) = shell.store.save(&candidate) {
-                        result = Err(termian_native::ui_format!("Could not save the operation result to the Vault: {error}", "Не удалось сохранить результат операции в Vault: {error}"));
+                        result = Err(termian_native::ui_format!("Could not save the operation result to the Vault: {error}", "Не удалось сохранить результат операции в Vault: {error}", error = error));
                     } else {
                         shell.vault = candidate;
                     }

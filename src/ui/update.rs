@@ -43,7 +43,7 @@ impl Shell {
                 self.schedule_update_check(delay, cx);
             }
             Err(error) => {
-                self.update.settings_error = Some(termian_native::ui_format!("Could not save update settings: {error}", "Не удалось сохранить настройки обновлений: {error}"));
+                self.update.settings_error = Some(termian_native::ui_format!("Could not save update settings: {error}", "Не удалось сохранить настройки обновлений: {error}", error = error));
             }
         }
         cx.notify();
@@ -177,10 +177,10 @@ impl Shell {
             return None;
         }
         let (title, text, action) = if installed {
-            (termian_native::ui_format!("Termian {version} is ready", "Termian {version} установлен"), self.update.restart_error.clone()
+            (termian_native::ui_format!("Termian {version} is ready", "Termian {version} установлен", version = version), self.update.restart_error.clone()
                 .unwrap_or_else(|| "Новая версия запустится после перезапуска. Открытые SSH-сессии при перезапуске закроются.".into()), tr("Перезапустить"))
         } else {
-            (termian_native::ui_format!("Termian {version} is available", "Доступен Termian {version}"), tr("Скачать обновление можно в Settings → Version.").into(), tr("Скачать"))
+            (termian_native::ui_format!("Termian {version} is available", "Доступен Termian {version}", version = version), tr("Скачать обновление можно в Settings → Version.").into(), tr("Скачать"))
         };
         Some(super::motion::toast(
             div()

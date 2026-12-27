@@ -70,12 +70,12 @@ impl Shell {
 
     fn start_key_export(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(form) = &mut self.key_export else { return };
-        let (Some(key), Some(host)) = (self.vault.key(form.key), form.host.and_then(|h| self.vault.host(h))) else { return };
+        let (Some(key), Some(host)) = (self.vault.key(form.key), form.host.and_then(|h| self.vault.host(h)).filter(|h| h.settings.desktop.is_none())) else { return };
         let Ok(public_key) = key_export::public_key(key) else { return };
         let script = key_export::prepare(&form.script, &form.location, &form.filename, &key.label, &public_key);
         let mut target = SshTarget::for_host(host, &self.vault);
         target.known_hosts = self.store.known_hosts_path();
-        target.options = SshOptions::from_vault(&self.vault);
+        target.options = SshOptions { route: target.options.route, ..SshOptions::from_vault(&self.vault) };
         let mut export = KeyExport::start(target, script);
         form.generation += 1;
         let generation = form.generation;
@@ -208,7 +208,7 @@ impl Shell {
         let form = self.key_export.as_ref()?;
         let key = self.vault.key(form.key)?;
         let public_key = key_export::public_key(key);
-        let host = form.host.and_then(|h| self.vault.host(h));
+        let host = form.host.and_then(|h| self.vault.host(h)).filter(|h| h.settings.desktop.is_none());
         let close = |shell: &mut Shell, cx: &mut Context<Shell>| {
             shell.key_export = None;
             cx.notify();
@@ -251,7 +251,7 @@ impl Shell {
                     }));
                 let hosts = form.hosts_open.then(|| {
                     let mut list = div().id("export-host-list").max_h(px(240.)).overflow_y_scroll().p_1().rounded_md().bg(rgb(theme::INPUT));
-                    for host in &self.vault.hosts {
+                    for host in self.vault.hosts.iter().filter(|h| h.settings.desktop.is_none()) {
                         let id = host.id;
                         list = list.child(menu_row(format!("export-host-{id}"), host.display_label(), false, false).on_click(cx.listener(move |shell, _, _, cx| {
                             if let Some(form) = &mut shell.key_export {
@@ -366,13 +366,14 @@ impl Shell {
                     },
                     submit: |shell: &mut Shell, _, cx| {
                         let Some((_, login)) = shell.key_export.as_mut().and_then(|f| f.running.as_mut()) else { return };
-                        if let Some(answer) = login.submit_text() {
+                        if let Some(answer) = login.take_text_answer() {
                             shell.export_answer(answer);
                         }
                         cx.notify();
                     },
                     edit_host: None,
                     verbose: None,
+                    openssh: None,
                     continue_save: None,
                     ui: None,
                 };

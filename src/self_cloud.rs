@@ -241,10 +241,10 @@ impl Header {
             _ if self.syncing() => crate::language::text("Синхронизация…").into(),
             Status::Checked(Preview::Unconfigured) => crate::language::text("Синхронизация — облако не настроено").into(),
             Status::Checked(Preview::Synced | Preview::Empty) => {
-                crate::ui_format!("Sync complete{}", "Синхронизировано{}", self.synced_at.map(|t| format!(" · {}", time(t))).unwrap_or_default())
+                ui_format!("Sync complete{}", "Синхронизировано{}", self.synced_at.map(|t| format!(" · {}", time(t))).unwrap_or_default())
             }
-            Status::Error { message, .. } => crate::ui_format!("Sync error: {}", "Ошибка синхронизации: {}", crate::language::text(message)),
-            Status::Checked(Preview::Conflicts(conflicts)) => crate::ui_format!("Sync conflicts: {}", "Конфликты синхронизации: {}", conflicts.len()),
+            Status::Error { message, .. } => ui_format!("Sync error: {}", "Ошибка синхронизации: {}", crate::language::text(message)),
+            Status::Checked(Preview::Conflicts(conflicts)) => ui_format!("Sync conflicts: {}", "Конфликты синхронизации: {}", conflicts.len()),
             _ => crate::language::text("Есть что синхронизировать").into(),
         }
     }
@@ -538,17 +538,17 @@ pub fn settings_status(status: &Status, url: Option<&str>) -> (String, Tone) {
         Preview::Empty => crate::language::text("снимок пуст").to_owned(),
         Preview::Conflicts(_) => crate::language::text("изменения есть на обеих сторонах").to_owned(),
         Preview::Changes(_) => match preview.counts() {
-            (up, 0) => crate::ui_format!("local changes: {up}", "есть локальные изменения: {up}"),
-            (0, down) => crate::ui_format!("new server data: {down}", "на сервере новые данные: {down}"),
+            (up, 0) => ui_format!("local changes: {up}", "есть локальные изменения: {up}", up = up),
+            (0, down) => ui_format!("new server data: {down}", "на сервере новые данные: {down}", down = down),
             _ => crate::language::text("изменения есть на обеих сторонах").to_owned(),
         },
         Preview::Unconfigured => String::new(),
     };
     match status {
-        Status::Checking | Status::Syncing => (crate::ui_format!("Checking connection to {host}…", "Проверка подключения к {host}…"), Tone::Busy),
+        Status::Checking | Status::Syncing => (ui_format!("Checking connection to {host}…", "Проверка подключения к {host}…", host = host), Tone::Busy),
         Status::Checked(Preview::Unconfigured) => (crate::language::text("Сервер не настроен").into(), Tone::Idle),
-        Status::Checked(preview) => (crate::ui_format!("Connected to {host} · {}", "Подключено к {host} · {}", summary(preview)), Tone::Ok),
-        Status::Error { .. } => (crate::ui_format!("Cannot connect to {host}", "Нет подключения к {host}"), Tone::Error),
+        Status::Checked(preview) => (ui_format!("Connected to {host} · {}", "Подключено к {host} · {}", summary(preview), host = host), Tone::Ok),
+        Status::Error { .. } => (ui_format!("Cannot connect to {host}", "Нет подключения к {host}", host = host), Tone::Error),
     }
 }
 

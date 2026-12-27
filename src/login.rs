@@ -196,13 +196,9 @@ impl LoginState {
         Some(answer)
     }
 
-    /// Submits the typed text for a text question.
-    pub fn submit_text(&mut self) -> Option<Answer> {
+    pub fn take_text_answer(&mut self) -> Option<Answer> {
         match self.question {
-            Some(Question::Text { .. }) => {
-                let text = std::mem::take(&mut self.input);
-                self.answer(Answer::Text(Some(text)))
-            }
+            Some(Question::Text { .. }) => Some(Answer::Text(Some(std::mem::take(&mut self.input)))),
             _ => None,
         }
     }
@@ -256,7 +252,7 @@ impl IdentityChoice {
         vault
             .identities
             .iter()
-            .filter(|identity| !identity.username.is_empty())
+            .filter(|identity| identity.is_ssh() && !identity.username.is_empty())
             .map(|identity| {
                 let key = identity.key.and_then(|id| vault.key(id)).and_then(crate::session::LoginKey::from_vault);
                 Self {
@@ -344,15 +340,16 @@ mod tests {
         state.apply(LoginEvent::Prompt { text: "root@host's password:".into(), echo: false });
         state.input.push_str("s3cr");
         assert_eq!(state.shown_input(), "••••");
-        assert_eq!(state.submit_text(), Some(Answer::Text(Some("s3cr".into()))));
+        let typed = state.take_text_answer().unwrap();
+        assert_eq!(state.answer(typed), Some(Answer::Text(Some("s3cr".into()))));
         assert!(state.input.is_empty() && state.question.is_none());
     }
 
     #[test]
-    fn submit_text_ignores_host_key_questions() {
+    fn take_text_answer_ignores_host_key_questions() {
         let mut state = LoginState::default();
         state.apply(LoginEvent::HostKey(key()));
-        assert_eq!(state.submit_text(), None);
+        assert_eq!(state.take_text_answer(), None);
         assert!(state.question.is_some());
     }
 

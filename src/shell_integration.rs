@@ -19,7 +19,7 @@ pub enum ShellEvent {
     PromptBegins,
     PromptEnds,
     CommandStarted(String),
-    CommandExited(i32),
+    CommandExited(Option<i32>),
     Cwd(String),
 }
 
@@ -48,7 +48,7 @@ fn event(body: &[u8]) -> Option<ShellEvent> {
         "ShellPromptBegins" => ShellEvent::PromptBegins,
         "ShellPromptEnds" => ShellEvent::PromptEnds,
         "CommandStarted" => ShellEvent::CommandStarted(decode(value).trim_end_matches('\n').to_owned()),
-        "CommandExited" => ShellEvent::CommandExited(value.trim().parse().unwrap_or(0)),
+        "CommandExited" => ShellEvent::CommandExited(value.trim().parse().ok()),
         "SetCwd" => ShellEvent::Cwd(decode(value)),
         _ => return None,
     })
@@ -56,6 +56,11 @@ fn event(body: &[u8]) -> Option<ShellEvent> {
 
 impl Scanner {
     pub fn scan(&mut self, bytes: &[u8]) -> (Vec<u8>, Vec<ShellEvent>) {
+        let (output, events) = self.scan_with_offsets(bytes);
+        (output, events.into_iter().map(|(_, event)| event).collect())
+    }
+
+    pub fn scan_with_offsets(&mut self, bytes: &[u8]) -> (Vec<u8>, Vec<(usize, ShellEvent)>) {
         let mut input = std::mem::take(&mut self.pending);
         input.extend_from_slice(bytes);
         let (mut out, mut events) = (Vec::with_capacity(input.len()), Vec::new());
@@ -85,7 +90,7 @@ impl Scanner {
             });
             match end {
                 Some((j, terminator)) => {
-                    events.extend(event(&body[..j]));
+                    if let Some(event) = event(&body[..j]) { events.push((out.len(), event)); }
                     i += PREFIX.len() + j + terminator;
                 }
                 None if rest.len() < MAX_EVENT => {
@@ -154,7 +159,7 @@ mod tests {
             events.extend(e);
         }
         assert_eq!(String::from_utf8(out).unwrap(), "beforemidafter\x1b[0m");
-        assert_eq!(events, [ShellEvent::CommandStarted("ls -la".into()), ShellEvent::CommandExited(2)]);
+        assert_eq!(events, [ShellEvent::CommandStarted("ls -la".into()), ShellEvent::CommandExited(Some(2))]);
     }
 
     #[test]
@@ -216,9 +221,9 @@ mod tests {
         let events = events_from(shell, args);
         assert!(events.contains(&ShellEvent::Ready), "{shell}: {events:?}");
         assert!(events.contains(&ShellEvent::CommandStarted("echo termian-ok".into())), "{shell}: {events:?}");
-        assert!(events.contains(&ShellEvent::CommandExited(0)), "{shell}: {events:?}");
+        assert!(events.contains(&ShellEvent::CommandExited(Some(0))), "{shell}: {events:?}");
         assert!(events.contains(&ShellEvent::CommandStarted("cd / && false".into())), "{shell}: {events:?}");
-        assert!(events.contains(&ShellEvent::CommandExited(1)), "{shell}: {events:?}");
+        assert!(events.contains(&ShellEvent::CommandExited(Some(1))), "{shell}: {events:?}");
         assert!(events.contains(&ShellEvent::Cwd("/".into())), "{shell}: {events:?}");
         assert!(events.contains(&ShellEvent::PromptEnds), "{shell}: {events:?}");
     }

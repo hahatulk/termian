@@ -1,3 +1,4 @@
+mod assistant;
 pub mod assets;
 pub mod cloud;
 pub mod dialog;
@@ -7,6 +8,7 @@ pub(crate) mod keyboard;
 mod text_input;
 pub mod privacy;
 pub mod file_access;
+mod desktop_settings;
 pub mod host_editor;
 pub mod host_settings;
 pub mod forwarding;
@@ -35,3 +37,4 @@ pub mod terminal_view;
 pub mod update;
 pub mod vault_picker;
 pub mod workspace;
+pub(super) mod remote_desktop;

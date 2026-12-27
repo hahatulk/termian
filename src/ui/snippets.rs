@@ -321,7 +321,7 @@ impl Shell {
     pub fn execute_snippet(&mut self, id: u64, window: &mut Window, cx: &mut Context<Self>) {
         let Some(snippet) = self.vault.snippet(id).cloned() else { return };
         self.snippet_menu = None;
-        let targets: Vec<HostId> = snippet.targets.iter().copied().filter(|h| self.vault.host(*h).is_some()).collect();
+        let targets: Vec<HostId> = snippet.targets.iter().copied().filter(|h| self.vault.host(*h).is_some_and(|host| host.settings.desktop.is_none())).collect();
         if targets.is_empty() {
             self.package_editor = None;
             self.snippet_editor = Some(editor(snippet, false, Route::SelectTargets));
@@ -768,7 +768,8 @@ impl Shell {
                 }
             }
         }
-        let hosts = if searching { self.vault.search(&editor.search) } else { self.vault.hosts_under(editor.picker_group) };
+        let mut hosts = if searching { self.vault.search(&editor.search) } else { self.vault.hosts_under(editor.picker_group) };
+        hosts.retain(|host| host.settings.desktop.is_none());
         if !hosts.is_empty() {
             list = list.child(div().px(px(10.)).pt(px(15.)).pb(px(5.)).font_weight(FontWeight::BOLD).text_color(rgb(theme::TEXT)).child(tr("Hosts")));
             for host in hosts {

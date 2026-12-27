@@ -275,7 +275,7 @@ impl Browser {
                         events.push(value);
                     }
                 }
-                RemoteEvent::Connected { home } => {
+                RemoteEvent::Connected { home, .. } => {
                     self.ready = true;
                     let show_hidden = self.panel.show_hidden;
                     self.panel = files::Panel::new(&home);

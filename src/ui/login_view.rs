@@ -47,6 +47,7 @@ pub struct LoginActions<V: 'static> {
     /// «Edit host» after a failure, for saved hosts.
     pub edit_host: Option<fn(&mut V, &mut Window, &mut Context<V>)>,
     pub verbose: Option<fn(&mut V, &mut Window, &mut Context<V>)>,
+    pub openssh: Option<fn(&mut V, &mut Window, &mut Context<V>)>,
     /// «Continue & Save» on the Username question: keep the typed username
     /// in the host, then continue.
     pub continue_save: Option<fn(&mut V, &mut Window, &mut Context<V>)>,
@@ -115,8 +116,8 @@ pub fn edit<V: 'static>(state: &mut LoginState, event: &KeyDownEvent, cx: &mut C
     }
     let mode = if *echo { Mode::Line } else { Mode::Secret };
     match text_input::edit("login-input", Some(&mut state.input), &event.keystroke, mode, cx) {
-        Key::Enter => Some(state.submit_text()),
-        Key::Escape => Some(state.answer(Answer::Text(None))),
+        Key::Enter => Some(state.take_text_answer()),
+        Key::Escape => Some(Some(Answer::Text(None))),
         Key::Edited => Some(None),
         Key::Ignored => None,
     }
@@ -282,12 +283,14 @@ pub fn render<V: 'static>(
         let secondary = |id, label| dialog::button(id, label, Kind::Text, false)
             .h(px(32.)).px_2().text_sm().text_color(rgb(theme::TEXT_MUTED));
         let mut footer = div().flex().flex_col().gap_1().child(main_actions);
-        if actions.edit_host.is_some() || actions.verbose.is_some() {
+        if actions.edit_host.is_some() || actions.verbose.is_some() || actions.openssh.is_some() {
             let secondary_actions = div().flex().flex_wrap().justify_center().gap_x_2()
                 .children(actions.edit_host.map(|edit_host| secondary("login-edit-host", tr("Edit host"))
                     .on_click(cx.listener(move |view, _, window, cx| edit_host(view, window, cx)))))
                 .children(actions.verbose.map(|verbose| secondary("login-verbose", tr("Retry with verbose logs"))
-                    .on_click(cx.listener(move |view, _, window, cx| verbose(view, window, cx)))));
+                    .on_click(cx.listener(move |view, _, window, cx| verbose(view, window, cx)))))
+                .children(actions.openssh.map(|openssh| secondary("login-openssh", tr("Retry with OpenSSH (terminal only)"))
+                    .on_click(cx.listener(move |view, _, window, cx| openssh(view, window, cx)))));
             footer = footer.child(secondary_actions);
         }
         body = body.child(footer);

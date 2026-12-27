@@ -87,7 +87,7 @@ impl Default for TerminalSettings {
             local_shell: None,
             custom_shells: Vec::new(),
             scrollback: 40_000,
-            keep_alive: 0,
+            keep_alive: 20,
             pqc_kex: true,
         }
     }
@@ -512,7 +512,8 @@ mod tests {
         assert_eq!(saved_keep_alive(&serde_json::Value::Null), None);
         assert_eq!(saved_keep_alive(&serde_json::json!({"settings": {"keep_alive_interval": "45"}})), Some(45));
         assert_eq!(saved_keep_alive(&serde_json::json!({"settings": {"keep_alive_interval": 20}})), Some(20));
-        assert_eq!(TerminalSettings::default().keep_alive, 0);
+        assert_eq!(TerminalSettings::default().keep_alive, 20);
+        assert_eq!(serde_json::from_str::<TerminalSettings>(r#"{"keep_alive":0}"#).unwrap().keep_alive, 0);
         assert_eq!(parse_keep_alive("1a2"), 12);
         assert_eq!(parse_keep_alive("99999999999"), i32::MAX as u32);
     }
