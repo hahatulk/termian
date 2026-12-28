@@ -126,7 +126,7 @@ Install CMake 3.21 or later and stable Rust. On Linux, install Rust 1.99.1 with 
 Install the FreeRDP build dependencies before building the viewer:
 
 - macOS: `brew install openssl@3 json-c libusb krb5`.
-- Ubuntu: `sudo apt install libasound2-dev libssl-dev libkrb5-dev libjson-c-dev libusb-1.0-0-dev zlib1g-dev pkg-config`.
+- Ubuntu: `sudo apt install libasound2-dev libssl-dev libkrb5-dev libjson-c-dev libusb-1.0-0-dev libicu-dev zlib1g-dev pkg-config`.
 - Windows x64: set `VCPKG_ROOT` to the vcpkg installation directory and run `vcpkg install --triplet x64-windows-static-md openssl zlib json-c libusb`.
 
 The CMake command downloads the pinned FreeRDP source archive, verifies its SHA-256 digest and installs the libraries under `target/freerdp`. Run it once per checkout, after changing the FreeRDP version or if `target/freerdp/include/urbdrc` is missing.

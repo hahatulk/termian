@@ -279,7 +279,7 @@ int term_upload(Session *s, const uint16_t *name, uint32_t units, uint64_t size)
         LeaveCriticalSection(&s->lock);
         return 0;
     }
-    descriptor.dwFlags = FD_ATTRIBUTES | FD_FILESIZE | FD_SHOWPROGRESSUI;
+    descriptor.dwFlags = FD_ATTRIBUTES | FD_FILESIZE | FD_PROGRESSUI;
     descriptor.dwFileAttributes = FILE_ATTRIBUTE_NORMAL;
     descriptor.nFileSizeHigh = (UINT32)(size >> 32);
     descriptor.nFileSizeLow = (UINT32)size;
