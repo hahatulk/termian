@@ -18,12 +18,21 @@ fn main() {
         .file("src/usb.c")
         .file("src/freerdp.c");
     if cc.get_compiler().is_like_msvc() {
-        cc.flag("/std:c11").define("_CRT_SECURE_NO_WARNINGS", None);
+        cc.flag("/std:c11")
+            .define("WIN32_LEAN_AND_MEAN", None)
+            .define("_CRT_SECURE_NO_WARNINGS", None);
     } else {
         cc.flag("-std=gnu11");
     }
     cc.compile("termian_rdp");
-    for dir in [&lib, &lib.join("freerdp3")] {
+    let os = env::var("CARGO_CFG_TARGET_OS").unwrap();
+    let channels = if os == "windows" {
+        root
+    } else {
+        lib.join("freerdp3")
+    };
+    let dirs = [lib, channels];
+    for dir in &dirs {
         println!("cargo:rustc-link-search=native={}", dir.display());
     }
     for name in [
@@ -34,15 +43,13 @@ fn main() {
         "freerdp3",
         "winpr3",
     ] {
-        if lib.join(format!("lib{name}.a")).exists()
-            || lib.join(format!("{name}.lib")).exists()
-            || lib.join(format!("freerdp3/lib{name}.a")).exists()
-            || lib.join(format!("freerdp3/{name}.lib")).exists()
-        {
+        if dirs.iter().any(|dir| {
+            dir.join(format!("lib{name}.a")).exists() || dir.join(format!("{name}.lib")).exists()
+        }) {
             println!("cargo:rustc-link-lib=static={name}");
         }
     }
-    match env::var("CARGO_CFG_TARGET_OS").unwrap().as_str() {
+    match os.as_str() {
         "macos" => {
             for name in ["usb-1.0", "ssl", "crypto", "json-c"] {
                 println!("cargo:rustc-link-lib=static={name}");
@@ -84,7 +91,7 @@ fn main() {
         _ => {
             for name in [
                 "usb-1.0", "ssl", "crypto", "z", "json-c", "krb5", "k5crypto", "com_err", "asound",
-                "m", "dl", "pthread",
+                "icuuc", "m", "dl", "pthread",
             ] {
                 println!("cargo:rustc-link-lib={name}");
             }

@@ -27,6 +27,7 @@ set(options
 if(WIN32)
     file(TO_CMAKE_PATH "$ENV{VCPKG_ROOT}" vcpkg)
     set(deps "${vcpkg}/installed/x64-windows-static-md")
+    find_path(usb_include libusb.h HINTS "${deps}/include" PATH_SUFFIXES libusb-1.0 REQUIRED)
     list(APPEND options -A x64 "-DCMAKE_TOOLCHAIN_FILE=${vcpkg}/scripts/buildsystems/vcpkg.cmake"
          -DVCPKG_TARGET_TRIPLET=x64-windows-static-md -DWITH_KRB5=OFF
          -DOPENSSL_USE_STATIC_LIBS=ON -DWITH_WINMM=ON)
@@ -44,6 +45,7 @@ elseif(APPLE)
          "-DLIBUSB_1_LIBRARY=${usb_archive}" "-DLIBUSB_1_INCLUDE_DIR=${usb_include}"
          -DWITH_KRB5=ON "-DKRB5_ROOT_CONFIG=${krb5}/bin/krb5-config")
 else()
+    find_path(usb_include libusb.h PATHS /usr/include /usr/local/include PATH_SUFFIXES libusb-1.0 REQUIRED)
     list(APPEND options -DWITH_KRB5=ON -DWITH_ALSA=ON -DWITH_SMARTCARD_PCSC=OFF)
 endif()
 
@@ -51,9 +53,6 @@ execute_process(COMMAND "${CMAKE_COMMAND}" -S "${source}" -B "${work}/build"
                 "-DCMAKE_INSTALL_PREFIX=${prefix}" ${options} COMMAND_ERROR_IS_FATAL ANY)
 execute_process(COMMAND "${CMAKE_COMMAND}" --build "${work}/build" --config Release
                 --target install --parallel 4 COMMAND_ERROR_IS_FATAL ANY)
-if(NOT APPLE)
-    find_path(usb_include libusb.h HINTS "${deps}/include" PATH_SUFFIXES libusb-1.0 REQUIRED)
-endif()
 file(COPY "${usb_include}/libusb.h"
           "${source}/channels/urbdrc/client/urbdrc_main.h"
           "${source}/channels/urbdrc/common/urbdrc_types.h"
