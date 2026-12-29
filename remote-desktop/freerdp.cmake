@@ -46,7 +46,8 @@ elseif(APPLE)
          -DWITH_KRB5=ON "-DKRB5_ROOT_CONFIG=${krb5}/bin/krb5-config")
 else()
     find_path(usb_include libusb.h PATHS /usr/include /usr/local/include PATH_SUFFIXES libusb-1.0 REQUIRED)
-    list(APPEND options -DWITH_KRB5=ON -DWITH_ALSA=ON -DWITH_SMARTCARD_PCSC=OFF)
+    list(APPEND options -DCMAKE_INTERPROCEDURAL_OPTIMIZATION=OFF
+         -DWITH_KRB5=ON -DWITH_ALSA=ON -DWITH_SMARTCARD_PCSC=OFF)
 endif()
 
 execute_process(COMMAND "${CMAKE_COMMAND}" -S "${source}" -B "${work}/build"

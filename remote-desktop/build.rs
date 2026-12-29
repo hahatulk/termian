@@ -76,7 +76,7 @@ fn main() {
             }
         }
         "windows" => {
-            for name in ["libssl", "libcrypto", "zlib", "json-c", "libusb-1.0"] {
+            for name in ["libssl", "libcrypto", "libzs", "json-c", "libusb-1.0"] {
                 println!("cargo:rustc-link-lib=static={name}");
             }
             for name in [
