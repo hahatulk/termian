@@ -19,6 +19,7 @@ fn main() {
         .file("src/freerdp.c");
     if cc.get_compiler().is_like_msvc() {
         cc.flag("/std:c11")
+            .define("FREERDP_EXPORTS", None)
             .define("WIN32_LEAN_AND_MEAN", None)
             .define("_CRT_SECURE_NO_WARNINGS", None);
     } else {

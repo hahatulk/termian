@@ -29,8 +29,8 @@ if(WIN32)
     set(deps "${vcpkg}/installed/x64-windows-static-md")
     find_path(usb_include libusb.h HINTS "${deps}/include" PATH_SUFFIXES libusb-1.0 REQUIRED)
     list(APPEND options -A x64 "-DCMAKE_TOOLCHAIN_FILE=${vcpkg}/scripts/buildsystems/vcpkg.cmake"
-         -DVCPKG_TARGET_TRIPLET=x64-windows-static-md -DWITH_KRB5=OFF
-         -DOPENSSL_USE_STATIC_LIBS=ON -DWITH_WINMM=ON)
+         -DVCPKG_TARGET_TRIPLET=x64-windows-static-md -DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreadedDLL
+         -DWITH_KRB5=OFF -DOPENSSL_USE_STATIC_LIBS=ON -DWITH_WINMM=ON)
 elseif(APPLE)
     execute_process(COMMAND brew --prefix openssl@3 OUTPUT_VARIABLE ssl
                     OUTPUT_STRIP_TRAILING_WHITESPACE COMMAND_ERROR_IS_FATAL ANY)
