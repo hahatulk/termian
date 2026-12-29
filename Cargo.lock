@@ -8723,6 +8723,7 @@ dependencies = [
  "embed-resource",
  "encoding_rs",
  "flate2",
+ "fontdb 0.16.2",
  "futures",
  "getrandom 0.2.17",
  "gpui",
