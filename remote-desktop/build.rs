@@ -81,9 +81,9 @@ fn main() {
             }
             for name in [
                 "ws2_32", "wtsapi32", "userenv", "winmm", "setupapi", "ole32", "oleaut32",
-                "secur32", "sspicli", "advapi32", "bcrypt", "crypt32", "ncrypt", "iphlpapi",
-                "winhttp", "shlwapi", "shell32", "dnsapi", "user32", "gdi32", "winscard", "ntdll",
-                "version", "uuid", "dwmapi", "comdlg32", "imm32", "cfgmgr32",
+                "secur32", "advapi32", "bcrypt", "crypt32", "ncrypt", "iphlpapi", "winhttp",
+                "shlwapi", "shell32", "dnsapi", "user32", "gdi32", "winscard", "ntdll", "version",
+                "uuid", "dwmapi", "comdlg32", "imm32", "cfgmgr32",
             ] {
                 println!("cargo:rustc-link-lib={name}");
             }

@@ -50,7 +50,10 @@ rand10 = { package = "rand", version = "0.10" }
 [build-dependencies]
 embed-resource = "3"
 
-[dev-dependencies]
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+fontdb = "0.16.2"
+
+[target.'cfg(not(target_os = "linux"))'.dev-dependencies]
 font-kit = { package = "zed-font-kit", version = "0.14.1-zed" }
 
 [target.'cfg(not(target_os = "android"))'.dependencies]
