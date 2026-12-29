@@ -119,7 +119,11 @@ impl Windows {
         let folder = Some(folder);
         #[cfg(not(termian_embedded_desktop))]
         let folder = None;
-        Ok((Command::new(binary), folder))
+        let mut command = Command::new(&binary);
+        if cfg!(target_os = "macos") {
+            command.env("OPENSSL_MODULES", binary.with_file_name("../Frameworks"));
+        }
+        Ok((command, folder))
     }
 
     pub(super) fn monitors() -> io::Result<Vec<(String, String)>> {
@@ -188,7 +192,7 @@ impl crate::Shell {
     pub(crate) fn open_desktop_host(&mut self, id: HostId, window: &mut Window, cx: &mut gpui::Context<Self>) {
         let Some(host) = self.vault.host(id) else { return };
         let settings = self.host_editor.as_ref().filter(|e| e.host.id == id).map(|e| &e.desktop);
-        let request = settings.unwrap_or(&SessionSettings::default()).request(host, &self.vault);
+        let request = settings.unwrap_or(&SessionSettings::for_host(host)).request(host, &self.vault);
         let vault = self.vaults.selected();
         let result = request.and_then(|mut request| {
             let p = &request.profile;

@@ -1025,6 +1025,8 @@ Replay terminal macro	Запустить макрос терминала	Termina
 Save macro on this device	Сохранить макрос на этом устройстве	Makro auf diesem Gerät speichern	Guardar macro en este dispositivo	Enregistrer la macro sur cet appareil	在此设备上保存宏
 Saved macro cleared.	Сохранённый макрос удалён.	Gespeichertes Makro gelöscht.	Se borró la macro guardada.	La macro enregistrée a été effacée.	已清除保存的宏。
 Up one level	Вверх на один уровень	Eine Ebene nach oben	Subir un nivel	Remonter d'un niveau	返回上一级
+Share clipboard	Общий буфер обмена	Zwischenablage teilen	Compartir portapapeles	Partager le presse-papiers	共享剪贴板
+Clipboard unavailable	Буфер обмена недоступен	Zwischenablage nicht verfügbar	Portapapeles no disponible	Presse-papiers indisponible	剪贴板不可用
 Share text clipboard	Общий текстовый буфер	Textablage teilen	Compartir portapapeles de texto	Partager le presse-papiers texte	共享文本剪贴板
 Select an RDP identity for this host.	Выберите профиль доступа RDP для этого хоста.	Wähle eine RDP-Identität für diesen Host.	Selecciona una identidad RDP para este host.	Sélectionnez une identité RDP pour cet hôte.	请为此主机选择 RDP 身份。
 Combine windows	Объединить окна	Fenster zusammenführen	Combinar ventanas	Regrouper les fenêtres	合并窗口

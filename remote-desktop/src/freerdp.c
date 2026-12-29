@@ -52,12 +52,12 @@ typedef struct {
     uint32_t drive_id;
     BOOL launched, active, loading_channels;
     CRITICAL_SECTION lock;
-    BYTE *descriptor;
-    UINT32 descriptor_length, file_flags;
-    UINT64 file_size;
-    BYTE *text;
-    UINT32 length;
-    BOOL pending, paste;
+    BYTE *payload;
+    UINT64 *file_sizes;
+    UINT32 format, length, file_flags, file_count;
+    UINT32 incoming, pending_lists;
+    UINT64 paste_deadline;
+    BOOL receiving, superseded, paste;
     DispClientContext *disp;
     UINT64 max_area;
     UINT32 requested_width, requested_height;
@@ -67,7 +67,9 @@ typedef struct {
 } Session;
 
 extern int term_verify(const void *, const BYTE *, size_t, const char *, uint16_t, int);
-extern void term_clipboard(const void *, const BYTE *, size_t);
+extern int term_clipboard_active(const void *);
+extern void term_clipboard_failed(const void *);
+extern void term_clipboard(const void *, int, const BYTE *, size_t);
 extern void term_keyboard_indicators(const void *, int, int);
 extern int term_frame(const void *, const BYTE *, uint32_t, uint32_t, uint32_t,
                       const RECTANGLE_16 *, uint32_t);
@@ -101,10 +103,16 @@ static BOOL token(freerdp *instance, AccessTokenType kind, char **result, size_t
 }
 
 #define FILE_FORMAT 0xc001
+typedef struct {
+    uint64_t size;
+    uint16_t name[256];
+} FileInfo;
+
 extern void term_file_state(const void *, int);
-extern int term_file_read(const void *, uint64_t, BYTE *, uint32_t);
+extern int term_file_read(const void *, uint32_t, uint64_t, BYTE *, uint32_t);
 
 static UINT advertise(CliprdrClientContext *clip, UINT32 id) {
+    Session *s = clip->custom;
     CLIPRDR_FORMAT format = {0};
     format.formatId = id;
     if (id == FILE_FORMAT)
@@ -113,7 +121,14 @@ static UINT advertise(CliprdrClientContext *clip, UINT32 id) {
     list.common.msgType = CB_FORMAT_LIST;
     list.numFormats = id ? 1 : 0;
     list.formats = id ? &format : NULL;
-    return clip->ClientFormatList(clip, &list);
+    EnterCriticalSection(&s->lock);
+    UINT rc = clip->ClientFormatList(clip, &list);
+    if (!rc) {
+        s->pending_lists++;
+        s->incoming = 0;
+    }
+    LeaveCriticalSection(&s->lock);
+    return rc;
 }
 
 static UINT capabilities(CliprdrClientContext *clip, const CLIPRDR_CAPABILITIES *caps) {
@@ -128,13 +143,24 @@ static UINT capabilities(CliprdrClientContext *clip, const CLIPRDR_CAPABILITIES 
     return 0;
 }
 
-static void clear_file(Session *s, int failed) {
-    free(s->descriptor);
-    s->descriptor = NULL;
-    s->descriptor_length = 0;
+static void clear_payload(Session *s, int failed) {
+    if (s->payload) {
+        SecureZeroMemory(s->payload, s->length);
+        free(s->payload);
+        s->payload = NULL;
+    }
+    if (s->format == FILE_FORMAT) {
+        free(s->file_sizes);
+        s->file_sizes = NULL;
+        s->file_count = 0;
+        term_file_state(s->output, failed ? -1 : 0);
+    } else if (failed) {
+        term_clipboard_failed(s->output);
+    }
+    s->format = 0;
+    s->length = 0;
+    s->paste_deadline = 0;
     s->paste = FALSE;
-    s->file_size = 0;
-    term_file_state(s->output, failed ? -1 : 0);
 }
 
 static UINT file_contents(CliprdrClientContext *clip, const CLIPRDR_FILE_CONTENTS_REQUEST *req) {
@@ -146,22 +172,23 @@ static UINT file_contents(CliprdrClientContext *clip, const CLIPRDR_FILE_CONTENT
     BYTE *data = NULL;
     UINT64 offset = ((UINT64)req->nPositionHigh << 32) | req->nPositionLow;
     EnterCriticalSection(&s->lock);
-    if (s->descriptor && req->listIndex == 0 && (!req->haveClipDataId || req->clipDataId == 0)) {
+    if (req->listIndex < s->file_count && (!req->haveClipDataId || req->clipDataId == 0)) {
+        const UINT64 *size = &s->file_sizes[req->listIndex];
         if (req->dwFlags == FILECONTENTS_SIZE && req->cbRequested == 8) {
             reply.common.msgFlags = CB_RESPONSE_OK;
             reply.cbRequested = 8;
-            reply.requestedData = (const BYTE *)&s->file_size;
-        } else if (req->dwFlags == FILECONTENTS_RANGE && offset <= s->file_size &&
+            reply.requestedData = (const BYTE *)size;
+        } else if (req->dwFlags == FILECONTENTS_RANGE && offset <= *size &&
                    req->cbRequested <= 16 * 1024 * 1024) {
-            UINT64 left = s->file_size - offset;
+            UINT64 left = *size - offset;
             UINT32 count = left < req->cbRequested ? (UINT32)left : req->cbRequested;
             data = calloc(count ? count : 1, 1);
-            if (data && term_file_read(s->output, offset, data, count)) {
+            if (data && term_file_read(s->output, req->listIndex, offset, data, count)) {
                 reply.common.msgFlags = CB_RESPONSE_OK;
                 reply.cbRequested = count;
                 reply.requestedData = data;
             } else {
-                clear_file(s, 1);
+                clear_payload(s, 1);
             }
         }
     }
@@ -185,34 +212,67 @@ static UINT ready(CliprdrClientContext *clip, const CLIPRDR_MONITOR_READY *event
     return rc ? rc : advertise(clip, 0);
 }
 
+static UINT request_clipboard(CliprdrClientContext *clip) {
+    Session *s = clip->custom;
+    if (!s->incoming || s->receiving)
+        return 0;
+    CLIPRDR_FORMAT_DATA_REQUEST request = {0};
+    request.common.msgType = CB_FORMAT_DATA_REQUEST;
+    request.requestedFormatId = s->incoming;
+    s->receiving = TRUE;
+    UINT rc = clip->ClientFormatDataRequest(clip, &request);
+    if (rc)
+        s->receiving = FALSE;
+    return rc;
+}
+
 static UINT formats(CliprdrClientContext *clip, const CLIPRDR_FORMAT_LIST *list) {
     Session *s = clip->custom;
-    EnterCriticalSection(&s->lock);
-    if (s->descriptor)
-        clear_file(s, 0);
-    LeaveCriticalSection(&s->lock);
     CLIPRDR_FORMAT_LIST_RESPONSE ack = {0};
     ack.common.msgType = CB_FORMAT_LIST_RESPONSE;
     ack.common.msgFlags = CB_RESPONSE_OK;
     UINT rc = clip->ClientFormatListResponse(clip, &ack);
     if (rc)
         return rc;
-    for (UINT32 i = 0; i < list->numFormats; i++) {
-        if (list->formats[i].formatId == CF_UNICODETEXT) {
-            CLIPRDR_FORMAT_DATA_REQUEST request = {0};
-            request.common.msgType = CB_FORMAT_DATA_REQUEST;
-            request.requestedFormatId = CF_UNICODETEXT;
-            return clip->ClientFormatDataRequest(clip, &request);
+    EnterCriticalSection(&s->lock);
+    clear_payload(s, 0);
+    s->superseded = s->receiving;
+    s->incoming = 0;
+    if (term_clipboard_active(s->output)) {
+        for (UINT32 i = 0; i < list->numFormats; i++) {
+            UINT32 id = list->formats[i].formatId;
+            if (id == CF_UNICODETEXT) {
+                s->incoming = id;
+                break;
+            }
+            if (id == CF_DIB || (id == CF_DIBV5 && !s->incoming))
+                s->incoming = id;
         }
     }
-    return 0;
+    rc = request_clipboard(clip);
+    LeaveCriticalSection(&s->lock);
+    return rc;
 }
 
 static UINT copied(CliprdrClientContext *clip, const CLIPRDR_FORMAT_DATA_RESPONSE *data) {
     Session *s = clip->custom;
-    if ((data->common.msgFlags & CB_RESPONSE_OK) && data->requestedFormatData &&
-        data->common.dataLen <= 2097152 && data->common.dataLen % 2 == 0)
-        term_clipboard(s->output, data->requestedFormatData, data->common.dataLen);
+    EnterCriticalSection(&s->lock);
+    UINT32 format = s->receiving ? s->incoming : 0;
+    s->receiving = FALSE;
+    if (s->superseded) {
+        s->superseded = FALSE;
+        UINT rc = request_clipboard(clip);
+        LeaveCriticalSection(&s->lock);
+        return rc;
+    }
+    s->incoming = 0;
+    LeaveCriticalSection(&s->lock);
+    if (format && term_clipboard_active(s->output)) {
+        if ((data->common.msgFlags & CB_RESPONSE_OK) && data->requestedFormatData)
+            term_clipboard(s->output, format != CF_UNICODETEXT, data->requestedFormatData, data->common.dataLen);
+        else
+            term_clipboard_failed(s->output);
+    }
     return 0;
 }
 
@@ -222,14 +282,10 @@ static UINT requested(CliprdrClientContext *clip, const CLIPRDR_FORMAT_DATA_REQU
     reply.common.msgType = CB_FORMAT_DATA_RESPONSE;
     reply.common.msgFlags = CB_RESPONSE_FAIL;
     EnterCriticalSection(&s->lock);
-    if (req->requestedFormatId == FILE_FORMAT && s->descriptor) {
-        reply.common.msgFlags = CB_RESPONSE_OK;
-        reply.common.dataLen = s->descriptor_length;
-        reply.requestedFormatData = s->descriptor;
-    } else if (req->requestedFormatId == CF_UNICODETEXT && s->text) {
+    if (req->requestedFormatId == s->format && s->payload) {
         reply.common.msgFlags = CB_RESPONSE_OK;
         reply.common.dataLen = s->length;
-        reply.requestedFormatData = s->text;
+        reply.requestedFormatData = s->payload;
     }
     UINT rc = clip->ClientFormatDataResponse(clip, &reply);
     LeaveCriticalSection(&s->lock);
@@ -239,95 +295,100 @@ static UINT requested(CliprdrClientContext *clip, const CLIPRDR_FORMAT_DATA_REQU
 static UINT acknowledged(CliprdrClientContext *clip, const CLIPRDR_FORMAT_LIST_RESPONSE *ack) {
     Session *s = clip->custom;
     EnterCriticalSection(&s->lock);
-    if (s->descriptor) {
-        if (ack->common.msgFlags & CB_RESPONSE_OK)
-            term_file_state(s->output, 1);
-        else
-            clear_file(s, 1);
+    if (s->pending_lists && --s->pending_lists == 0 && s->payload) {
+        if (ack->common.msgFlags & CB_RESPONSE_OK) {
+            if (s->format == FILE_FORMAT)
+                term_file_state(s->output, 1);
+            s->paste = s->paste_deadline != 0;
+            s->paste_deadline = 0;
+        } else {
+            clear_payload(s, 1);
+        }
     }
-    if (s->pending)
-        s->paste = (ack->common.msgFlags & CB_RESPONSE_OK) != 0;
-    s->pending = FALSE;
     LeaveCriticalSection(&s->lock);
     return 0;
 }
 
-static void clear_text(Session *s) {
-    if (s->text) {
-        SecureZeroMemory(s->text, s->length);
-        free(s->text);
-        s->text = NULL;
-        s->length = 0;
+void term_stop_sharing(Session *s, int revoke) {
+    EnterCriticalSection(&s->lock);
+    if (s->format == FILE_FORMAT) {
+        clear_payload(s, 0);
+        if (revoke && s->clipboard)
+            advertise(s->clipboard, 0);
     }
+    LeaveCriticalSection(&s->lock);
 }
 
-int term_upload(Session *s, const uint16_t *name, uint32_t units, uint64_t size) {
-    EnterCriticalSection(&s->lock);
-    if (!name) {
-        clear_file(s, 0);
-        LeaveCriticalSection(&s->lock);
-        if (s->clipboard)
-            return advertise(s->clipboard, 0) == 0;
+static int publish_clipboard(Session *s, UINT32 format, BYTE *data, UINT32 length, int paste) {
+    s->payload = data;
+    s->length = length;
+    s->format = format;
+    s->paste_deadline = paste ? GetTickCount64() + 3000 : 0;
+    if (advertise(s->clipboard, format) == 0)
         return 1;
-    }
+    clear_payload(s, 1);
+    return 0;
+}
+
+int term_upload(Session *s, const FileInfo *files, uint32_t count, int paste) {
+    EnterCriticalSection(&s->lock);
     if (!s->clipboard || !(s->file_flags & CB_STREAM_FILECLIP_ENABLED)) {
         LeaveCriticalSection(&s->lock);
         return -1;
     }
-    FILEDESCRIPTORW descriptor = {0};
-    if (!units || units >= sizeof(descriptor.cFileName) / sizeof(WCHAR) || s->descriptor || s->pending) {
-        LeaveCriticalSection(&s->lock);
-        return 0;
-    }
-    descriptor.dwFlags = FD_ATTRIBUTES | FD_FILESIZE | FD_PROGRESSUI;
-    descriptor.dwFileAttributes = FILE_ATTRIBUTE_NORMAL;
-    descriptor.nFileSizeHigh = (UINT32)(size >> 32);
-    descriptor.nFileSizeLow = (UINT32)size;
-    memcpy(descriptor.cFileName, name, units * sizeof(WCHAR));
+    FILEDESCRIPTORW *descriptors = calloc(count, sizeof(FILEDESCRIPTORW));
+    UINT64 *sizes = calloc(count, sizeof(UINT64));
     BYTE *data = NULL;
     UINT32 length = 0;
-    if (cliprdr_serialize_file_list_ex(s->file_flags, &descriptor, 1, &data, &length) != 0 || !data) {
+    UINT rc = ERROR_NOT_ENOUGH_MEMORY;
+    if (descriptors && sizes) {
+        for (uint32_t i = 0; i < count; i++) {
+            FILEDESCRIPTORW *d = &descriptors[i];
+            d->dwFlags = FD_ATTRIBUTES | FD_FILESIZE | FD_PROGRESSUI;
+            d->dwFileAttributes = FILE_ATTRIBUTE_NORMAL;
+            sizes[i] = files[i].size;
+            d->nFileSizeHigh = (UINT32)(sizes[i] >> 32);
+            d->nFileSizeLow = (UINT32)sizes[i];
+            memcpy(d->cFileName, files[i].name, sizeof(files[i].name));
+        }
+        rc = cliprdr_serialize_file_list_ex(s->file_flags, descriptors, count, &data, &length);
+    }
+    free(descriptors);
+    if (rc || !data) {
+        free(sizes);
         LeaveCriticalSection(&s->lock);
         return 0;
     }
-    clear_text(s);
-    s->paste = FALSE;
-    s->descriptor = data;
-    s->descriptor_length = length;
-    s->file_size = size;
+    clear_payload(s, 0);
+    s->file_count = count;
+    s->file_sizes = sizes;
+    int ok = publish_clipboard(s, FILE_FORMAT, data, length, paste);
     LeaveCriticalSection(&s->lock);
-    if (advertise(s->clipboard, FILE_FORMAT) != 0) {
-        EnterCriticalSection(&s->lock);
-        clear_file(s, 1);
-        LeaveCriticalSection(&s->lock);
-        return 0;
-    }
-    return 1;
+    return ok;
 }
 
 void term_paste_file(Session *s) {
     EnterCriticalSection(&s->lock);
-    if (s->descriptor)
+    if (s->format == FILE_FORMAT && !s->pending_lists)
         s->paste = TRUE;
     LeaveCriticalSection(&s->lock);
 }
 
-int term_paste(Session *s, const uint16_t *data, uint32_t units) {
-    if (!s->clipboard || units > 131073)
-        return 0;
-    BYTE *copy = malloc(units * 2);
+int term_paste(Session *s, int image, const uint8_t *data, uint32_t length) {
+    BYTE *copy = malloc(length);
     if (!copy)
         return 0;
-    memcpy(copy, data, units * 2);
     EnterCriticalSection(&s->lock);
-    clear_text(s);
-    if (s->descriptor)
-        clear_file(s, 0);
-    s->text = copy;
-    s->length = units * 2;
-    s->pending = TRUE;
+    if (!s->clipboard) {
+        free(copy);
+        LeaveCriticalSection(&s->lock);
+        return 0;
+    }
+    memcpy(copy, data, length);
+    clear_payload(s, 0);
+    int ok = publish_clipboard(s, image ? CF_DIB : CF_UNICODETEXT, copy, length, 1);
     LeaveCriticalSection(&s->lock);
-    return advertise(s->clipboard, CF_UNICODETEXT) == 0;
+    return ok;
 }
 
 extern void term_window(const void *, uint32_t, int, int, int32_t, int32_t, int, uint32_t, uint32_t, int);
@@ -463,8 +524,9 @@ static void disconnected(void *context, const ChannelDisconnectedEventArgs *e) {
         EnterCriticalSection(&s->lock);
         s->clipboard = NULL;
         s->file_flags = 0;
-        if (s->descriptor)
-            clear_file(s, 0);
+        s->incoming = s->pending_lists = 0;
+        s->receiving = s->superseded = FALSE;
+        clear_payload(s, 0);
         LeaveCriticalSection(&s->lock);
     } else {
         if (strcmp(e->name, RDPDR_SVC_CHANNEL_NAME) == 0) {
@@ -819,8 +881,7 @@ void term_close(Session *s) {
     rdpContext *ctx = &s->client.context;
     if (s->active)
         freerdp_disconnect(ctx->instance);
-    clear_text(s);
-    free(s->descriptor);
+    clear_payload(s, 0);
     region16_uninit(&s->dirty);
     DeleteCriticalSection(&s->lock);
     freerdp_client_context_free(ctx);
@@ -933,9 +994,14 @@ int term_step(Session *s) {
             return -1;
     }
     EnterCriticalSection(&s->lock);
+    if (s->paste_deadline && GetTickCount64() >= s->paste_deadline)
+        clear_payload(s, 1);
+    BOOL waiting = s->paste_deadline != 0;
     BOOL paste = s->paste;
     s->paste = FALSE;
     LeaveCriticalSection(&s->lock);
+    if (waiting)
+        return 2;
     if (paste && !(term_key(s, 29, 1, 0) && term_key(s, 47, 1, 0) &&
                    term_key(s, 47, 0, 0) && term_key(s, 29, 0, 0)))
         return -1;

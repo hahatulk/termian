@@ -49,19 +49,21 @@ Before an elevated write, Termian checks the original content and stores a mode 
 
 ### Remote Desktop
 
-In Vaults > Hosts, click New Host and choose RDP or VNC. To change the protocol of a saved host, open its editor and select SSH, RDP or VNC above the address. Enter the address and credentials. RDP defaults to port 3389 and VNC to 5900. Click the saved host card to connect in a viewer window. For RDP, expand Advanced to choose the display mode and audio output. Text clipboard sharing is off by default. Turn it on to paste local text or receive copied remote text. Click Connect to start the session. Connection errors appear above Connect. For encrypted VNC, select direct TLS or VeNCrypt 0.2 with X509None, X509Vnc or X509Plain. Termian checks the certificate and hostname. Use an SSH tunnel for unencrypted VNC.
+In Vaults > Hosts, click New Host and choose RDP or VNC. To change the protocol of a saved host, open its editor and select SSH, RDP or VNC above the address. Enter the address and credentials. RDP defaults to port 3389 and VNC to 5900. Click the saved host card to connect in a viewer window. For RDP, expand Advanced to choose the display mode and audio output. RDP shares the clipboard by default. To turn it off for a session, clear Share clipboard in Advanced before clicking Connect. VNC shares only text and starts with sharing off. Click Connect to start the session. Connection errors appear above Connect. For encrypted VNC, select direct TLS or VeNCrypt 0.2 with X509None, X509Vnc or X509Plain. Termian checks the certificate and hostname. Use an SSH tunnel for unencrypted VNC.
 
 In the RDP host editor, choose Resolution below Port. Select a fixed size or choose Custom and enter the width and height in pixels. Termian saves this size for the host and requests it for each logical monitor. New hosts and hosts without a saved resolution use Full HD (1920 × 1080). Physical displays use their local dimensions.
 
 For a desktop with one logical monitor, choose Auto to request the window size in pixels. If the server supports display control, Termian adjusts the remote resolution when you resize the window or open the on-screen keyboard. Otherwise, the viewer scales the desktop to fit. Auto is unavailable for RemoteApp.
 
-Termian uses the FreeRDP 3.35.0 client library. Click an RDP host or Connect to open a full-screen session in Termian. Press Esc to cancel while connecting. Certificate prompts appear in the session window. Use Ctrl+Alt+Enter (Control+Option+Return on macOS) to switch between full screen and a window. Windowed mode shows the disconnect and input recording controls.
+Termian uses the FreeRDP 3.35.0 client library. Click an RDP host or Connect to open a full-screen session in Termian. Press Esc to cancel while connecting. Certificate prompts appear in the session window. Use Ctrl+Alt+Enter (Control+Option+Return on macOS) to switch between full screen and a window. Click Disconnect at the left of the RDP toolbar to close just that session in either mode. Input recording controls are available in windowed mode.
 
 Open another RDP host from the Hosts list to keep both sessions running. Click "Combine windows" in any RDP window to see all live desktops in an even grid. Click "Focus" on a tile to control that desktop in the whole window. "Back to grid" restores the layout. These controls scale the image locally without changing the remote resolution. "Separate windows" returns each session to its own window without reconnecting.
 
 In RDP and VNC, use the top bar to switch between local characters (Mac characters on macOS) and Direct keys. In Direct keys mode, Termian sends key presses and releases, including Shift. The remote keyboard layout determines which characters appear. Choose On-screen keyboard for a Windows keyboard with a number pad. Click one or more modifier keys, then click the other key in the shortcut. Click a selected modifier again to release it. A green dot inside Caps or Num indicates that Caps Lock or Num Lock is on. RDP also updates these indicators from the server. In VNC they track toggles sent from the viewer.
 
-To upload a file over RDP, click Upload file and choose a file. Open the destination folder in Windows Explorer and click Paste file. After the copy finishes, click Stop sharing. The remote computer can read the selected file until you stop sharing or disconnect. This requires file clipboard redirection on the server. You can leave text clipboard sharing off.
+In the active RDP desktop, Ctrl+C copies text or an image to your device. Ctrl+V pastes text, an image or up to 128 local files from your device into Windows. On macOS, Command+C and Command+V work too. Both keyboard modes use the local clipboard only when you paste into Windows. For files, open the destination folder in Windows Explorer before pasting. Use folder sharing for directories.
+
+To upload a file over RDP, click Upload file and choose a file. Open the destination folder in Windows Explorer and click Paste file. After the copy finishes, click Stop sharing. The remote computer can read files you paste or upload until you click Stop sharing, replace the shared clipboard contents or disconnect. The server must allow file clipboard redirection. Upload file works even with Share clipboard off.
 
 To reuse RDP credentials, open Keychain, click the arrow next to KEY and choose New Identity > RDP. Enter the username, optional domain and password. In the host editor, click Username under Credentials to see RDP identities. Type a label or username to filter the list. Click the selected identity to replace it or click the cross to enter credentials manually. SSH hosts show only SSH identities.
 
@@ -113,7 +115,7 @@ Use Preview masked message to inspect the question and any terminal selection as
 
 Download a package from [GitHub Releases](https://github.com/hahatulk/termian/releases):
 
-- macOS Apple Silicon: `.dmg`.
+- macOS Apple Silicon: `.dmg`. The app includes the RDP libraries and needs no Homebrew packages at runtime.
 - Windows x64: `-setup.exe` or the portable `.exe`.
 - Android 8 or later: `.apk`.
 
@@ -129,7 +131,7 @@ Install the FreeRDP build dependencies before building the viewer:
 - Ubuntu: `sudo apt install libasound2-dev libssl-dev libkrb5-dev libjson-c-dev libusb-1.0-0-dev libicu-dev zlib1g-dev pkg-config`.
 - Windows x64: set `VCPKG_ROOT` to the vcpkg installation directory and run `vcpkg install --triplet x64-windows-static-md openssl zlib json-c libusb`.
 
-The CMake command downloads the pinned FreeRDP source archive, verifies its SHA-256 digest and installs the libraries under `target/freerdp`. Run it once per checkout, after changing the FreeRDP version or if `target/freerdp/include/urbdrc` is missing.
+The CMake command downloads the pinned FreeRDP source archive, verifies its SHA-256 digest and installs the libraries under `target/freerdp`. Run it once per checkout, after changes to `remote-desktop/freerdp.cmake` or if `target/freerdp/include/urbdrc` is missing.
 
 ```bash
 git clone https://github.com/hahatulk/termian.git

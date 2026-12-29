@@ -9,6 +9,7 @@ pub use windows::Viewer;
 use crate::language::text as tr;
 use crate::{
     certificate::Prompt,
+    clipboard::{self, Content},
     monitors::Layout,
     profile::{Profile, Protocol},
     rdp, vnc_session,
@@ -41,7 +42,8 @@ pub enum Input {
     },
     Touch(u64, TouchPhase, u16, u16),
     Text(String),
-    Clipboard(String),
+    Clipboard(Content),
+    PasteFiles(Vec<std::path::PathBuf>),
     Upload(Option<std::path::PathBuf>),
     ShareFolder(Option<std::path::PathBuf>),
     Usb(rdp::usb::Request),
@@ -62,7 +64,9 @@ pub enum Transfer {
 struct Display {
     status: String,
     frame: Option<Frame>,
-    clipboard: Option<String>,
+    clipboard: Option<Content>,
+    clipboard_active: bool,
+    clipboard_failed: bool,
     transfer: Transfer,
     folder: Option<std::path::PathBuf>,
     folder_pending: bool,
@@ -143,11 +147,19 @@ impl Output {
         self.display.lock().unwrap().frame = Some(Frame::Desktop { size, patches });
         self.ctx.request_repaint_of(egui::ViewportId::ROOT);
     }
-    pub fn clipboard(&self, text: String) {
-        if text.len() <= 1024 * 1024 {
-            self.display.lock().unwrap().clipboard = Some(text);
-            self.ctx.request_repaint_of(egui::ViewportId::ROOT);
-        }
+    pub fn clipboard_active(&self) -> bool {
+        self.display.lock().unwrap().clipboard_active
+    }
+    pub fn clipboard(&self, content: Content) {
+        let mut display = self.display.lock().unwrap();
+        display.clipboard = Some(content);
+        display.clipboard_failed = false;
+        drop(display);
+        self.ctx.request_repaint_of(egui::ViewportId::ROOT);
+    }
+    pub fn clipboard_failed(&self) {
+        self.display.lock().unwrap().clipboard_failed = true;
+        self.ctx.request_repaint_of(egui::ViewportId::ROOT);
     }
 }
 
@@ -162,7 +174,7 @@ struct InputMacro {
 impl InputMacro {
     fn record(&mut self, event: &Input) {
         let Some(started) = self.recording else { return };
-        if matches!(event, Input::Clipboard(_) | Input::Upload(_) | Input::ShareFolder(_) | Input::Usb(_) | Input::PasteFile | Input::Touch(..) | Input::Resize(..))
+        if matches!(event, Input::Clipboard(_) | Input::PasteFiles(_) | Input::Upload(_) | Input::ShareFolder(_) | Input::Usb(_) | Input::PasteFile | Input::Touch(..) | Input::Resize(..))
             || matches!(event, Input::Text(text) if text.len() > 4096)
         {
             return;
@@ -233,7 +245,8 @@ mod tests {
             recording: Some(start),
             ..Default::default()
         };
-        recording.record(&Input::Clipboard("not recorded".into()));
+        recording.record(&Input::Clipboard(Content::Text("not recorded".into())));
+        recording.record(&Input::PasteFiles(vec!["example.txt".into()]));
         recording.record(&Input::Upload(Some("example.txt".into())));
         recording.record(&Input::Upload(None));
         recording.record(&Input::PasteFile);
@@ -280,6 +293,8 @@ struct Session {
     held: BTreeMap<u16, u32>,
     latched: BTreeSet<u16>,
     direct: bool,
+    rdp_clipboard: bool,
+    paste_key_down: bool,
     show_keyboard: bool,
     usb_open: bool,
     buttons: u8,
@@ -308,6 +323,7 @@ impl Session {
         ctx: &Context,
     ) -> std::io::Result<Self> {
         let requested_size = (p.width, p.height);
+        let rdp_clipboard = p.protocol == Protocol::Rdp && p.clipboard;
         let (tx, rx) = mpsc::channel(256);
         let (cancel, stopped) = oneshot::channel();
         let output = Output {
@@ -359,6 +375,8 @@ impl Session {
             held: Default::default(),
             latched: Default::default(),
             direct: false,
+            rdp_clipboard,
+            paste_key_down: false,
             show_keyboard: false,
             usb_open: false,
             buttons: 0,
@@ -392,6 +410,7 @@ impl Session {
     }
     fn release(&mut self) {
         self.latched.clear();
+        self.paste_key_down = false;
         for (scan, symbol) in std::mem::take(&mut self.held) {
             self.send(Input::Key {
                 scan,
@@ -490,50 +509,61 @@ impl Session {
         }
     }
 
-    fn toolbar(&mut self, ui: &mut egui::Ui, rdp: bool) {
+    fn toolbar(&mut self, ui: &mut egui::Ui, rdp: bool) -> bool {
         ui.memory_mut(|memory| memory.stop_text_input());
+        let mut disconnect = false;
+        let replaying = self.input_macro.replay.is_some();
         egui::Frame::none()
             .fill(crate::desktop_style::color(crate::theme::SIDEBAR))
             .inner_margin(6.)
             .show(ui, |ui| {
                 ui.set_min_width(ui.available_width());
-                ui.add_enabled_ui(self.input_macro.replay.is_none(), |ui| {
-                    ui.horizontal_wrapped(|ui| {
-                        if rdp {
-                            self.upload_controls(ui);
-                            ui.separator();
-                            self.folder_controls(ui);
-                            ui.separator();
-                            if ui.selectable_label(self.usb_open, tr("USB devices")).clicked() {
-                                self.release();
-                                self.usb_open = !self.usb_open;
-                                if self.usb_open {
-                                    self.request_usb(rdp::usb::Request::Refresh);
-                                }
-                            }
-                            ui.separator();
-                        }
-                        if ui.toggle_value(&mut self.show_keyboard, tr("On-screen keyboard")).clicked() {
-                            self.release();
+                ui.horizontal_wrapped(|ui| {
+                    if rdp {
+                        disconnect = ui.button(tr("Disconnect")).clicked();
+                        ui.separator();
+                    }
+                    if replaying {
+                        ui.disable();
+                    }
+                    if rdp {
+                        self.upload_controls(ui);
+                        if self.output.display.lock().unwrap().clipboard_failed {
+                            ui.colored_label(ui.visuals().error_fg_color, tr("Clipboard unavailable"));
                         }
                         ui.separator();
-                        let text = if cfg!(target_os = "macos") { "Mac characters" } else { "Local characters" };
-                        if ui.selectable_value(&mut self.direct, false, tr(text)).changed() {
+                        self.folder_controls(ui);
+                        ui.separator();
+                        if ui.selectable_label(self.usb_open, tr("USB devices")).clicked() {
                             self.release();
+                            self.usb_open = !self.usb_open;
+                            if self.usb_open {
+                                self.request_usb(rdp::usb::Request::Refresh);
+                            }
                         }
-                        if ui.selectable_value(&mut self.direct, true, tr("Direct keys"))
-                            .on_hover_text(tr("Send key presses including Shift using the remote keyboard layout."))
-                            .changed()
-                        {
-                            self.release();
-                        }
-                    });
-                    if self.show_keyboard {
-                        ui.add_space(4.);
-                        self.keyboard(ui);
+                        ui.separator();
+                    }
+                    if ui.toggle_value(&mut self.show_keyboard, tr("On-screen keyboard")).clicked() {
+                        self.release();
+                    }
+                    ui.separator();
+                    let text = if cfg!(target_os = "macos") { "Mac characters" } else { "Local characters" };
+                    if ui.selectable_value(&mut self.direct, false, tr(text)).changed() {
+                        self.release();
+                    }
+                    if ui.selectable_value(&mut self.direct, true, tr("Direct keys"))
+                        .on_hover_text(tr("Send key presses including Shift using the remote keyboard layout."))
+                        .changed()
+                    {
+                        self.release();
                     }
                 });
+                if self.show_keyboard {
+                    ui.add_space(4.);
+                    ui.add_enabled_ui(!replaying, |ui| self.keyboard(ui));
+                }
             });
+        disconnect
     }
 
     fn request_usb(&mut self, request: rdp::usb::Request) {
@@ -653,6 +683,15 @@ impl Session {
         }
     }
 
+    fn paste(&mut self, text: Option<String>) {
+        self.release();
+        self.output.display.lock().unwrap().clipboard_failed = false;
+        match clipboard::read(text) {
+            Some(input) => self.send(input),
+            None => self.output.clipboard_failed(),
+        }
+    }
+
     fn resize(&mut self, ui: &egui::Ui) {
         let Some(size) = desktop_size(ui.available_size(), ui.ctx().pixels_per_point()) else {
             self.pending_size = None;
@@ -714,7 +753,7 @@ impl Session {
                 ((point.y - rect.top()) / zoom).clamp(0.0, (h - 1) as f32) as u16,
             )
         };
-        let (events, mods, focused) = ui.input(|i| (i.events.clone(), i.modifiers, i.focused));
+        let (events, mut mods, focused) = ui.input(|i| (i.events.clone(), i.modifiers, i.focused));
         if self.input_macro.replay.is_some() {
             self.replay_macro(ui.ctx(), [w, h], &events, focused);
             return;
@@ -790,17 +829,21 @@ impl Session {
                 Event::Text(s) | Event::Ime(egui::ImeEvent::Commit(s)) => self.send_text(s),
                 Event::Copy => self.shortcut(46, b'c'.into()),
                 Event::Cut => self.shortcut(45, b'x'.into()),
-                Event::Paste(_) if self.output.display.lock().unwrap().transfer == Transfer::Ready => {
-                    self.release();
-                    self.send(Input::PasteFile);
+                Event::Paste(s) if self.rdp_clipboard => {
+                    self.paste(Some(s));
+                    self.paste_key_down = true;
                 }
-                Event::Paste(_) if self.direct => self.shortcut(47, b'v'.into()),
+                Event::Paste(_) if self.direct || p.protocol == Protocol::Rdp => self.shortcut(47, b'v'.into()),
                 Event::Paste(s) if p.clipboard && s.len() <= 65536 => {
                     self.release();
-                    self.send(Input::Clipboard(s));
+                    self.send(Input::Clipboard(Content::Text(s)));
                 }
                 _ => {}
             }
+        }
+        if self.rdp_clipboard {
+            mods.ctrl &= self.held.contains_key(&29);
+            mods.mac_cmd &= self.held.contains_key(&0x15b);
         }
         if self.direct || mods.ctrl || mods.mac_cmd || self.buttons != 0 {
             self.modifiers(mods);

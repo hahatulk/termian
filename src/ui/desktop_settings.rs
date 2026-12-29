@@ -90,6 +90,7 @@ fn rdp_account(username: &str, domain: &str) -> Result<(String, String), String>
 impl SessionSettings {
     pub fn for_host(host: &Host) -> Self {
         let mut settings = Self::default();
+        settings.profile.clipboard = matches!(host.settings.desktop, Some(Desktop::Rdp { .. }));
         if let Some(Desktop::Rdp { resolution: Some(Resolution::Fixed(size)), .. }) = &host.settings.desktop {
             if !RESOLUTIONS.iter().any(|(preset, _)| *preset == Some(Resolution::Fixed(*size))) {
                 settings.edit_resolution(*size);
@@ -413,8 +414,10 @@ impl Shell {
         if !s.expanded {
             return fields;
         }
-        fields = fields.child(switch("Share text clipboard", p.clipboard, cx, |s| s.profile.clipboard ^= true));
-        if !matches!(editor.host.settings.desktop, Some(Desktop::Rdp { .. })) {
+        let rdp = matches!(editor.host.settings.desktop, Some(Desktop::Rdp { .. }));
+        let clipboard_label = if rdp { "Share clipboard" } else { "Share text clipboard" };
+        fields = fields.child(switch(clipboard_label, p.clipboard, cx, |s| s.profile.clipboard ^= true));
+        if !rdp {
             return fields;
         }
         fields = fields.child(switch("RemoteApp", p.remote_app.enabled, cx, |s| {
@@ -660,8 +663,7 @@ mod tests {
         host.username = Some("Тест".into());
         host.password = Some("тест".into());
         host.settings.desktop = Some(Desktop::Rdp { domain: "LAB".into(), resolution: Some(Resolution::Fixed((1440, 900))) });
-        let mut settings = SessionSettings::default();
-        settings.profile.clipboard = true;
+        let mut settings = SessionSettings::for_host(&host);
         let data = serde_json::to_vec(&settings.request(&host, &Vault::default()).unwrap()).unwrap();
         let request: DesktopRequest = serde_json::from_slice(&data).unwrap();
         let p = request.profile;
@@ -670,7 +672,10 @@ mod tests {
         assert_eq!(p.domain, "LAB");
         assert_eq!(p.user, "Тест");
         assert_eq!((p.width, p.height), (1440, 900));
-        let from_card = SessionSettings::default().request(&host, &Vault::default()).unwrap().profile;
+        settings.profile.clipboard = false;
+        assert!(!settings.request(&host, &Vault::default()).unwrap().profile.clipboard);
+        let from_card = SessionSettings::for_host(&host).request(&host, &Vault::default()).unwrap().profile;
+        assert!(from_card.clipboard);
         assert_eq!((from_card.width, from_card.height), (1440, 900));
 
         settings.edit_resolution((1728, 1117));
@@ -690,7 +695,7 @@ mod tests {
         auto.count = "2".into();
         assert!(!auto.request(&host, &Vault::default()).unwrap().profile.dynamic_resolution());
         host.settings.desktop = Some(Desktop::Vnc(VncTransport::Tls));
-        let p = SessionSettings::default().request(&host, &Vault::default()).unwrap().profile;
+        let p = SessionSettings::for_host(&host).request(&host, &Vault::default()).unwrap().profile;
         assert!(p.protocol == Protocol::Vnc && p.vnc_transport == VncTransport::Tls);
         assert_eq!(p.port, 5900);
         assert!(!p.clipboard);

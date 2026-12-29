@@ -1,5 +1,6 @@
 use super::{desktop_size, Frame, Session, Texture};
 use crate::{
+    clipboard::Content,
     desktop_style::color,
     gateway_credentials,
     language::text as tr,
@@ -24,7 +25,7 @@ struct Desktop {
     profile: Profile,
     session: Session,
     status: String,
-    clipboard: Option<String>,
+    clipboard: Option<Content>,
     closed: bool,
     error: Option<String>,
 }
@@ -153,10 +154,20 @@ impl Desktop {
             return;
         }
         let rdp = self.profile.protocol == Protocol::Rdp;
+        let disconnect_in_toolbar = rdp && self.session.texture.is_some();
         let fullscreen = rdp && ctx.input(|i| i.viewport().fullscreen.unwrap_or(false));
-        if ctx.input(|i| i.focused) {
-            if let Some(text) = self.clipboard.take() {
-                ctx.copy_text(text);
+        let focused = ctx.input(|i| i.focused);
+        self.session.output.display.lock().unwrap().clipboard_active =
+            focused && self.session.rdp_clipboard && self.session.texture.is_some();
+        if focused {
+            match self.clipboard.take() {
+                Some(Content::Text(text)) => ctx.copy_text(text),
+                Some(Content::Image(image)) => {
+                    if arboard::Clipboard::new().and_then(|mut c| c.set_image(image)).is_err() {
+                        self.session.output.clipboard_failed();
+                    }
+                }
+                None => {}
             }
         }
         if rdp && toggle_fullscreen(ctx) {
@@ -178,7 +189,7 @@ impl Desktop {
                     if ui.button(tr(button)).clicked() {
                         *next = View::Grid;
                     }
-                    if ui.button(tr("Disconnect")).clicked() {
+                    if !disconnect_in_toolbar && ui.button(tr("Disconnect")).clicked() {
                         self.closed = true;
                     }
                     ui.add(egui::Label::new(&self.label).truncate())
@@ -188,12 +199,14 @@ impl Desktop {
             if self.closed || *next != view || self.certificate(ui) {
                 return;
             }
-            if self.session.texture.is_some() {
-                self.session.toolbar(ui, rdp);
+            if self.session.texture.is_some() && self.session.toolbar(ui, rdp) {
+                self.session.release();
+                self.closed = true;
+                return;
             }
             if !fullscreen {
                 ui.horizontal(|ui| {
-                    if !multiple && ui.button(tr("Disconnect")).clicked() {
+                    if !multiple && !disconnect_in_toolbar && ui.button(tr("Disconnect")).clicked() {
                         self.closed = true;
                     }
                     ui.label(&self.profile.host);
@@ -314,6 +327,7 @@ impl Viewer {
     fn change_view(&mut self, view: View, ctx: &Context) {
         for desktop in &mut self.desktops {
             let session = &mut desktop.session;
+            session.output.display.lock().unwrap().clipboard_active = false;
             session.stop_macro_replay();
             session.input_macro.recording = None;
             session.usb_open = false;

@@ -198,6 +198,28 @@ impl Session {
         } else {
             logical
         };
+        if self.rdp_clipboard {
+            if wanted == Key::V {
+                let was_down = self.paste_key_down;
+                self.paste_key_down = pressed;
+                if !pressed && !was_down && mods.command {
+                    self.paste(None);
+                    return;
+                }
+            }
+            if pressed && !mods.alt && !mods.shift && (mods.ctrl || mods.mac_cmd || self.latched_ctrl()) {
+                match wanted {
+                    Key::V => {
+                        self.paste(None);
+                        self.paste_key_down = true;
+                        return;
+                    }
+                    Key::C => return self.shortcut(46, b'c'.into()),
+                    Key::X => return self.shortcut(45, b'x'.into()),
+                    _ => {}
+                }
+            }
+        }
         let Some(cap) = ROWS
             .iter()
             .flat_map(|row| row.iter())
@@ -234,7 +256,15 @@ impl Session {
         self.key(29, 0xffe3, false);
     }
 
+    fn latched_ctrl(&self) -> bool {
+        self.latched.len() == 1 && (self.latched.contains(&29) || self.latched.contains(&0x11d))
+    }
+
     fn tap(&mut self, cap: Cap) {
+        if self.rdp_clipboard && cap.key == Some(Key::V) && self.latched_ctrl() {
+            self.paste(None);
+            return;
+        }
         if modifier(cap.scan) {
             let on = self.latched.insert(cap.scan);
             if !on {

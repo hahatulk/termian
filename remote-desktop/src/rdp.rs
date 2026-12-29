@@ -2,6 +2,7 @@ mod remote_app;
 pub mod usb;
 
 use crate::{
+    clipboard::Content,
     monitors::{Layout, Monitor},
     profile::{AudioMode, GatewayMode, Profile},
     viewer::{Input, Output, Patch, Transfer},
@@ -62,7 +63,7 @@ struct Callbacks {
     app: Option<Mutex<remote_app::Canvas>>,
     received: AtomicBool,
     error: Mutex<Option<String>>,
-    file: Mutex<Option<std::fs::File>>,
+    files: Mutex<Vec<std::fs::File>>,
 }
 
 unsafe extern "C" {
@@ -86,8 +87,9 @@ unsafe extern "C" {
     fn term_touch(session: *mut c_void, id: i32, phase: u32, x: u16, y: u16) -> c_int;
     fn term_paste_file(session: *mut c_void);
     fn term_share_folder(session: *mut c_void, path: *const c_char) -> c_int;
-    fn term_upload(session: *mut c_void, name: *const u16, units: u32, size: u64) -> c_int;
-    fn term_paste(session: *mut c_void, data: *const u16, units: u32) -> c_int;
+    fn term_stop_sharing(session: *mut c_void, revoke: c_int);
+    fn term_upload(session: *mut c_void, files: *const FileInfo, count: u32, paste: c_int) -> c_int;
+    fn term_paste(session: *mut c_void, image: c_int, data: *const u8, length: u32) -> c_int;
 }
 
 struct Session(*mut c_void);
@@ -283,7 +285,7 @@ unsafe extern "C" fn term_frame(
 #[no_mangle]
 extern "C" fn term_file_state(output: &Callbacks, state: c_int) {
     if state != 1 {
-        output.file.lock().unwrap().take();
+        output.files.lock().unwrap().clear();
     }
     output.out.transfer(match state {
         0 => Transfer::Idle,
@@ -293,26 +295,52 @@ extern "C" fn term_file_state(output: &Callbacks, state: c_int) {
 }
 
 #[no_mangle]
-unsafe extern "C" fn term_file_read(output: &Callbacks, offset: u64, data: *mut u8, count: u32) -> c_int {
-    let mut guard = output.file.lock().unwrap();
-    let Some(file) = guard.as_mut() else { return 0 };
+unsafe extern "C" fn term_file_read(
+    output: &Callbacks,
+    index: u32,
+    offset: u64,
+    data: *mut u8,
+    count: u32,
+) -> c_int {
+    let mut files = output.files.lock().unwrap();
+    let Some(file) = files.get_mut(index as usize) else { return 0 };
     let bytes = std::slice::from_raw_parts_mut(data, count as usize);
     file.seek(SeekFrom::Start(offset)).and_then(|_| file.read_exact(bytes)).is_ok().into()
 }
 
-fn upload(session: &Session, output: &Callbacks, path: &std::path::Path) -> Result<()> {
-    let name = path.file_name().and_then(|n| n.to_str()).context("Invalid filename")?;
-    ensure!(!name.contains(['\\', ':', '*', '?', '"', '<', '>', '|']), "Invalid Windows filename");
-    let name: Vec<_> = name.encode_utf16().collect();
-    ensure!(name.len() <= 255 && path.is_file(), "Select a regular file");
-    let file = std::fs::File::open(path)?;
-    let metadata = file.metadata()?;
-    ensure!(metadata.is_file(), "Select a regular file");
-    *output.file.lock().unwrap() = Some(file);
-    match unsafe { term_upload(session.0, name.as_ptr(), name.len() as u32, metadata.len()) } {
+#[repr(C)]
+struct FileInfo {
+    size: u64,
+    name: [u16; 256],
+}
+
+fn upload(session: &Session, output: &Callbacks, paths: &[std::path::PathBuf], paste: bool) -> Result<()> {
+    ensure!(!paths.is_empty() && paths.len() <= 128, "Invalid file count");
+    let mut files = Vec::with_capacity(paths.len());
+    let mut info = Vec::with_capacity(paths.len());
+    for path in paths {
+        let name = path.file_name().and_then(|n| n.to_str()).context("Invalid filename")?;
+        ensure!(!name.contains(['\\', ':', '*', '?', '"', '<', '>', '|']), "Invalid Windows filename");
+        let name: Vec<_> = name.encode_utf16().collect();
+        ensure!(name.len() <= 255 && path.is_file(), "Select a regular file");
+        if paste {
+            ensure!(path.is_absolute() && !path.is_symlink(), "Select a regular file");
+        }
+        let file = std::fs::File::open(path)?;
+        let metadata = file.metadata()?;
+        ensure!(metadata.is_file(), "Select a regular file");
+        let mut item = FileInfo { size: metadata.len(), name: [0; 256] };
+        item.name[..name.len()].copy_from_slice(&name);
+        info.push(item);
+        files.push(file);
+    }
+    unsafe { term_stop_sharing(session.0, 0) };
+    *output.files.lock().unwrap() = files;
+    output.out.transfer(Transfer::Waiting);
+    match unsafe { term_upload(session.0, info.as_ptr(), info.len() as u32, paste.into()) } {
         1 => (),
         -1 => {
-            output.file.lock().unwrap().take();
+            output.files.lock().unwrap().clear();
             output.out.transfer(Transfer::Unavailable);
         }
         _ => term_file_state(output, -1),
@@ -321,18 +349,24 @@ fn upload(session: &Session, output: &Callbacks, path: &std::path::Path) -> Resu
 }
 
 #[no_mangle]
-unsafe extern "C" fn term_clipboard(output: &Callbacks, data: *const u8, len: usize) {
-    if !output.profile.clipboard {
+extern "C" fn term_clipboard_active(output: &Callbacks) -> c_int {
+    (output.profile.clipboard && output.out.clipboard_active()).into()
+}
+
+#[no_mangle]
+extern "C" fn term_clipboard_failed(output: &Callbacks) {
+    output.out.clipboard_failed();
+}
+
+#[no_mangle]
+unsafe extern "C" fn term_clipboard(output: &Callbacks, image: c_int, data: *const u8, len: usize) {
+    if term_clipboard_active(output) == 0 {
         return;
     }
     let bytes = std::slice::from_raw_parts(data, len);
-    let units: Vec<_> = bytes
-        .chunks_exact(2)
-        .map(|pair| u16::from_le_bytes([pair[0], pair[1]]))
-        .take_while(|&unit| unit != 0)
-        .collect();
-    if let Ok(text) = String::from_utf16(&units) {
-        output.out.clipboard(text);
+    match Content::decode(image != 0, bytes) {
+        Some(content) => output.out.clipboard(content),
+        None => output.out.clipboard_failed(),
     }
 }
 
@@ -479,10 +513,6 @@ impl Session {
                     };
                     term_touch(s, id as i32, flag, x, y)
                 }
-                Input::Clipboard(text) if p.clipboard => {
-                    let data = Zeroizing::new(text.encode_utf16().chain([0]).collect::<Vec<_>>());
-                    term_paste(s, data.as_ptr(), data.len().try_into()?)
-                }
                 _ => 1,
             }
         };
@@ -516,7 +546,7 @@ pub async fn run(
             profile: p,
             received: AtomicBool::new(false),
             error: Mutex::new(None),
-            file: Mutex::new(None),
+            files: Mutex::new(Vec::new()),
         };
         let ptr = unsafe { term_new(std::ptr::from_ref(&output).cast()) };
         ensure!(!ptr.is_null(), "Could not initialize FreeRDP");
@@ -544,14 +574,30 @@ pub async fn run(
                         output.out.folder_changed(folder.clone(), result != 1);
                     }
                     Ok(Input::Upload(Some(path))) => {
-                        if upload(&session, &output, &path).is_err() {
+                        if upload(&session, &output, &[path], false).is_err() {
                             output.out.transfer(Transfer::Failed);
                         }
                     }
-                    Ok(Input::PasteFile) => unsafe { term_paste_file(session.0) },
-                    Ok(Input::Upload(None)) => unsafe {
-                        term_upload(session.0, std::ptr::null(), 0, 0);
-                    },
+                    Ok(Input::PasteFiles(paths)) if output.profile.clipboard => {
+                        if upload(&session, &output, &paths, true).is_err() {
+                            output.out.clipboard_failed();
+                        }
+                        break;
+                    }
+                    Ok(Input::Clipboard(content)) if output.profile.clipboard => {
+                        let image = matches!(content, Content::Image(_));
+                        if !content.encode().is_some_and(|bytes| unsafe {
+                            term_paste(ptr, image.into(), bytes.as_ptr(), bytes.len() as u32) != 0
+                        }) {
+                            output.out.clipboard_failed();
+                        }
+                        break;
+                    }
+                    Ok(Input::PasteFile) => {
+                        unsafe { term_paste_file(ptr) };
+                        break;
+                    }
+                    Ok(Input::Upload(None)) => unsafe { term_stop_sharing(ptr, 1) },
                     Ok(event) => session.send(event, &output.profile)?,
                     Err(TryRecvError::Disconnected) => return Ok(()),
                     Err(TryRecvError::Empty) => break,
@@ -563,10 +609,14 @@ pub async fn run(
                     output.out.frame(canvas.render());
                 }
             }
-            match unsafe { term_step(ptr) } {
-                1 => (),
-                0 if output.received.load(Ordering::Relaxed) => return Ok(()),
-                _ => return Err(output.failure(&session)),
+            loop {
+                match unsafe { term_step(ptr) } {
+                    1 => break,
+                    2 if input.is_closed() => return Ok(()),
+                    2 => continue,
+                    0 if output.received.load(Ordering::Relaxed) => return Ok(()),
+                    _ => return Err(output.failure(&session)),
+                }
             }
         }
     })

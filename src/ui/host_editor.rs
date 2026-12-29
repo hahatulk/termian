@@ -658,12 +658,12 @@ impl Shell {
                         if editor.host.port == Some(default_port) {
                             editor.port.clear();
                         }
-                        editor.desktop = SessionSettings::default();
                         editor.host.settings.desktop = match name {
                             "RDP" => Some(Desktop::Rdp { domain: String::new(), resolution: None }),
                             "VNC" => Some(Desktop::Vnc(VncTransport::Unencrypted)),
                             _ => None,
                         };
+                        editor.desktop = SessionSettings::for_host(&editor.host);
                         editor.host.key = None;
                         editor.host.identity = shell.vault.host_identity(&editor.host).map(|identity| identity.id);
                         editor.field = Field::Address;

@@ -1,4 +1,5 @@
 use crate::{
+    clipboard::Content,
     profile::{Profile, VncTransport},
     viewer::{Input, Output},
 };
@@ -234,7 +235,7 @@ pub async fn run(
                     }
                     dirty=true;
                 }
-                VncEvent::Text(s) if p.clipboard=>out.clipboard(s),
+                VncEvent::Text(s) if p.clipboard && s.len() <= 1024 * 1024=>out.clipboard(Content::Text(s)),
                 VncEvent::Error(s)=>bail!("{s}"),
                 _=>{}
             },
@@ -251,7 +252,7 @@ pub async fn run(
                         vnc.input(X11Event::PointerEvent((x,y,buttons).into())).await?;
                     }
                     Some(Input::Key{symbol,down,..}) if symbol!=0=>vnc.input(X11Event::KeyEvent((symbol,down).into())).await?,
-                    Some(Input::Clipboard(s)) if p.clipboard=>vnc.input(X11Event::CopyText(s)).await?,
+                    Some(Input::Clipboard(Content::Text(s))) if p.clipboard=>vnc.input(X11Event::CopyText(s)).await?,
                     Some(Input::Text(s))=>for ch in s.chars(){
                         let sym=if u32::from(ch)<=255{ch as u32}else{0x01000000|ch as u32};
                         for down in [true,false]{vnc.input(X11Event::KeyEvent((sym,down).into())).await?;}

@@ -42,6 +42,7 @@ elseif(APPLE)
     find_file(usb_archive libusb-1.0.a HINTS "${libusb}" PATH_SUFFIXES lib REQUIRED)
     list(APPEND options -DCMAKE_OSX_DEPLOYMENT_TARGET=11.0
          "-DOPENSSL_ROOT_DIR=${ssl}" -DOPENSSL_USE_STATIC_LIBS=ON
+         -DWITH_INTERNAL_MD4=ON -DWITH_INTERNAL_RC4=ON
          "-DLIBUSB_1_LIBRARY=${usb_archive}" "-DLIBUSB_1_INCLUDE_DIR=${usb_include}"
          -DWITH_KRB5=ON "-DKRB5_ROOT_CONFIG=${krb5}/bin/krb5-config")
 else()
