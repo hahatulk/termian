@@ -56,7 +56,7 @@ pub struct LoginActions<V: 'static> {
 }
 
 fn button(id: &str, label: &str, primary: bool, enabled: bool) -> Stateful<Div> {
-    let background = if primary { CONNECTED } else { theme::SURFACE_ACTIVE };
+    let background = if primary { theme::ACCENT } else { theme::SURFACE_ACTIVE };
     div()
         .id(SharedString::from(id.to_owned()))
         .px_4()
@@ -66,7 +66,7 @@ fn button(id: &str, label: &str, primary: bool, enabled: bool) -> Stateful<Div> 
         .justify_center()
         .rounded_md()
         .font_weight(gpui::FontWeight::SEMIBOLD)
-        .text_color(rgb(0xffffff))
+        .text_color(rgb(if primary { theme::ON_ACCENT } else { theme::TEXT }))
         .bg(rgb(background))
         .when(enabled, |d| d.surface_feedback(background))
         .child(label.to_owned())

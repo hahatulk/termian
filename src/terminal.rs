@@ -383,6 +383,25 @@ impl Terminal {
         self.term.selection = None;
     }
 
+    pub fn recent_output(&self) -> String {
+        let start = (self.term.screen_lines() as i32 - 128).max(-(self.term.history_size() as i32));
+        let last = Column(self.term.columns() - 1);
+        let mut output = String::new();
+        for row in start..self.term.screen_lines() as i32 {
+            let line = Line(row);
+            if (0..self.term.columns()).any(|col| self.term.grid()[line][Column(col)].flags.contains(Flags::HIDDEN)) {
+                output.push_str("[redacted]\n");
+                continue;
+            }
+            output.push_str(&self.term.bounds_to_string(Point::new(line, Column(0)), Point::new(line, last)));
+            if !self.term.grid()[line][last].flags.contains(Flags::WRAPLINE) {
+                output.push('\n');
+            }
+        }
+        output.truncate(output.trim_end().len());
+        output
+    }
+
     /// Selected text; `None` when nothing (or only an empty cell range) is selected.
     pub fn selection_text(&self) -> Option<String> {
         if self.pointer_selection == PointerSelection::Copied {

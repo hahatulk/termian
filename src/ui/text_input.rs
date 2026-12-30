@@ -234,6 +234,12 @@ pub fn edit<T: 'static>(
     let secret = matches!(mode, Mode::Secret);
     let remember = !matches!(mode, Mode::Secret | Mode::PrivateKey);
     let name = match (stroke.key.as_str(), stroke.modifiers.control, shift) {
+        ("a" | "A" | "ф" | "Ф", _, _) if cmd => "a",
+        ("c" | "C" | "с" | "С", _, _) if cmd => "c",
+        ("v" | "V" | "м" | "М", _, _) if cmd => "v",
+        ("x" | "X" | "ч" | "Ч", _, _) if cmd => "x",
+        ("z" | "Z" | "я" | "Я", _, _) if cmd => "z",
+        ("y" | "Y" | "н" | "Н", _, _) if cmd => "y",
         ("insert", true, false) => "c",
         ("insert", false, true) => {
             cmd = true;
@@ -514,7 +520,7 @@ pub fn text<T: 'static>(
         .text_color(rgb(theme::TEXT));
     for line in value.split('\n') {
         let end = at + line.len();
-        let mut row = div().min_h(px(16.)).flex().items_center().flex_wrap();
+        let mut row = div().flex_none().min_h(px(16.)).flex().items_center().flex_wrap();
         if focused && range.is_empty() && (at..=end).contains(&cursor) {
             row = row
                 .child(show(&value[at..cursor]))
@@ -539,6 +545,15 @@ pub fn text<T: 'static>(
         at = end + 1;
     }
     column
+}
+
+pub fn reveal_cursor(value: &str, scroll: &gpui::ScrollHandle, cx: &App) {
+    let Some(editor) = cx.try_global::<Inputs>().map(|state| &state.editor) else { return };
+    if editor.cursor >= value.len() {
+        scroll.scroll_to_bottom();
+    } else {
+        scroll.scroll_to_item(value.as_bytes()[..editor.cursor].iter().filter(|&&b| b == b'\n').count());
+    }
 }
 
 pub fn menu_open<T: 'static>(key: impl Debug, cx: &Context<T>) -> bool {

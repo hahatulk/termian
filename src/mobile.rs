@@ -4,6 +4,7 @@ use std::{
     path::PathBuf,
 };
 
+mod assistant;
 mod files;
 mod settings;
 mod updates;
@@ -20,7 +21,9 @@ use serde_json::{json, Value};
 use zeroize::Zeroizing;
 
 use crate::{
+    assistant::archive::Archive,
     cloud::CloudConfig,
+    desktop_host::{Desktop, Resolution, VncTransport},
     login::{Answer, HostKeyDecision, LoginEvent, Stage},
     session::{self, Session, SessionEvent, SshTarget},
     store::Store,
@@ -57,6 +60,8 @@ pub extern "system" fn Java_app_termian_mobile_MainActivity_text(
 }
 
 struct Connection {
+    assistant: assistant::Assistant,
+    archive: Option<Archive>,
     session: Option<Session>,
     events: Receiver<SessionEvent>,
     screen: Terminal,
@@ -256,11 +261,19 @@ impl App {
     }
 
     fn hosts(&self) -> Value {
-        let mut hosts: Vec<_> = self.vault.hosts.iter().filter(|h| h.settings.desktop.is_none()).collect();
+        let mut hosts: Vec<_> = self.vault.hosts.iter().collect();
         hosts.sort_by_cached_key(|h| h.label.to_lowercase());
         json!(hosts.iter().map(|h| json!({
             "id": h.id.to_string(), "label": h.label, "address": h.address,
-            "port": h.port.unwrap_or(22), "user": h.username,
+            "protocol":h.settings.desktop.as_ref().map_or("SSH", Desktop::name),
+            "port":h.port.unwrap_or_else(|| h.settings.desktop.as_ref().map_or(22, Desktop::port)), "user": h.username,
+            "domain":match &h.settings.desktop { Some(Desktop::Rdp { domain, .. }) => domain.as_str(), _ => "" },
+            "resolution":match &h.settings.desktop {
+                Some(Desktop::Rdp { resolution: Some(Resolution::Fixed((w,h))), .. }) => format!("{w}x{h}"),
+                Some(Desktop::Rdp { resolution: Some(Resolution::Auto), .. }) => "Auto".to_owned(),
+                _ => String::new(),
+            },
+            "transport":match h.settings.desktop { Some(Desktop::Vnc(mode)) => Some(mode), _ => None },
             "group": self.vault.host_location(h), "groupId": h.group.map(|id| id.to_string()),
             "os":h.os, "tags": h.tags, "keyId":h.key.map(|id| id.to_string()), "identityId":h.identity.map(|id| id.to_string()),
             "identity": h.identity.and_then(|id| self.vault.identity(id)).map(|i| i.label.as_str()),
@@ -322,7 +335,6 @@ impl App {
         } else {
             self.vault
                 .host(id.parse().map_err(|_| "Некорректный хост.")?)
-                .filter(|h| h.settings.desktop.is_none())
                 .cloned()
                 .ok_or("Хост не найден.")?
         };
@@ -333,19 +345,50 @@ impl App {
             label.into()
         };
         h.address = address.into();
-        h.port = (port != 22).then_some(port);
+        let protocol = text(args, "protocol");
+        if protocol != h.settings.desktop.as_ref().map_or("SSH", Desktop::name) {
+            h.password = None;
+            h.key = None;
+            h.identity = None;
+        }
+        h.settings.desktop = match protocol {
+            "SSH" => None,
+            "RDP" => {
+                let resolution = match text(args, "resolution").trim() {
+                    "" => None,
+                    "Auto" => Some(Resolution::Auto),
+                    value => {
+                        let size = value.split_once('x').and_then(|(w,h)| {
+                            Some((w.trim().parse::<u16>().ok()?, h.trim().parse::<u16>().ok()?))
+                        }).filter(|&(w,h)| (320..=8192).contains(&w) && (200..=4096).contains(&h)
+                            && u32::from(w) * u32::from(h) <= 16_777_216)
+                            .ok_or("Invalid display size or monitor count.")?;
+                        Some(Resolution::Fixed(size))
+                    }
+                };
+                Some(Desktop::Rdp { domain: text(args,"domain").trim().to_owned(), resolution })
+            }
+            "VNC" => Some(Desktop::Vnc(match text(args,"transport") {
+                "Tls" => VncTransport::Tls,
+                "VeNCrypt" => VncTransport::VeNCrypt,
+                "Unencrypted" => VncTransport::Unencrypted,
+                _ => return Err("Invalid VNC transport.".into()),
+            })),
+            _ => return Err("Select a protocol.".into()),
+        };
+        h.port = (port != h.settings.desktop.as_ref().map_or(22, Desktop::port)).then_some(port);
         if args.get("identity").is_some() {
             h.identity = vault::optional_id(args, "identity")?;
         }
         if let Some(identity) = h.identity {
-            if self.vault.identity(identity).is_none_or(|i| !i.is_ssh()) {
+            if self.vault.identity(identity).is_none_or(|i| !i.matches_host(&h)) {
                 return Err("Identity not found.".into());
             }
         }
         if args.get("group").is_some() {
             h.group = vault::optional_id(args, "group")?;
         }
-        if args.get("key").is_some() {
+        if h.settings.desktop.is_none() && args.get("key").is_some() {
             h.key = vault::optional_id(args, "key")?;
         }
         if let Some(tags) = args["tags"].as_str() {
@@ -413,6 +456,7 @@ impl App {
         let (cols, rows) = self.size;
         self.new_terminal(
             session::ssh(target, cols, rows),
+            Archive::new(&self.store, self.vaults.selected(), Some(id), None),
             host.label.clone(),
             Some(id),
             host.settings.ctrl_h_backspace,
@@ -438,6 +482,7 @@ impl App {
     fn new_terminal(
         &mut self,
         mut session: Session,
+        archive: Archive,
         title: String,
         host: Option<u64>,
         backspace: bool,
@@ -479,6 +524,8 @@ impl App {
         self.sessions.insert(
             self.next_tab,
             Connection {
+                assistant: Default::default(),
+                archive: Some(archive),
                 session: Some(session),
                 events,
                 screen: Terminal::with_settings(cols.into(), rows.into(), &settings::for_host(&self.vault, host)),
@@ -575,7 +622,8 @@ impl App {
         command.cwd(&self.root);
         command.env("TERM", self.vault.terminal.emulation());
         let session = session::local_command(command, cols, rows)?;
-        self.new_terminal(session, "Local Terminal".into(), None, false, true, None)
+        let archive = Archive::new(&self.store, self.vaults.selected(), None, None);
+        self.new_terminal(session, archive, "Local Terminal".into(), None, false, true, None)
     }
 
     fn poll_sessions(&mut self, visible: bool) -> (Vec<Value>, Option<Value>, Option<Value>) {
@@ -692,6 +740,49 @@ impl App {
             return Err("Дождитесь завершения синхронизации.".into());
         }
         match op {
+            "aiProviders" => Ok(json!({"providers":crate::assistant::PROVIDERS.iter()
+                .map(|(name, provider, base)| json!({"name":name, "base":base,
+                    "key":provider.requires_key(), "configurable":provider.configurable(), "subscription":provider.subscription(), "loginField":provider.login_field()}))
+                .collect::<Vec<_>>()})),
+            "terminalSelection" => {
+                use alacritty_terminal::index::Side;
+                let id = id()?;
+                if ![self.selected, self.secondary].contains(&Some(id)) {
+                    return Err("Select a terminal.".into());
+                }
+                let c = self.sessions.get_mut(&id).ok_or("Disconnected")?;
+                let row = args["row"].as_u64().unwrap_or_default() as usize;
+                let col = args["column"].as_u64().unwrap_or_default() as usize;
+                let side = if args["right"] == true { Side::Right } else { Side::Left };
+                let mut selected = None;
+                match text(args, "action") {
+                    "start" => c.screen.start_selection(row, col, side, args["word"] == true),
+                    "extend" => { c.screen.extend_selection(row, col, side); }
+                    "all" => c.screen.select_all(),
+                    "copy" => selected = c.screen.take_selection_text(),
+                    "clear" => c.screen.clear_selection(),
+                    _ => return Err("Invalid selection".into()),
+                }
+                c.dirty = true;
+                Ok(json!({"text":selected}))
+            }
+            "assistant" | "terminalFind" => {
+                let target = id()?;
+                if self.selected != Some(target) {
+                    return Err("Select a terminal.".into());
+                }
+                let c = self.sessions.get_mut(&target).ok_or("Disconnected")?;
+                if op == "terminalFind" {
+                    let found = c.screen.find(text(args, "query"), args["previous"] == true, args["incremental"] == true);
+                    if text(args, "query").is_empty() {
+                        c.screen.clear_selection();
+                    }
+                    c.dirty = true;
+                    Ok(json!({"found":found}))
+                } else {
+                    c.assistant_action(args, &self.store, self.vaults.selected())
+                }
+            }
             "settingsMenu" => Ok(settings::menus()),
             "settingsState" => Ok(json!({
                 "vaultName":self.vaults.selected_name(),
@@ -732,8 +823,11 @@ impl App {
                 target.options.keepalive = options.keepalive;
                 target.options.pqc_kex = options.pqc_kex;
                 let title = target.host.clone();
+                let archive = Archive::new(&self.store, self.vaults.selected(), None,
+                    Some((&target.host, target.port, target.username.as_deref())));
                 self.new_terminal(
                     session::ssh(target, self.size.0, self.size.1),
+                    archive,
                     title,
                     None,
                     false,
@@ -922,6 +1016,9 @@ impl Connection {
             }
             return;
         };
+        if matches!(op, "text" | "paste" | "key") {
+            self.assistant.user_input();
+        }
         match op {
             "trust" | "answer" => s.answer(login_answer(args)),
             "scroll" => self.scroll(args),
@@ -984,6 +1081,7 @@ impl Connection {
                 }
             }
         }
+        self.assistant.user_input();
         session.write_raw(bytes);
         true
     }
@@ -1011,6 +1109,7 @@ impl Connection {
             };
             match event {
                 SessionEvent::Output(bytes) => {
+                    let bytes = self.assistant.scan(bytes);
                     self.screen.feed(&bytes);
                     let replies = self.screen.take_replies();
                     if let Some(s) = self.session.as_ref().filter(|_| !replies.is_empty()) {
@@ -1029,6 +1128,9 @@ impl Connection {
                 }
                 SessionEvent::Login(LoginEvent::Stage(stage)) => {
                     self.ready = stage == Stage::Ready;
+                    if !self.ready {
+                        self.assistant = Default::default();
+                    }
                     if self.ready {
                         if let (Some(session), Some(script)) = (&self.session, self.startup.take()) {
                             session.run_command(&script);
@@ -1048,6 +1150,7 @@ impl Connection {
                     self.ready = false;
                     self.startup = None;
                     self.session = None;
+                    self.assistant = Default::default();
                     notices.push(json!({"type":"closed","value":reason.unwrap_or_else(|| "Сессия завершена".to_owned())}));
                     break;
                 }
@@ -1070,6 +1173,7 @@ impl Connection {
             .collect();
         Some(
             json!({"lines":lines, "cursor":frame.cursor, "bg":self.screen.look().background,
+            "bar":crate::theme::Chrome::from_terminal(self.screen.look().background).bar,
             "cursorColor":self.screen.look().cursor, "bell":bell, "mouseTracking":self.ready && self.screen.mouse_tracking()}),
         )
     }

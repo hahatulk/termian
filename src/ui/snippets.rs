@@ -1109,7 +1109,7 @@ impl Shell {
                 let editing = panel.editing.as_ref().filter(|(row, _)| *row == i).map(|(_, label)| label.clone());
                 let saved = panel.saved.contains(&i);
                 let action = |id: String, text: &str| {
-                    div().id(SharedString::from(id)).h(px(22.)).w(px(52.)).flex().items_center().justify_center().rounded_md().bg(rgb(theme::ACCENT)).text_xs().font_weight(FontWeight::BLACK).text_color(rgb(0xffffff)).child(text.to_owned())
+                    div().id(SharedString::from(id)).h(px(22.)).px_2().flex().items_center().justify_center().rounded_md().bg(rgb(theme::ACCENT)).text_xs().font_weight(FontWeight::SEMIBOLD).text_color(rgb(theme::ON_ACCENT)).child(text.to_owned())
                 };
                 let end = if editing.is_some() {
                     Some(action(format!("history-done-{i}"), tr("Done")).on_click(cx.listener(move |shell, _, _, cx| {

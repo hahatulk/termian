@@ -8743,6 +8743,7 @@ dependencies = [
  "regex",
  "reqwest",
  "rfd",
+ "ring",
  "roxmltree 0.21.3",
  "rusqlite",
  "russh",

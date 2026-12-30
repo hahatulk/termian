@@ -6,7 +6,7 @@ use crate::{
     forwarding::{ForwardEvent, Forwarding, Spec},
     keys, known_hosts, session, session_log,
     terminal::Terminal,
-    vault::{ForwardingRule, Group, Identity, RuleKind, Snippet, SnippetPackage, SshKey},
+    vault::{ForwardingRule, Group, Identity, IdentityKind, RuleKind, Snippet, SnippetPackage, SshKey},
 };
 use base64::Engine as _;
 
@@ -49,7 +49,9 @@ impl App {
             "groups": v.groups.iter().map(|g| json!({"id":g.id.to_string(),"label":g.label,"parent":g.parent.map(|id| id.to_string())})).collect::<Vec<_>>(),
             "keys": v.keys.iter().map(|k| json!({"id":k.id.to_string(),"label":k.label,"kind":k.kind,
                 "subtitle":k.subtitle(),"publicKey":k.public_key,"certificate":k.certificate})).collect::<Vec<_>>(),
-            "identities": v.identities.iter().filter(|i| i.is_ssh()).map(|i| json!({"id":i.id.to_string(),"label":i.label,"username":i.username,
+            "identities": v.identities.iter().map(|i| json!({"id":i.id.to_string(),"label":i.label,"username":i.username,
+                "protocol":if i.is_ssh() {"SSH"} else {"RDP"},
+                "domain":match &i.kind { IdentityKind::Rdp { domain } => domain.as_str(), _ => "" },
                 "subtitle":i.subtitle(),"key":i.key.map(|id| id.to_string())})).collect::<Vec<_>>(),
             "snippets": v.snippets.iter().map(|s| json!({"id":s.id.to_string(),"label":s.label,"display":s.display_label(),"script":s.script,
                 "subtitle":s.subtitle(),"package":s.package.map(|id| id.to_string())})).collect::<Vec<_>>(),
@@ -119,11 +121,11 @@ impl App {
             let snippet = self.vault.snippet(id()?).ok_or("Snippet not found.")?;
             let connection = self
                 .selected
-                .and_then(|i| self.sessions.get(&i))
+                .and_then(|i| self.sessions.get_mut(&i))
                 .filter(|c| c.ready)
-                .and_then(|c| c.session.as_ref())
                 .ok_or("Select a connected terminal.")?;
-            connection.run_command(&snippet.script);
+            connection.assistant.user_input();
+            connection.session.as_ref().ok_or("Select a connected terminal.")?.run_command(&snippet.script);
             return Ok(json!({}));
         }
         if op == "forwardAnswer" {
@@ -226,6 +228,8 @@ impl App {
             self.sessions.insert(
                 self.next_tab,
                 Connection {
+                    assistant: Default::default(),
+                    archive: None,
                     session: None,
                     events,
                     screen: Terminal::with_settings(x.into(), y.into(), &self.vault.terminal),
@@ -311,12 +315,22 @@ impl App {
             }
             "saveIdentity" => {
                 let id = next()?;
+                let kind = match text(args, "protocol") {
+                    "SSH" => IdentityKind::Ssh,
+                    "RDP" => IdentityKind::Rdp { domain: text(args, "domain").trim().to_owned() },
+                    _ => return Err("Select a protocol.".into()),
+                };
+                let ssh = kind == IdentityKind::Ssh;
+                if v.identity(id).is_some_and(|i| i.is_ssh() != ssh) {
+                    return Err("Identity not found.".into());
+                }
                 let old = v.identity(id).and_then(|i| i.password.clone());
                 v.save_identity(Identity {
                     id,
+                    kind,
                     label: label(),
                     username: text(args, "username").trim().to_owned(),
-                    key: optional_id(args, "key")?,
+                    key: if ssh { optional_id(args, "key")? } else { None },
                     password: password(args, old),
                     ..Default::default()
                 });

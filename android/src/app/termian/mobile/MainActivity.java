@@ -62,7 +62,7 @@ public final class MainActivity extends Activity {
     private boolean rightClickPaste, bellSound;
     private LinearLayout hostEditor;
     private java.util.function.BooleanSupplier hostEdited;
-    private int terminalBackground = TermianStyle.BAR;
+    private int terminalBarColor = TermianStyle.BAR;
     private int widthDp;
     private MobileVault vault;
     private MobileFiles files;
@@ -78,7 +78,11 @@ public final class MainActivity extends Activity {
     private TextView privacyHint;
     private Button privacyAction;
     private TerminalView terminal, secondaryTerminal;
-    private LinearLayout terminalSurface;
+    private LinearLayout terminalSurface, terminalBar, findBar;
+    private Button assistantButton;
+    private EditText findQuery;
+    private String findTab;
+    private MobileAssistant assistant;
     private String secondaryId = "";
     private boolean broadcasting;
     private TextView status;
@@ -272,11 +276,41 @@ public final class MainActivity extends Activity {
         status=style.text("Select a host",12,TermianStyle.MUTED,400);
         status.setPadding(dp(12),0,dp(6),0);
         status.setMaxLines(2);
-        LinearLayout terminalBar=new LinearLayout(this);
+        terminalBar=new LinearLayout(this);
         terminalBar.setGravity(Gravity.CENTER_VERTICAL);
         terminalBar.addView(status,new LinearLayout.LayoutParams(0,-2,1));
+        terminalBar.addView(style.iconAction("search",text("Find in terminal"),this::openFind));
+        assistantButton=button("AI",this::toggleAssistant);
+        assistantButton.setContentDescription(text("AI assistant"));
+        assistantButton.setTextColor(ACCENT);
+        terminalBar.addView(assistantButton,new LinearLayout.LayoutParams(dp(48),dp(44)));
         terminalBar.addView(style.iconAction("workspace",text("Workspace"),this::workspaceMenu));
         console.addView(terminalBar,new LinearLayout.LayoutParams(-1,dp(48)));
+
+        findBar=new LinearLayout(this);
+        findBar.setGravity(Gravity.CENTER_VERTICAL);
+        findBar.setVisibility(View.GONE);
+        findQuery=new EditText(this);
+        findQuery.setSingleLine(true);
+        findQuery.setTextSize(14);
+        findQuery.setTextColor(TermianStyle.TEXT);
+        findQuery.setHint(text("Search terminal"));
+        findQuery.setHintTextColor(MUTED);
+        findQuery.setBackground(style.shape(TermianStyle.INPUT,6));
+        findQuery.setPadding(dp(12),0,dp(6),0);
+        findQuery.setSaveEnabled(false);
+        findQuery.setImeOptions(android.view.inputmethod.EditorInfo.IME_ACTION_SEARCH);
+        findQuery.setOnEditorActionListener((v,action,event) -> { find(false,false); return true; });
+        findQuery.addTextChangedListener(new android.text.TextWatcher() {
+            public void beforeTextChanged(CharSequence s,int a,int b,int c) {}
+            public void onTextChanged(CharSequence s,int a,int b,int c) { find(true,true); }
+            public void afterTextChanged(android.text.Editable e) {}
+        });
+        findBar.addView(findQuery,new LinearLayout.LayoutParams(0,dp(44),1));
+        findBar.addView(style.iconAction("arrow_left",text("Previous match"),() -> find(true,false)));
+        findBar.addView(style.iconAction("arrow_right",text("Next match"),() -> find(false,false)));
+        findBar.addView(style.iconAction("close",text("Close"),this::closeFind));
+        console.addView(findBar,new LinearLayout.LayoutParams(-1,dp(48)));
 
         terminal=new TerminalView(this);
         secondaryTerminal=new TerminalView(this);
@@ -297,7 +331,13 @@ public final class MainActivity extends Activity {
         View more=style.iconAction("dots",text("More terminal keys"),() -> {});
         more.setOnClickListener(this::moreTerminalKeys);
         keys.addView(more);
-        console.addView(keys);
+        for(String[] pair : new String[][] {{"←","left"},{"↓","down"},{"↑","up"},{"→","right"},
+            {"Home","home"},{"End","end"},{"PgUp","pageup"},{"PgDn","pagedown"}})
+            keys.addView(button(pair[0],() -> key(pair[1],null,false,false,false)),
+                new LinearLayout.LayoutParams(dp(pair[0].length()==1 ? 48 : 72),dp(48)));
+        android.widget.HorizontalScrollView keyStrip=new android.widget.HorizontalScrollView(this);
+        keyStrip.addView(keys);
+        console.addView(keyStrip,new LinearLayout.LayoutParams(-1,dp(48)));
 
         vault=new MobileVault(this);
         files=new MobileFiles(this);
@@ -324,7 +364,11 @@ public final class MainActivity extends Activity {
             body.addView(settings.view(),new LinearLayout.LayoutParams(-1,-1));
         } else if (page.equals("terminal")) {
             arrangeTerminals();
-            body.addView(console,new LinearLayout.LayoutParams(-1,-1));
+            if (assistant==null || wide) body.addView(console,new LinearLayout.LayoutParams(0,-1,1));
+            if (assistant!=null) {
+                int width=wide ? dp(Math.min(440,widthDp/2)) : -1;
+                body.addView(assistant.view,new LinearLayout.LayoutParams(width,-1));
+            }
         } else if (page.equals("sftp")) {
             files.arrange(wide);
             body.addView(files.view,new LinearLayout.LayoutParams(-1,-1));
@@ -341,22 +385,82 @@ public final class MainActivity extends Activity {
     private void arrangeTerminals() {
         terminalSurface.removeAllViews();
         boolean split = !secondaryId.isEmpty();
-        terminalSurface.setOrientation(wide ? LinearLayout.HORIZONTAL : LinearLayout.VERTICAL);
+        boolean sideBySide=wide && (assistant==null || widthDp>=1160);
+        terminalSurface.setOrientation(sideBySide ? LinearLayout.HORIZONTAL : LinearLayout.VERTICAL);
         terminal.tag(tabId, false);
         secondaryTerminal.tag(secondaryId, true);
         if (split) {
-            terminalSurface.addView(terminal,new LinearLayout.LayoutParams(wide ? 0 : -1,wide ? -1 : 0,1));
+            terminalSurface.addView(terminal,new LinearLayout.LayoutParams(sideBySide ? 0 : -1,sideBySide ? -1 : 0,1));
             View line = new View(this);
             line.setBackgroundColor(TermianStyle.INPUT);
-            terminalSurface.addView(line,new LinearLayout.LayoutParams(wide ? dp(2) : -1,wide ? -1 : dp(2)));
-            terminalSurface.addView(secondaryTerminal,new LinearLayout.LayoutParams(wide ? 0 : -1,wide ? -1 : 0,1));
+            terminalSurface.addView(line,new LinearLayout.LayoutParams(sideBySide ? dp(2) : -1,sideBySide ? -1 : dp(2)));
+            terminalSurface.addView(secondaryTerminal,new LinearLayout.LayoutParams(sideBySide ? 0 : -1,sideBySide ? -1 : 0,1));
         } else terminalSurface.addView(terminal,new LinearLayout.LayoutParams(-1,-1));
+    }
+
+    private void openFind() {
+        if (locked || !active) return;
+        findTab=tabId;
+        terminalBar.setVisibility(View.GONE);
+        findBar.setVisibility(View.VISIBLE);
+        findQuery.requestFocus();
+        ime().showSoftInput(findQuery,InputMethodManager.SHOW_IMPLICIT);
+    }
+
+    private void find(boolean previous, boolean incremental) {
+        if (locked || findBar.getVisibility()!=View.VISIBLE) return;
+        String query=value(findQuery);
+        if (!tabId.equals(findTab)) return;
+        boolean found=call("terminalFind","id",findTab,"query",query,"previous",previous,
+            "incremental",incremental).optBoolean("found");
+        findQuery.setTextColor(found || query.isEmpty() ? TermianStyle.TEXT : TermianStyle.ERROR);
+        if (!found && !incremental && !query.isEmpty()) toast("No results");
+    }
+
+    private void closeFind() {
+        if (findBar.getVisibility()!=View.VISIBLE) return;
+        findQuery.setText("");
+        findBar.setVisibility(View.GONE);
+        terminalBar.setVisibility(View.VISIBLE);
+        ime().hideSoftInputFromWindow(root.getWindowToken(),0);
+        terminal.requestFocus();
+    }
+
+    private void toggleAssistant() {
+        if (assistant!=null) { hideAssistant(); return; }
+        if (!ready || locked || !page.equals("terminal")) return;
+        ime().hideSoftInputFromWindow(root.getWindowToken(),0);
+        terminal.clearFocus();
+        setControl(false);
+        MobileAssistant panel=new MobileAssistant(this,tabId);
+        if (!panel.available()) return;
+        assistant=panel;
+        arrange();
+    }
+
+    boolean currentAssistant(MobileAssistant panel) {
+        return visible && !locked && ready && page.equals("terminal") && assistant==panel && panel.id.equals(tabId);
+    }
+
+    void hideAssistant() {
+        if (assistant==null) return;
+        assistant=null;
+        ime().hideSoftInputFromWindow(root.getWindowToken(),0);
+        arrange();
+        terminal.requestFocus();
     }
 
     private void newLauncher() { page("new"); }
 
     void page(String value) {
         closeDrawer();
+        if (page.equals("terminal")) {
+            closeFind();
+            if (assistant!=null) {
+                assistant=null;
+                ime().hideSoftInputFromWindow(root.getWindowToken(),0);
+            }
+        }
         if (page.equals("settings") && !value.equals("settings")) updates.detach();
         if (page.equals("sftp") && !value.equals("sftp")) files.closePreview();
         if (!value.equals("terminal")) ime().hideSoftInputFromWindow(root.getWindowToken(),0);
@@ -367,10 +471,18 @@ public final class MainActivity extends Activity {
         if (page.equals("terminal")) terminal.requestFocus();
     }
 
+    int terminalTint(int amount) {
+        return TermianStyle.tint(terminalBarColor,amount);
+    }
+
     private void redrawNavigation() {
-        int bar=page.equals("terminal") ? terminalBackground : TermianStyle.BAR;
+        int bar=page.equals("terminal") ? terminalBarColor : TermianStyle.BAR;
         titleBar.setBackgroundColor(bar);
         console.setBackgroundColor(bar);
+        if (page.equals("terminal")) {
+            findQuery.setBackground(style.shape(terminalTint(26),6));
+            style.action(assistantButton,terminalTint(16));
+        }
         boolean inSettings=page.equals("settings");
         drawerButton.setVisibility(inSettings ? View.GONE : View.VISIBLE);
         settingsBack.setVisibility(inSettings ? View.VISIBLE : View.GONE);
@@ -386,7 +498,7 @@ public final class MainActivity extends Activity {
             }
         }
         pageTitle.setText(title);
-        boolean showTabs=wide && !inSettings;
+        boolean showTabs=!inSettings && (wide || tabs.length()>0 || page.equals("new"));
         tabStrip.setVisibility(showTabs ? View.VISIBLE : View.GONE);
         pageTitle.setVisibility(showTabs ? View.GONE : View.VISIBLE);
         if(showTabs) {
@@ -404,7 +516,9 @@ public final class MainActivity extends Activity {
     }
 
     private void addTab(String icon,String label,boolean selected,Runnable select) {
-        View tab=style.tool(icon,label,selected ? TermianStyle.ACTIVE : TermianStyle.BAR,select);
+        int background=page.equals("terminal") ? terminalTint(selected ? 36 : 16)
+            : selected ? TermianStyle.ACTIVE : TermianStyle.BAR;
+        View tab=style.tool(icon,label,background,select);
         tab.setSelected(selected);
         tabButtons.addView(tab,new LinearLayout.LayoutParams(-2,dp(48)));
         if(selected) tab.post(() -> {
@@ -633,10 +747,43 @@ public final class MainActivity extends Activity {
         });
     }
 
+    private void copySelection(String id) {
+        if (locked) return;
+        String value=fieldValue(call("terminalSelection","id",id,"action","copy"),"text");
+        if (value.length()>262144) toast("Select less text to copy.");
+        else if (!value.isEmpty()) getSystemService(ClipboardManager.class).setPrimaryClip(ClipData.newPlainText(text("Terminal"),value));
+    }
+
+    void selectionMenu(View anchor,String id) {
+        if (locked || !page.equals("terminal")) return;
+        PopupMenu menu=new PopupMenu(this,anchor);
+        menu.getMenu().add(text("Copy")).setOnMenuItemClickListener(v -> {
+            copySelection(id);
+            return true;
+        });
+        menu.getMenu().add(text("Select All")).setOnMenuItemClickListener(v -> {
+            if (!locked) {
+                call("terminalSelection","id",id,"action","all");
+                anchor.post(() -> selectionMenu(anchor,id));
+            }
+            return true;
+        });
+        menu.getMenu().add(text("Clear selection")).setOnMenuItemClickListener(v -> {
+            if (!locked) call("terminalSelection","id",id,"action","clear");
+            return true;
+        });
+        menu.show();
+    }
+
     private void moreTerminalKeys(View anchor) {
         PopupMenu menu=new PopupMenu(this,anchor);
         for(String[] item : new String[][] {{"↑","up"},{"↓","down"},{"←","left"},{"→","right"},{"Enter","enter"}})
             menu.getMenu().add(item[0]).setOnMenuItemClickListener(v -> { key(item[1],null,false,false,false); return true; });
+        menu.getMenu().add(text("Select All")).setOnMenuItemClickListener(v -> {
+            call("terminalSelection","id",tabId,"action","all");
+            selectionMenu(terminal,tabId);
+            return true;
+        });
         menu.getMenu().add(text("Paste")).setOnMenuItemClickListener(v -> { paste(); return true; });
         menu.show();
     }
@@ -675,6 +822,10 @@ public final class MainActivity extends Activity {
     }
 
     void connect(JSONObject host) {
+        if (!"SSH".equals(host.optString("protocol","SSH"))) {
+            edit(host);
+            return;
+        }
         allowNetwork(() -> useTab(call("connect", "id", host.optString("id"))));
     }
 
@@ -726,7 +877,7 @@ public final class MainActivity extends Activity {
         tabs = result.optJSONArray("tabs");
         active = !tabId.isEmpty();
         setControl(false);
-        terminalBackground=TermianStyle.BAR;
+        terminalBarColor=TermianStyle.BAR;
         page(active ? "terminal" : "vault");
         updateTerminalTab();
         terminal.reportSize();
@@ -782,6 +933,7 @@ public final class MainActivity extends Activity {
                 break;
             }
         }
+        assistantButton.setVisibility(ready ? View.VISIBLE : View.GONE);
     }
 
     @Override public void onBackPressed() { back(); }
@@ -792,6 +944,8 @@ public final class MainActivity extends Activity {
             return;
         }
         if(drawer!=null) { closeDrawer(); return; }
+        if (opened && findBar.getVisibility()==View.VISIBLE) { closeFind(); return; }
+        if (assistant!=null) { hideAssistant(); return; }
         if (opened && page.equals("sftp") && files.closePreview()) return;
         if (opened && page.equals("settings")) {
             if (settings.back()) renderSettings();
@@ -815,6 +969,7 @@ public final class MainActivity extends Activity {
 
     private boolean terminalInput(String id) {
         return !locked && drawer == null && page.equals("terminal") && !id.isEmpty()
+            && (assistant==null || wide && terminal.hasFocus()) && !findQuery.hasFocus()
             && (id.equals(tabId) || id.equals(secondaryId));
     }
 
@@ -841,7 +996,7 @@ public final class MainActivity extends Activity {
     }
 
     private void paste() {
-        if (!ready) return;
+        if (!ready || locked || !page.equals("terminal") || assistant!=null && !wide) return;
         ClipboardManager clipboard = getSystemService(ClipboardManager.class);
         ClipData clip = clipboard.getPrimaryClip();
         if (clip == null || clip.getItemCount() == 0) return;
@@ -875,9 +1030,10 @@ public final class MainActivity extends Activity {
                     terminal.frame(frame);
                     if (bellSound && page.equals("terminal") && frame.optBoolean("bell"))
                         terminal.playSoundEffect(android.view.SoundEffectConstants.CLICK);
-                    int bg=0xff000000 | frame.optInt("bg",TermianStyle.BAR);
-                    if(bg!=terminalBackground) {
-                        terminalBackground=bg;
+                    int bg=0xff000000 | frame.optInt("bar",TermianStyle.BAR);
+                    if(bg!=terminalBarColor) {
+                        terminalBarColor=bg;
+                        if (assistant!=null) assistant.view.setBackgroundColor(terminalTint(10));
                         if(page.equals("terminal")) redrawNavigation();
                     }
                 }
@@ -907,6 +1063,7 @@ public final class MainActivity extends Activity {
                     if (!sync.has("error")) toast(sync.optString("message"));
                 }
             }
+            if (assistant!=null) assistant.poll();
             handler.postDelayed(this, active ? 40 : 150);
         }
     };
@@ -1064,6 +1221,14 @@ public final class MainActivity extends Activity {
         LinearLayout form=column();
         form.setPadding(dp(14),dp(14),dp(14),0);
         LinearLayout addressCard=editorCard(form,text("Address"));
+        String originalProtocol=host==null ? "SSH" : host.optString("protocol","SSH");
+        String[] protocols={"SSH","RDP","VNC"};
+        String[] ports={"22","3389","5900"};
+        android.widget.Spinner protocol=vault.spinner(addressCard,text("Type"),protocols);
+        int originalType=Arrays.asList(protocols).indexOf(originalProtocol);
+        protocol.setSelection(originalType);
+        TextView desktopNote=label(text("Open this host on a computer to start a remote desktop session."),13,MUTED);
+        addressCard.addView(desktopNote);
         EditText address=field(addressCard,text("IP or Hostname"),host==null ? "" : host.optString("address"),
             InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI);
         LinearLayout general=editorCard(form,text("General"));
@@ -1086,23 +1251,37 @@ public final class MainActivity extends Activity {
             @Override public void onNothingSelected(android.widget.AdapterView<?> parent) {}
         });
         EditText tags=field(general,text("Tags (comma-separated)"),host==null ? "" : MobileVault.joinTags(host.optJSONArray("tags")),InputType.TYPE_CLASS_TEXT);
-        LinearLayout ssh=editorCard(form,"SSH");
-        EditText port=field(ssh,text("Port"),host==null ? "22" : String.valueOf(host.optInt("port")),InputType.TYPE_CLASS_NUMBER);
-        ssh.addView(label(text("Credentials"),14,TermianStyle.TEXT));
-        android.widget.Spinner identity=vault.pick(ssh,text("Identity"),data.optJSONArray("identities"),host==null ? "" : fieldValue(host,"identityId"));
-        LinearLayout personal=column();
-        ssh.addView(personal);
+        LinearLayout credentials=editorCard(form,text("Credentials"));
+        EditText port=field(credentials,text("Port"),host==null ? "22" : String.valueOf(host.optInt("port")),InputType.TYPE_CLASS_NUMBER);
+        LinearLayout sshAccount=column(),rdpAccount=column(),vnc=column(),personal=column(),domainBox=column(),keyBox=column();
+        credentials.addView(sshAccount);
+        credentials.addView(rdpAccount);
+        credentials.addView(vnc);
+        credentials.addView(personal);
+        String linked=host==null ? "" : fieldValue(host,"identityId");
+        JSONArray identities=data.optJSONArray("identities");
+        android.widget.Spinner identity=vault.pick(sshAccount,text("Identity"),MobileVault.forProtocol(identities,"SSH"),linked);
+        android.widget.Spinner rdpIdentity=vault.pick(rdpAccount,text("Identity"),MobileVault.forProtocol(identities,"RDP"),linked);
+        String originalSize=host==null ? "" : fieldValue(host,"resolution");
+        EditText resolution=field(rdpAccount,text("Resolution"),originalSize.equals("Auto") ? "" : originalSize,InputType.TYPE_CLASS_TEXT);
+        resolution.setHint("1920x1080");
+        CheckBox auto=check(rdpAccount,"Auto");
+        auto.setChecked(originalSize.equals("Auto"));
+        resolution.setEnabled(!auto.isChecked());
+        auto.setOnCheckedChangeListener((b,on) -> resolution.setEnabled(!on));
+        String[] modes={"Unencrypted","Tls","VeNCrypt"};
+        android.widget.Spinner security=vault.spinner(vnc,text("Security"),new String[]{text("Unencrypted"),"TLS","VeNCrypt"});
+        int originalMode=host==null ? 0 : Math.max(0,Arrays.asList(modes).indexOf(fieldValue(host,"transport")));
+        security.setSelection(originalMode);
         EditText user=field(personal,text("Username"),host==null ? "" : fieldValue(host,"user"),InputType.TYPE_CLASS_TEXT);
-        EditText password=field(personal,text("SSH password"),"",PASSWORD);
+        personal.addView(domainBox);
+        EditText domain=field(domainBox,text("Domain"),host==null ? "" : fieldValue(host,"domain"),InputType.TYPE_CLASS_TEXT);
+        String originalDomain=value(domain);
+        EditText password=field(personal,text("Password"),"",PASSWORD);
         CheckBox clear=host==null ? null : check(personal,"Remove saved password");
-        android.widget.Spinner key=vault.pick(personal,text("SSH key"),data.optJSONArray("keys"),host==null ? "" : fieldValue(host,"keyId"));
-        personal.setVisibility(MobileVault.choice(identity).isEmpty() ? View.VISIBLE : View.GONE);
-        identity.setOnItemSelectedListener(new android.widget.AdapterView.OnItemSelectedListener() {
-            @Override public void onItemSelected(android.widget.AdapterView<?> parent, View view, int position, long keyId) {
-                personal.setVisibility(MobileVault.choice(identity).isEmpty() ? View.VISIBLE : View.GONE);
-            }
-            @Override public void onNothingSelected(android.widget.AdapterView<?> parent) {}
-        });
+        personal.addView(keyBox);
+        android.widget.Spinner key=vault.pick(keyBox,text("SSH key"),data.optJSONArray("keys"),host==null ? "" : fieldValue(host,"keyId"));
+        LinearLayout ssh=editorCard(form,"SSH");
         String originalStartup=host==null ? "" : fieldValue(host,"startupCommand");
         EditText startupCommand=field(ssh,text("Startup Command"),originalStartup,
             InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_MULTI_LINE | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
@@ -1131,11 +1310,42 @@ public final class MainActivity extends Activity {
         LinearLayout appearance=editorCard(form,text("Terminal theme"));
         MobileThemes.Choice theme=themes().new Choice(originalTheme,call("terminalSettings").optString("theme"),nameValue -> true);
         appearance.addView(theme);
+        java.util.function.Supplier<String> selectedIdentity=() -> protocol.getSelectedItemPosition()==0 ? MobileVault.choice(identity)
+            : protocol.getSelectedItemPosition()==1 ? MobileVault.choice(rdpIdentity) : "";
+        java.util.function.Supplier<String> size=() -> auto.isChecked() ? "Auto" : value(resolution);
+        int[] lastType={originalType};
+        Runnable refreshProtocol=() -> {
+            int type=protocol.getSelectedItemPosition();
+            if(lastType[0]!=type) {
+                if(value(port).equals(ports[lastType[0]])) port.setText(ports[type]);
+                password.getText().clear();
+                lastType[0]=type;
+            }
+            desktopNote.setVisibility(type==0 ? View.GONE : View.VISIBLE);
+            sshAccount.setVisibility(type==0 ? View.VISIBLE : View.GONE);
+            rdpAccount.setVisibility(type==1 ? View.VISIBLE : View.GONE);
+            vnc.setVisibility(type==2 ? View.VISIBLE : View.GONE);
+            domainBox.setVisibility(type==1 ? View.VISIBLE : View.GONE);
+            keyBox.setVisibility(type==0 ? View.VISIBLE : View.GONE);
+            ssh.setVisibility(type==0 ? View.VISIBLE : View.GONE);
+            appearance.setVisibility(type==0 ? View.VISIBLE : View.GONE);
+            personal.setVisibility(selectedIdentity.get().isEmpty() ? View.VISIBLE : View.GONE);
+        };
+        android.widget.AdapterView.OnItemSelectedListener change=new android.widget.AdapterView.OnItemSelectedListener() {
+            public void onItemSelected(android.widget.AdapterView<?> parent,View view,int position,long item) { refreshProtocol.run(); }
+            public void onNothingSelected(android.widget.AdapterView<?> parent) {}
+        };
+        protocol.setOnItemSelectedListener(change);
+        identity.setOnItemSelectedListener(change);
+        rdpIdentity.setOnItemSelectedListener(change);
+        refreshProtocol.run();
         String originalAddress=value(address), originalName=value(name), originalPort=value(port), originalTags=value(tags), originalUser=value(user);
-        String originalGroup=MobileVault.choice(group), originalIdentity=MobileVault.choice(identity), originalKey=MobileVault.choice(key);
+        String originalGroup=MobileVault.choice(group), originalIdentity=selectedIdentity.get(), originalKey=MobileVault.choice(key);
         hostEdited=() -> !value(address).equals(originalAddress) || !value(name).equals(originalName) ||
             !value(port).equals(originalPort) || !value(tags).equals(originalTags) || !value(user).equals(originalUser) ||
-            !MobileVault.choice(group).equals(originalGroup) || !MobileVault.choice(identity).equals(originalIdentity) ||
+            !MobileVault.choice(group).equals(originalGroup) || !selectedIdentity.get().equals(originalIdentity) ||
+            protocol.getSelectedItemPosition()!=originalType || security.getSelectedItemPosition()!=originalMode ||
+            !value(domain).equals(originalDomain) || !size.get().equals(originalSize) ||
             !MobileVault.choice(key).equals(originalKey) || !theme.value().equals(originalTheme) || startupChanged.getAsBoolean() ||
             (destination!=null && !MobileVault.choice(destination).equals(sourceVault)) ||
             password.length()!=0 || clear!=null && clear.isChecked();
@@ -1155,7 +1365,9 @@ public final class MainActivity extends Activity {
                 JSONObject result=call("saveHost","id",id,"label",value(name),"address",value(address),
                     "port",value(port),"user",value(user),"password",value(password),
                     "clearPassword",clear!=null && clear.isChecked(),"group",MobileVault.choice(group),
-                    "identity",MobileVault.choice(identity),"key",MobileVault.choice(key),"tags",value(tags),
+                    "protocol",protocol.getSelectedItem().toString(),"domain",value(domain),"resolution",size.get(),
+                    "transport",modes[security.getSelectedItemPosition()],
+                    "identity",selectedIdentity.get(),"key",MobileVault.choice(key),"tags",value(tags),
                     "theme",theme.value().equals(originalTheme) ? null : theme.value(),
                     "startupCommand",startupChanged.getAsBoolean() ? value(startupCommand) : null,
                     "destinationVault",move ? target : null);
@@ -1320,7 +1532,8 @@ public final class MainActivity extends Activity {
 
     @Override public boolean dispatchKeyEvent(android.view.KeyEvent event) {
         View focus = getCurrentFocus();
-        if (page.equals("terminal") && focus instanceof TerminalView) return super.dispatchKeyEvent(event);
+        if (focus instanceof TerminalView && !(event.isCtrlPressed() && event.isShiftPressed()))
+            return super.dispatchKeyEvent(event);
         if (opened && settings!=null && !locked && drawer==null && !page.equals("settings")
             && !(focus instanceof EditText) && event.getAction()==android.view.KeyEvent.ACTION_DOWN) {
             String action=settings.shortcut(event);
@@ -1330,8 +1543,14 @@ public final class MainActivity extends Activity {
     }
 
     private boolean runShortcut(String action, boolean run) {
-        boolean current=page.equals("terminal") && !tabId.isEmpty();
+        boolean current=page.equals("terminal") && !tabId.isEmpty() && (assistant==null || wide);
         switch (action) {
+            case "copyFromTerminal": if (!current) return false; if (run) copySelection(tabId); return true;
+            case "selectAllInTerminal":
+                if (!current) return false;
+                if (run) call("terminalSelection","id",tabId,"action","all");
+                return true;
+            case "openTerminalSearch": if (!current) return false; if (run) openFind(); return true;
             case "pasteToTerminal": if (!current) return false; if (run) paste(); return true;
             case "localTerminal": if (run) localTerminal(); return true;
             case "close": if (!current) return false; if (run) closeTab(tabId); return true;
@@ -1361,6 +1580,8 @@ public final class MainActivity extends Activity {
 
     void lock() {
         if (!opened || locked) return;
+        hideAssistant();
+        closeFind();
         locked = true;
         handler.removeCallbacks(poll);
         updates.detach();

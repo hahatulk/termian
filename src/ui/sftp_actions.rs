@@ -140,7 +140,7 @@ impl Render for DragPreview {
             .rounded_md()
             .bg(rgb(theme::ACCENT))
             .text_sm()
-            .text_color(rgb(0xffffff))
+            .text_color(rgb(theme::ON_ACCENT))
             .child(self.0.clone())
     }
 }

@@ -120,7 +120,8 @@ final class MobileFiles {
         JSONArray hosts=app.call("vault").optJSONArray("hosts");
         if(hosts!=null) for(int i=0;i<hosts.length();i++) {
             JSONObject host=hosts.optJSONObject(i);
-            add(items,app.style.card("new_host",TermianStyle.TILE,host.optString("label"),host.optString("address"),() -> open(host),null));
+            if (host.optString("protocol").equals("SSH"))
+                add(items,app.style.card("new_host",TermianStyle.TILE,host.optString("label"),host.optString("address"),() -> open(host),null));
         }
         remote.addView(scroll,new LinearLayout.LayoutParams(-1,0,1));
     }

@@ -23,8 +23,10 @@ scrypt = { version = "0.11", default-features = false }
 subtle = "2"
 aes-gcm = "0.10"
 ureq = "2"
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json"] }
 url = "2"
 sha2 = "0.10"
+ring = "0.17"
 uuid = { version = "1", features = ["v4", "serde"] }
 zeroize = "1"
 tempfile = "3.27.0"
@@ -68,7 +70,6 @@ nfsserve = "0.11"
 screenshots = "0.8.10"
 des = "0.9"
 percent-encoding = "2"
-reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json"] }
 netdev = { version = "0.48", default-features = false, features = ["gateway"] }
 rust_xlsxwriter = "0.106"
 dns-lookup = "4.0"

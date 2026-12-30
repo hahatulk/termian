@@ -114,7 +114,10 @@ final class MobileVault {
                 }
                 JSONArray recent=list("recent");
                 LinearLayout block=launcherBlock(results,recent.length()==0 ? text("Recent sessions") : text("Recent connections"));
-                for(int i=0;i<recent.length();i++) add(block,hostCard(recent.optJSONObject(i),false));
+                for(int i=0;i<recent.length();i++) {
+                    JSONObject host=find("hosts",value(recent.optJSONObject(i),"id"));
+                    if (host!=null) add(block,hostCard(host,false));
+                }
                 if(recent.length()==0) block.addView(app.label(text("Recent connections appear here after you open a terminal."),14,TermianStyle.MUTED));
                 return;
             }
@@ -339,10 +342,19 @@ final class MobileVault {
         return text.toLowerCase(Locale.ROOT).contains(query.toLowerCase(Locale.ROOT).trim());
     }
 
+    static JSONArray forProtocol(JSONArray rows, String protocol) {
+        JSONArray matches=new JSONArray();
+        for (int i=0;i<rows.length();i++) {
+            JSONObject row=rows.optJSONObject(i);
+            if (protocol.equals(row.optString("protocol"))) matches.put(row);
+        }
+        return matches;
+    }
+
     private ArrayList<JSONObject> matchingHosts(String query) {
         ArrayList<JSONObject> matches=new ArrayList<>();
         for(JSONObject h:sorted("hosts")) if(contains(h.optString("label"),query) ||
-            contains(h.optString("address"),query) || contains(joinTags(h.optJSONArray("tags")),query)) matches.add(h);
+            contains(h.optString("address"),query) || contains(h.optString("protocol"),query) || contains(joinTags(h.optJSONArray("tags")),query)) matches.add(h);
         return matches;
     }
 
@@ -500,21 +512,27 @@ final class MobileVault {
         String tag=joinTags(host.optJSONArray("tags"));
         String username=value(host,"user");
         String detail=(username.isEmpty() ? "" : username+"@")+address;
-        if(host.optInt("port",22)!=22) detail+=":"+host.optInt("port");
+        String protocol=host.optString("protocol","SSH");
+        boolean desktop=!protocol.equals("SSH");
+        if(desktop || host.optInt("port",22)!=22) detail+=":"+host.optInt("port");
+        if(desktop) detail=protocol+"  ·  "+detail;
         if(!tag.isEmpty()) detail+="  ·  "+tag;
         boolean last=list("recent").length()>0 && value(list("recent").optJSONObject(0),"id").equals(value(host,"id"));
         String os=value(host,"os");
-        return app.style.card(os.isEmpty()?"new_host":os.equals("debian")||os.equals("ubuntu")?os:"linux",
+        return app.style.card(desktop ? protocol.toLowerCase(Locale.ROOT) : os.isEmpty()?"new_host":os.equals("debian")||os.equals("ubuntu")?os:"linux",
             os.equals("debian")?0xffd70a53:os.equals("ubuntu")?0xffe95420:TermianStyle.TILE,
             host.optString("label").trim().isEmpty() ? host.optString("address") : host.optString("label"),detail,() -> app.connect(host),menu ? () -> hostMenu(host) : null,last);
     }
 
     private void hostMenu(JSONObject host) {
-        new AlertDialog.Builder(app).setTitle(host.optString("label")).setItems(new String[]{text("Connect"),text("Connect with SFTP"),text("Edit"),text("Duplicate")},(d,i) -> {
-            if (i==0) app.connect(host);
-            if (i==1) app.openFiles(host);
-            if (i==2) app.edit(host);
-            if (i==3) app.updateHosts(app.call("duplicateHost","id",host.optString("id")));
+        String[] actions=host.optString("protocol").equals("SSH")
+            ? new String[]{text("Connect"),text("Connect with SFTP"),text("Edit"),text("Duplicate")}
+            : new String[]{text("Edit"),text("Duplicate")};
+        new AlertDialog.Builder(app).setTitle(host.optString("label")).setItems(actions,(d,i) -> {
+            if (i==actions.length-1) app.updateHosts(app.call("duplicateHost","id",host.optString("id")));
+            else if (i==actions.length-2) app.edit(host);
+            else if (i==0) app.connect(host);
+            else app.openFiles(host);
         }).show();
     }
 
@@ -629,7 +647,7 @@ final class MobileVault {
         return spin;
     }
 
-    private Spinner spinner(LinearLayout form,String label,String[] options) {
+    Spinner spinner(LinearLayout form,String label,String[] options) {
         form.addView(app.label(label,14,TermianStyle.MUTED));
         Spinner spin=new Spinner(app);
         ArrayAdapter<String> adapter=new ArrayAdapter<>(app,android.R.layout.simple_spinner_dropdown_item,options);
@@ -675,12 +693,27 @@ final class MobileVault {
     private void identityEditor(JSONObject row) {
         LinearLayout form=app.column();
         EditText label=field(form,text("Label"),value(row,"label"),false);
+        Spinner protocol=spinner(form,text("Type"),new String[]{"SSH","RDP"});
+        protocol.setSelection("RDP".equals(value(row,"protocol")) ? 1 : 0);
+        protocol.setEnabled(row==null);
         EditText user=field(form,text("Username"),value(row,"username"),false);
         EditText pass=app.field(form,text("Password"),"",MainActivity.PASSWORD);
         CheckBox clear=app.check(form,"Remove saved password");
-        Spinner key=pick(form,text("SSH key"),list("keys"),value(row,"key"));
+        LinearLayout ssh=app.column(), rdp=app.column();
+        form.addView(ssh);
+        form.addView(rdp);
+        Spinner key=pick(ssh,text("SSH key"),list("keys"),value(row,"key"));
+        EditText domain=field(rdp,text("Domain"),value(row,"domain"),false);
+        protocol.setOnItemSelectedListener(new android.widget.AdapterView.OnItemSelectedListener() {
+            public void onItemSelected(android.widget.AdapterView<?> a,View v,int pos,long id) {
+                ssh.setVisibility(pos==0 ? View.VISIBLE : View.GONE);
+                rdp.setVisibility(pos==1 ? View.VISIBLE : View.GONE);
+            }
+            public void onNothingSelected(android.widget.AdapterView<?> a) {}
+        });
         String id=value(row,"id");
         editor(text("Identity"),form,"deleteIdentity",id,() -> app.call("saveIdentity","id",id,"label",MainActivity.value(label),
+            "protocol",protocol.getSelectedItem().toString(),"domain",MainActivity.value(domain),
             "username",MainActivity.value(user),"password",MainActivity.value(pass),"clearPassword",clear.isChecked(),"key",choice(key)));
     }
 
@@ -724,7 +757,7 @@ final class MobileVault {
         String[] kinds={"Local","Remote","Dynamic"};
         Spinner type=spinner(form,text("Type"),java.util.Arrays.stream(kinds).map(MainActivity::text).toArray(String[]::new));
         type.setSelection(value(row,"kind").equals("Remote")?1:value(row,"kind").equals("Dynamic")?2:0);
-        Spinner host=pick(form,text("Host"),list("hosts"),value(row,"host"));
+        Spinner host=pick(form,text("Host"),forProtocol(list("hosts"),"SSH"),value(row,"host"));
         EditText bind=field(form,text("Bind address"),row==null?"127.0.0.1":value(row,"bind"),false);
         EditText port=app.field(form,text("Listening port"),value(row,"port"),InputType.TYPE_CLASS_NUMBER);
         port.setHint(text("0 = choose an available port"));

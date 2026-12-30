@@ -58,6 +58,11 @@ impl Terminal {
         mods: Modifiers,
     ) -> Option<Vec<u8>> {
         let mode = *self.term.mode();
+        if let Event::Scroll { rows, .. } = event {
+            if !mods.shift && !self.mouse_tracking() {
+                return self.alternate_scroll_input(rows);
+            }
+        }
         if let Event::Release(button) = event {
             if !self.mouse_pressed(button) {
                 return None;
@@ -247,12 +252,16 @@ mod tests {
         assert_eq!(t.alternate_scroll_input(2).unwrap(), b"\x1b[A\x1b[A");
         t.feed(b"\x1b[?1h");
         assert_eq!(t.alternate_scroll_input(-2).unwrap(), b"\x1bOB\x1bOB");
+        let swipe = Scroll { columns: 0, rows: -2 };
+        assert_eq!(input(&mut t, swipe, 0, 0).unwrap(), b"\x1bOB\x1bOB");
+        assert!(t.mouse_input(swipe, (0, 0), Modifiers { shift: true, ..Default::default() }).is_none());
         assert_eq!(
             t.alternate_scroll_input(i32::MAX).unwrap(),
             b"\x1bOA".repeat(64)
         );
         t.feed(b"\x1b[?1007l");
         assert_eq!(t.alternate_scroll_input(-1), None);
+        assert!(input(&mut t, swipe, 0, 0).is_none());
         t.feed(b"\x1b[?1007;1000;1006h");
         assert_eq!(t.alternate_scroll_input(-1), None);
         assert_eq!(

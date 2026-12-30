@@ -176,7 +176,12 @@ impl Shell {
         self.save_vault();
     }
 
+    pub(super) fn panel_colors(&self, cx: &gpui::App) -> theme::Chrome {
+        self.chrome(cx).unwrap_or_else(|| theme::Chrome::from_terminal(theme::BACKGROUND))
+    }
+
     pub fn render_side_panel(&self, window: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let chrome = self.panel_colors(cx);
         let panel = self.side_panel.as_ref()?;
         let tab = |id: &str, name: &str, which: Tab, cx: &mut Context<Self>| {
             let active = panel.tab == which;
@@ -188,12 +193,15 @@ impl Shell {
                 .items_center()
                 .justify_center()
                 .rounded_md()
-                .when(active, |d| d.bg(rgb(theme::SURFACE_ACTIVE)))
-                .surface_feedback(if active { theme::SURFACE_ACTIVE } else { self.chrome(cx).map_or(theme::SIDEBAR, |c| c.panel) })
+                .when(active, |d| d.bg(rgb(chrome.tab_active)))
+                .surface_feedback(if active { chrome.tab_active } else { chrome.panel })
                 .child(svg().path(icon(name)).size(px(16.)).text_color(rgb(if active { theme::TEXT } else { theme::TEXT_MUTED })))
-                .on_click(cx.listener(move |shell, _, _, cx| {
+                .on_click(cx.listener(move |shell, _, window, cx| {
                     if let Some(panel) = &mut shell.side_panel {
                         panel.tab = which;
+                        if which == Tab::Assistant {
+                            window.focus(&shell.panel_focus);
+                        }
                         panel.menu = None;
                         panel.saving = None;
                     }
@@ -202,7 +210,7 @@ impl Shell {
         };
         let tabs = div().flex().gap(px(6.)).child(tab("panel-tab-terminal", "navigate", Tab::Terminal, cx)).child(tab("panel-tab-snippets", "snippets", Tab::Snippets, cx)).child(tab("panel-tab-history", "logs", Tab::History, cx)).child(tab("panel-tab-passwords", "keychain", Tab::Passwords, cx)).child(tab("panel-tab-theme", "theme", Tab::Theme, cx)).child(tab("panel-tab-assistant", "agent", Tab::Assistant, cx).tooltip(|_, cx| cx.new(|_| super::cloud::Tooltip(tr("AI assistant").into())).into()));
         let body = match panel.tab {
-            Tab::Terminal => div().flex_1().min_h_0().child(div().id("terminal-panel-scroll").h_full().overflow_y_scroll()
+            Tab::Terminal => div().flex_1().min_h_0().child(div().id("terminal-panel-scroll").h_full().p(px(2.)).overflow_y_scroll()
                 .child(self.render_panel_terminal(panel, cx))),
             Tab::Snippets => self.render_panel_snippets(panel, &self.panel_focus, window, cx),
             Tab::History => self.render_panel_history(panel, cx),
@@ -224,9 +232,10 @@ impl Shell {
                 .flex()
                 .flex_col()
                 .gap(px(12.))
-                .bg(rgb(self.chrome(cx).map_or(theme::SIDEBAR, |c| c.panel)))
+                .bg(rgb(chrome.panel))
+                .text_color(rgb(chrome.text))
                 .border_l_1()
-                .border_color(rgb(theme::TITLE_BAR))
+                .border_color(rgb(chrome.divider))
                 .text_sm()
                 .child(tabs)
                 .child(reveal)
@@ -236,18 +245,19 @@ impl Shell {
     }
 
     fn render_panel_snippets(&self, panel: &SidePanel, focus: &FocusHandle, window: &Window, cx: &mut Context<Self>) -> Div {
+        let chrome = self.panel_colors(cx);
         let needle = panel.search.trim().to_lowercase();
         let focused = focus.is_focused(window) && panel.saving.is_none();
         let new = div()
             .id("panel-new-snippet")
-            .surface_feedback(theme::INPUT)
+            .surface_feedback(chrome.input)
             .h(px(30.))
             .px_2()
             .flex()
             .items_center()
             .gap_1()
             .rounded_md()
-            .bg(rgb(theme::INPUT))
+            .bg(rgb(chrome.input))
             .text_xs()
             .font_weight(FontWeight::BOLD)
             .text_color(rgb(theme::TEXT))
@@ -264,15 +274,15 @@ impl Shell {
             .items_center()
             .gap_2()
             .rounded_md()
-            .bg(rgb(theme::INPUT))
+            .bg(rgb(chrome.input))
             .border_1()
-            .border_color(rgb(if focused { theme::ACCENT } else { theme::INPUT }))
+            .border_color(rgb(if focused { theme::ACCENT } else { chrome.input }))
             .child(svg().path(icon("search")).size(px(12.)).text_color(rgb(theme::TEXT_MUTED)))
             .child(text_input::text("panel-search", &panel.search, tr("Search"), focused, Mode::Line, cx));
         let search = text_input::field(search, "panel-search", Mode::Line, |shell, window, _| window.focus(&shell.panel_focus), cx);
         let header = div().flex().gap_2().when(empty, |d| d.child(new)).child(search);
 
-        let mut list = div().id("panel-snippets").flex_1().overflow_y_scroll().flex().flex_col().gap(px(4.));
+        let mut list = div().id("panel-snippets").flex_1().p(px(2.)).overflow_y_scroll().flex().flex_col().gap(px(4.));
         let mut any = false;
         for package in &self.vault.packages {
             let snippets: Vec<&Snippet> = self.vault.snippets.iter().filter(|s| s.package == Some(package.id) && matches(s, &needle)).collect();
@@ -292,7 +302,7 @@ impl Shell {
                     .items_center()
                     .gap_2()
                     .rounded_md()
-                    .hover(|s| s.bg(rgb(theme::SURFACE)))
+                    .hover(move |s| s.bg(rgb(chrome.tab)))
                     .child(svg().path(icon("snippets_package")).size(px(16.)).text_color(rgb(theme::TEXT)))
                     .child(div().flex_1().min_w_0().flex().flex_col().child(div().truncate().text_color(rgb(theme::TEXT)).child(package.label.clone())).child(div().text_xs().text_color(rgb(theme::TEXT_MUTED)).child(format!("{count} {}", if count == 1 { "snippet" } else { "snippets" }))))
                     .child(
@@ -342,6 +352,7 @@ impl Shell {
     }
 
     fn render_panel_snippet(&self, panel: &SidePanel, snippet: &Snippet, nested: bool, cx: &mut Context<Self>) -> gpui::Stateful<Div> {
+        let chrome = self.panel_colors(cx);
         let id = snippet.id;
         let selected = panel.selected == Some(id);
         div()
@@ -353,8 +364,8 @@ impl Shell {
             .flex_col()
             .gap_1()
             .rounded_md()
-            .when(selected, |d| d.bg(rgb(theme::SURFACE_ACTIVE)))
-            .hover(|s| s.bg(rgb(theme::SURFACE)))
+            .when(selected, |d| d.bg(rgb(chrome.tab_active)))
+            .hover(move |s| s.bg(rgb(chrome.tab)))
             .child(div().truncate().text_color(rgb(theme::TEXT)).child(snippet.display_label().to_owned()))
             .child(
                 div()
@@ -437,26 +448,36 @@ impl Shell {
     }
 
     fn render_panel_passwords(&self, cx: &mut Context<Self>) -> Div {
-        use super::dialog::{button, Kind};
-        let body = div().flex().flex_col().gap_2().child(tr("Password"));
+        let chrome = self.panel_colors(cx);
+        let body = div().flex().flex_col().gap_2()
+            .child(div().font_weight(FontWeight::SEMIBOLD).child(tr("Password")));
         let Some(view) = self.active_terminal().filter(|v| v.read(cx).assistant_ssh().is_some()) else {
             return body.child(tr("Connect to an SSH host first."));
         };
         let generation = view.read(cx).generation;
         let mut choices = Vec::new();
         if view.read(cx).saved_password().is_some() {
-            choices.push((None, tr("Host password").to_owned()));
+            choices.push((None, tr("Host password").to_owned(), None));
         }
         for identity in self.vault.identities.iter().filter(|i| i.is_ssh()) {
             if identity.password.as_ref().is_some_and(|s| !s.is_empty()) {
-                choices.push((Some(identity.id), format!("{} ({})", identity.label, identity.username)));
+                let username = (identity.username != identity.label && !identity.username.is_empty())
+                    .then(|| identity.username.clone());
+                choices.push((Some(identity.id), identity.label.clone(), username));
             }
         }
         if choices.is_empty() { return body.child(tr("No saved passwords")); }
-        let mut list = div().id("ssh-passwords").overflow_y_scroll().flex_1();
-        for (index, (id, label)) in choices.into_iter().enumerate() {
+        let mut list = div().id("ssh-passwords").flex_1().min_h_0().flex().flex_col()
+            .gap_1().p(px(2.)).overflow_y_scroll();
+        for (index, (id, label, username)) in choices.into_iter().enumerate() {
             let target = view.clone();
-            list = list.child(button(&format!("paste-password-{index}"), &label, Kind::Regular, false)
+            list = list.child(div().id(("paste-password", index)).flex_none()
+                .flex().items_center().gap_2().px_3().py_2().rounded_md()
+                .bg(rgb(chrome.tab)).surface_feedback(chrome.tab)
+                .child(svg().path(icon("keychain")).size(px(16.)).flex_none().text_color(rgb(chrome.muted)))
+                .child(div().flex_1().min_w_0().flex().flex_col()
+                    .child(div().truncate().child(label))
+                    .children(username.map(|name| div().truncate().text_xs().text_color(rgb(chrome.muted)).child(name))))
                 .on_click(cx.listener(move |shell, _, window, cx| {
                     if shell.active_terminal().as_ref() != Some(&target) { return; }
                     target.update(cx, |v, _| {
@@ -473,7 +494,8 @@ impl Shell {
                     });
                 })));
         }
-        body.flex_1().min_h_0().child(tr("Paste only at a password prompt with echo disabled.")).child(list)
+        body.flex_1().min_h_0().child(div().text_xs().text_color(rgb(chrome.muted))
+            .child(tr("Paste only at a password prompt with echo disabled."))).child(list)
     }
 
     fn cpu_button(&self, panel: &SidePanel, cx: &mut Context<Self>) -> Option<AnyElement> {
@@ -507,6 +529,7 @@ impl Shell {
     }
 
     fn render_panel_history(&self, panel: &SidePanel, cx: &mut Context<Self>) -> Div {
+        let chrome = self.panel_colors(cx);
         // Legacy «Host History»: a saved host's own commands; everything for local and unsaved sessions.
         let host = self.workspaces.get(&self.tabs.active().id).and_then(|w| w.panes.get(&w.focused)).and_then(|p| match p.origin {
             super::workspace::Origin::Host(host) => Some(host),
@@ -529,15 +552,15 @@ impl Shell {
             div()
                 .id(SharedString::from(id))
                 .h(px(22.))
-                .w(px(52.))
+                .px_2()
                 .flex()
                 .items_center()
                 .justify_center()
                 .rounded_md()
-                .bg(rgb(if accent { theme::ACCENT } else { theme::SURFACE_ACTIVE }))
+                .bg(rgb(if accent { theme::ACCENT } else { chrome.tab_active }))
                 .text_xs()
-                .font_weight(FontWeight::BLACK)
-                .text_color(rgb(0xffffff))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(rgb(if accent { theme::ON_ACCENT } else { chrome.text }))
                 .child(text.to_owned())
         };
         let rows = commands.into_iter().map(|(i, command)| {
@@ -577,9 +600,9 @@ impl Shell {
                 }
                 None => div().truncate().font_family("Menlo").text_xs().text_color(rgb(theme::TEXT)).child(command.script.clone()).into_any_element(),
             };
-            div().id(hover.clone()).group(hover).px_2().py(px(8.)).flex().items_center().gap_2().rounded_md().hover(|s| s.bg(rgb(theme::SURFACE))).child(div().flex_1().min_w_0().child(title)).child(actions)
+            div().id(hover.clone()).group(hover).px_2().py(px(8.)).flex().items_center().gap_2().rounded_md().hover(move |s| s.bg(rgb(chrome.tab))).child(div().flex_1().min_w_0().child(title)).child(actions)
         });
-        div().flex_1().min_h_0().child(div().id("panel-history").size_full().overflow_y_scroll().flex().flex_col().children(rows))
+        div().flex_1().min_h_0().child(div().id("panel-history").size_full().p(px(2.)).overflow_y_scroll().flex().flex_col().children(rows))
     }
 
     /// Theme: «Font» (family and Text Size) and «Themes»; both change
@@ -587,6 +610,7 @@ impl Shell {
     /// Legacy «Terminal» tab: Search terminal (opens the terminal's search bar,
     /// ↑/↓ step through matches) and the Autocomplete setting.
     fn render_panel_terminal(&self, panel: &SidePanel, cx: &mut Context<Self>) -> Div {
+        let chrome = self.panel_colors(cx);
         let step = |id: &str, previous: bool, cx: &mut Context<Self>| {
             let caret = svg().path(icon("caret_down")).w(px(9.)).h(px(6.)).text_color(rgb(theme::TEXT_MUTED));
             div()
@@ -596,7 +620,7 @@ impl Shell {
                 .items_center()
                 .justify_center()
                 .rounded_sm()
-                .hover(|s| s.bg(rgb(theme::SURFACE_ACTIVE)))
+                .hover(move |s| s.bg(rgb(chrome.tab_active)))
                 .child(if previous { caret.with_transformation(gpui::Transformation::rotate(gpui::percentage(0.5))) } else { caret })
                 .on_click(cx.listener(move |shell, _, window, cx| {
                     if let Some(view) = shell.active_terminal() {
@@ -609,14 +633,14 @@ impl Shell {
         };
         let search = div()
             .id("panel-terminal-search")
-            .surface_feedback(theme::INPUT)
+            .surface_feedback(chrome.input)
             .h(px(32.))
             .px_2()
             .flex()
             .items_center()
             .gap_2()
             .rounded(px(5.))
-            .bg(rgb(theme::INPUT))
+            .bg(rgb(chrome.input))
             .child(svg().path(icon("search")).size(px(14.)).text_color(rgb(theme::TEXT_MUTED)))
             .child(div().flex_1().text_xs().text_color(rgb(theme::TEXT_MUTED)).child(termian_native::ui_format!("Search terminal - {}", "Поиск в терминале: {}", if cfg!(target_os = "macos") { "⌘ + F" } else { "Ctrl + F" })))
             .on_click(cx.listener(|shell, _, window, cx| {
@@ -676,6 +700,7 @@ impl Shell {
                     })
                     .collect(),
             )
+            .bg(rgb(chrome.input))
             .flex()
             .flex_col()
         });
@@ -728,8 +753,8 @@ impl Shell {
                     }
                     row
                 });
-                div().id("macro-commands").max_h(px(180.)).overflow_y_scroll()
-                    .flex().flex_col().bg(rgb(theme::INPUT)).children(rows)
+                div().id("macro-commands").max_h(px(180.)).p(px(2.)).overflow_y_scroll()
+                    .flex().flex_col().bg(rgb(chrome.input)).children(rows)
             });
             div().flex().flex_col().gap_1()
                 .child(button("macro-record", tr(if recording { "Finish recording" } else { "Record command macro" }), Kind::Regular, !recording && !ready)
@@ -774,12 +799,13 @@ impl Shell {
             .child(search)
             .children(self.cpu_button(panel, cx))
             .children(controls)
-            .child(div().h(px(1.)).w_full().bg(rgb(theme::TITLE_BAR)))
+            .child(div().h(px(1.)).w_full().bg(rgb(chrome.divider)))
             .child(autocomplete)
             .children(choices)
     }
 
     fn render_panel_theme(&self, panel: &SidePanel, cx: &mut Context<Self>) -> Div {
+        let chrome = self.panel_colors(cx);
         let settings = &self.vault.terminal;
         let size = settings.font_size;
         let step = |id: &str, text: &str, disabled: bool| {
@@ -790,9 +816,10 @@ impl Shell {
                 .items_center()
                 .justify_center()
                 .rounded_md()
-                .bg(rgb(theme::SURFACE_ACTIVE))
+                .bg(rgb(chrome.tab_active))
                 .font_weight(FontWeight::BOLD)
                 .text_color(rgb(theme::TEXT))
+                .when(!disabled, |d| d.surface_feedback(chrome.tab_active))
                 .when(disabled, |d| d.opacity(0.4))
                 .child(text.to_owned())
         };
@@ -816,13 +843,13 @@ impl Shell {
         let font = panel.font_open.then(|| {
             let picker = div()
                 .id("panel-font-family")
-                .surface_feedback(theme::INPUT)
+                .surface_feedback(chrome.input)
                 .h(px(36.))
                 .px_3()
                 .flex()
                 .items_center()
                 .rounded_md()
-                .bg(rgb(theme::INPUT))
+                .bg(rgb(chrome.input))
                 .text_color(rgb(theme::TEXT))
                 .child(div().flex_1().child(settings.font_family.clone()))
                 .child(svg().path(icon("caret_down")).size(px(10.)).text_color(rgb(theme::TEXT_MUTED)))
@@ -833,7 +860,7 @@ impl Shell {
                     cx.notify();
                 }));
             let list = panel.fonts_list_open.then(|| {
-                let mut list = div().id("panel-font-list").max_h(px(240.)).overflow_y_scroll().p_1().rounded_md().bg(rgb(theme::SURFACE)).border_1().border_color(rgb(theme::SURFACE_ACTIVE));
+                let mut list = div().id("panel-font-list").max_h(px(240.)).overflow_y_scroll().p_1().rounded_md().bg(rgb(chrome.tab)).border_1().border_color(rgb(chrome.tab_active));
                 for (i, family) in FONT_FAMILIES.iter().enumerate() {
                     list = list.child(menu_row(format!("panel-font-{i}"), family, false, false).on_click(cx.listener(move |shell, _, _, cx| {
                         if let Some(panel) = &mut shell.side_panel {
@@ -849,7 +876,7 @@ impl Shell {
                 .items_center()
                 .child(div().flex_1().text_color(rgb(theme::TEXT_MUTED)).child(tr("Text Size")))
                 .child(step("panel-size-down", "−", size <= MIN_FONT_SIZE).when(size > MIN_FONT_SIZE, |d| d.on_click(cx.listener(move |shell, _, _, cx| shell.update_terminal(|t| t.set_font_size(size - 1), cx)))))
-                .child(div().w(px(51.)).mx(px(5.)).h(px(36.)).flex().items_center().justify_center().rounded_md().border_1().border_color(rgb(theme::SURFACE_ACTIVE)).text_color(rgb(theme::TEXT)).child(size.to_string()))
+                .child(div().w(px(51.)).mx(px(5.)).h(px(36.)).flex().items_center().justify_center().rounded_md().border_1().border_color(rgb(chrome.tab_active)).text_color(rgb(theme::TEXT)).child(size.to_string()))
                 .child(step("panel-size-up", "+", size >= MAX_FONT_SIZE).when(size < MAX_FONT_SIZE, |d| d.on_click(cx.listener(move |shell, _, _, cx| shell.update_terminal(|t| t.set_font_size(size + 1), cx)))));
             div().flex().flex_col().gap(px(10.)).child(picker).children(list).child(text_size)
         });
@@ -888,8 +915,8 @@ impl Shell {
                 .items_center()
                 .gap(px(10.))
                 .rounded(px(6.))
-                .when(active, |d| d.bg(rgb(theme::SURFACE_ACTIVE)))
-                .surface_feedback(if active { theme::SURFACE_ACTIVE } else { theme::BACKGROUND })
+                .when(active, |d| d.bg(rgb(chrome.tab_active)))
+                .surface_feedback(if active { chrome.tab_active } else { chrome.panel })
                 .child(swatch)
                 .child(
                     div()
@@ -914,8 +941,8 @@ impl Shell {
             .gap(px(10.))
             .child(font_header)
             .children(font)
-            .child(div().h(px(1.)).bg(rgb(theme::SURFACE_ACTIVE)))
+            .child(div().h(px(1.)).bg(rgb(chrome.tab_active)))
             .child(div().text_color(rgb(theme::TEXT_MUTED)).child(tr("Themes")))
-            .child(div().id("panel-themes").flex_1().overflow_y_scroll().flex().flex_col().gap(px(2.)).children(rows))
+            .child(div().id("panel-themes").flex_1().p(px(2.)).overflow_y_scroll().flex().flex_col().gap(px(2.)).children(rows))
     }
 }

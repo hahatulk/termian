@@ -18,8 +18,8 @@ use termian_native::theme;
 use super::settings::{action_button, MUTED};
 
 const REFRESH: Duration = Duration::from_secs(2);
-const OK: u32 = 0x3dcc94;
-const DENIED: u32 = 0xec706f;
+const OK: u32 = theme::ACCENT;
+const DENIED: u32 = theme::ERROR;
 
 pub struct FileAccessWindow {
     folders: Vec<Folder>,
@@ -95,8 +95,8 @@ impl Render for FileAccessWindow {
                 .py(px(10.))
                 .rounded(px(8.))
                 .border_1()
-                .border_color(rgb(0x454950))
-                .bg(rgb(0x202328))
+                .border_color(rgb(theme::INPUT))
+                .bg(rgb(theme::SURFACE))
                 .child(div().size(px(8.)).flex_none().rounded_full().bg(rgb(tone)))
                 .child(
                     div()
@@ -109,6 +109,7 @@ impl Render for FileAccessWindow {
         });
         div()
             .id("file-access")
+            .font_family(theme::UI_FONT)
             .track_focus(&self.focus)
             .on_key_down(cx.listener(|_, event: &KeyDownEvent, window, _| {
                 if event.keystroke.key == "escape" {
@@ -117,7 +118,7 @@ impl Render for FileAccessWindow {
             }))
             .size_full()
             .overflow_y_scroll()
-            .bg(rgb(0x272b30))
+            .bg(rgb(theme::BACKGROUND))
             .text_color(rgb(theme::TEXT))
             .px(px(24.))
             .pt(px(if cfg!(target_os = "macos") { 40. } else { 22. }))

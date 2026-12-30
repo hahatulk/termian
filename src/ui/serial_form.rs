@@ -215,7 +215,7 @@ impl TerminalView {
                     .rounded_md()
                     .bg(rgb(if active { theme::ACCENT } else { theme::INPUT }))
                     .surface_feedback(if active { theme::ACCENT } else { theme::INPUT })
-                    .text_color(rgb(if active { 0xffffff } else { theme::TEXT }))
+                    .text_color(rgb(if active { theme::ON_ACCENT } else { theme::TEXT }))
                     .child(text.clone())
                     .on_click(cx.listener(move |view, _, _, cx| {
                         if let Some(form) = view.serial_form.as_mut() {

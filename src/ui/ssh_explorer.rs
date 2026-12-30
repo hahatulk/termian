@@ -4,7 +4,6 @@ use gpui::{div, prelude::*, px, rgb, svg, AnyElement, Context, Div, Pixels, Shar
 use termian_native::files::{self, Entry};
 use termian_native::language::text as tr;
 use termian_native::remote_fs::FolderListing;
-use termian_native::theme;
 
 use super::{TerminalEvent, TerminalView};
 use crate::ui::{assets::icon, cloud::Tooltip, pointer::PointerFeedback};
@@ -169,9 +168,11 @@ impl TerminalView {
     }
 
     pub(super) fn render_explorer(&self, width: Pixels, cx: &mut Context<Self>) -> Div {
+        let chrome = self.chrome();
+        let button = |id, image, label| button(id, image, label, chrome.text);
         let path = self.explorer.path.as_deref();
         let up = path.and_then(files::parent).map(|path| {
-            button("ssh-explorer-up", "arrow_left", "Up one level")
+            button("ssh-explorer-up", "sftp_arrow", "Up one level")
                 .on_click(cx.listener(move |view, _, _, cx| view.explorer_navigate(Some(path.clone()), cx)))
         });
         let follow = self.explorer.cwd.as_ref().filter(|cwd| Some(cwd.as_str()) != path).map(|_| {
@@ -187,21 +188,31 @@ impl TerminalView {
         } else {
             div().into_any_element()
         };
-        div().w(width).h_full().flex_none().flex().flex_col().overflow_hidden()
-            .border_r_1().border_color(rgb(theme::SURFACE_ACTIVE)).bg(rgb(theme::TITLE_BAR))
-            .child(div().flex().items_center().justify_between().px_2().h(px(32.)).flex_none()
-                .child(div().text_sm().min_w_0().truncate().child(tr("SSH Explorer")))
-                .child(button("ssh-explorer-close", "close", "Close")
-                    .on_click(cx.listener(|view, _, _, cx| view.toggle_explorer(cx)))))
-            .child(div().flex().gap_1().items_center().px_2().flex_none()
+        let header = div().flex().items_center().flex_none().gap_1()
+            .child(div().flex_1().min_w_0().pl_1().truncate()
+                .font_weight(gpui::FontWeight::SEMIBOLD).child(tr("SSH Explorer")))
+            .child(button("ssh-explorer-refresh", "sync", "Refresh")
+                .on_click(cx.listener(|view, _, _, cx| view.explorer_navigate(view.explorer.path.clone(), cx))))
+            .child(button("ssh-explorer-close", "close", "Close")
+                .on_click(cx.listener(|view, _, _, cx| view.toggle_explorer(cx))));
+        let location = path.map(|path| {
+            let full_path = path.to_owned();
+            div().flex_none().flex().items_center().h(px(34.)).px_1().gap_1()
+                .rounded_md().bg(rgb(chrome.input))
                 .children(up)
+                .child(div().id("ssh-explorer-path").flex_1().min_w_0().px_1()
+                    .truncate().child(full_path.clone())
+                    .tooltip(move |_, cx| cx.new(|_| Tooltip(full_path.clone())).into()))
                 .children(follow)
-                .child(button("ssh-explorer-refresh", "sync", "Refresh")
-                    .on_click(cx.listener(|view, _, _, cx| view.explorer_navigate(view.explorer.path.clone(), cx)))))
-            .children(path.map(|path| div().px_2().py_1().text_xs().text_color(rgb(theme::TEXT_MUTED))
-                .truncate().child(path.to_owned())))
+        });
+        div().w(width).h_full().flex_none().flex().flex_col().overflow_hidden()
+            .p(px(10.)).gap_2().text_sm().text_color(rgb(chrome.text))
+            .border_r_1().border_color(rgb(chrome.divider))
+            .bg(rgb(chrome.panel))
+            .child(header)
+            .children(location)
             .children(self.explorer.error.as_ref().map(|error| status(error.clone())))
-            .child(div().id("ssh-explorer-tree").flex_1().min_h_0().overflow_y_scroll().child(body))
+            .child(div().id("ssh-explorer-tree").p(px(2.)).flex_1().min_h_0().overflow_y_scroll().child(body))
     }
 
     fn explorer_rows(&self, path: &str, depth: usize, cx: &mut Context<Self>) -> Vec<AnyElement> {
@@ -216,19 +227,20 @@ impl TerminalView {
             Ok(entries) => entries,
             Err(error) => return vec![status(error.clone()).into_any_element()],
         };
+        let chrome = self.chrome();
         let mut rows = Vec::with_capacity(entries.len());
         for entry in entries {
             let target = files::join(path, &entry.name);
             let expanded = self.explorer.expanded.contains(&target);
             let row = div().id(SharedString::from(target.clone()))
-                .pl(px(8. + (depth.min(12) * 10) as f32)).pr_2().h(px(24.))
-                .flex().items_center().gap_1().text_xs().text_color(rgb(theme::TEXT))
-                .icon_feedback()
-                .child(div().w(px(10.)).flex_none().child(if entry.is_dir {
-                    if expanded { "▾" } else { "▸" }
-                } else { "" }))
-                .child(svg().path(icon(if entry.is_dir { "folder" } else { "file" }))
-                    .size(px(14.)).flex_none().text_color(rgb(theme::TEXT_MUTED)))
+                .pl(px(4. + (depth.min(10) * 12) as f32)).pr_2().h(px(30.))
+                .flex().items_center().gap(px(6.)).rounded_md().icon_feedback()
+                .child(div().w(px(12.)).flex_none().flex().items_center().justify_center()
+                    .opacity(0.7).when(entry.is_dir, |d| d.child(
+                        svg().path(icon("sftp_chevron")).size(px(12.)).text_color(rgb(chrome.text))
+                            .when(expanded, |s| s.with_transformation(
+                                gpui::Transformation::rotate(gpui::percentage(0.25)))))))
+                .child(crate::ui::sftp::entry_icon(entry))
                 .child(div().min_w_0().truncate().child(entry.name.clone()));
             let selection = target.clone();
             let is_dir = entry.is_dir;
@@ -249,13 +261,13 @@ impl TerminalView {
 }
 
 fn status(text: impl Into<SharedString>) -> Div {
-    div().px_2().py_1().text_xs().text_color(rgb(theme::TEXT_MUTED)).child(text.into())
+    div().px_2().py_1().text_sm().opacity(0.75).child(text.into())
 }
 
-fn button(id: &'static str, image: &'static str, label: &'static str) -> Stateful<Div> {
-    div().id(id).size(px(24.)).flex_none().flex().items_center().justify_center()
-        .rounded_sm().icon_feedback()
-        .child(svg().path(icon(image)).size(px(13.)).text_color(rgb(theme::TEXT)))
+fn button(id: &'static str, image: &'static str, label: &'static str, color: u32) -> Stateful<Div> {
+    div().id(id).size(px(30.)).flex_none().flex().items_center().justify_center()
+        .rounded_md().icon_feedback()
+        .child(svg().path(icon(image)).size(px(16.)).text_color(rgb(color)))
         .tooltip(move |_, cx| cx.new(|_| Tooltip(tr(label).into())).into())
 }
 

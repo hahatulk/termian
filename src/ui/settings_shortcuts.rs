@@ -47,7 +47,7 @@ fn caps(shortcut: &str) -> Div {
             .bg(rgb(0x41455c))
             .text_size(px(if word { 8. } else { 13. }))
             .font_weight(FontWeight::MEDIUM)
-            .text_color(rgb(0xb4b6c3))
+            .text_color(rgb(theme::TEXT_MUTED))
             .child(cap)
     }))
 }
@@ -251,7 +251,7 @@ impl SettingsWindow {
                                     div()
                                         .id(SharedString::from(format!("shortcut-scheme-remove-{choice}")))
                                         .rounded_sm().icon_feedback()
-                                        .text_color(rgb(0xec706f))
+                                        .text_color(rgb(theme::ERROR))
                                         .child("✕")
                                         .on_click(cx.listener(move |settings, _, _, cx| {
                                             cx.stop_propagation();
@@ -268,7 +268,7 @@ impl SettingsWindow {
                         settings.change_shortcuts(cx, move |s| s.select((pick != "Disabled").then_some(pick.as_str())));
                     }))
             });
-            header.push(div().mt(px(6.)).w(px(320.)).p(px(5.)).rounded(px(15.)).border_1().border_color(rgba(0xffffff1a)).bg(rgb(0x2f3348)).children(items).into_any_element());
+            header.push(div().mt(px(6.)).w(px(320.)).p(px(5.)).rounded(px(15.)).border_1().border_color(rgba(0xffffff1a)).bg(rgb(theme::SURFACE)).children(items).into_any_element());
         }
 
         if let Some(scheme) = self.remove_scheme.clone() {
@@ -278,7 +278,7 @@ impl SettingsWindow {
                     .p(px(15.))
                     .max_w(px(520.))
                     .rounded(px(10.))
-                    .bg(rgb(0x2f3348))
+                    .bg(rgb(theme::SURFACE))
                     .text_size(px(14.))
                     .text_color(rgb(theme::TEXT))
                     .child(div().font_weight(FontWeight::SEMIBOLD).child(tr("Remove shortcuts scheme")))
@@ -293,7 +293,7 @@ impl SettingsWindow {
                                 settings.remove_scheme = None;
                                 cx.notify();
                             })))
-                            .child(action_button("shortcut-remove-confirm", tr("Remove"), false, false).bg(rgb(0xec706f)).border_color(rgb(0xec706f)).on_click(cx.listener(
+                            .child(action_button("shortcut-remove-confirm", tr("Remove"), false, false).bg(rgb(theme::ERROR)).border_color(rgb(theme::ERROR)).on_click(cx.listener(
                                 move |settings, _, _, cx| {
                                     settings.remove_scheme = None;
                                     let scheme = scheme.clone();

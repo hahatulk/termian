@@ -17,10 +17,11 @@ pub const INPUT: u32 = 0x3a3e54;
 pub const TEXT: u32 = 0xe6e8ef;
 
 /// Bundle: muted label colour in main CSS.
-pub const TEXT_MUTED: u32 = 0x8d91a5;
+pub const TEXT_MUTED: u32 = 0xb1b7c8;
 
 /// Bundle: accent green (default terminal theme cursor).
 pub const ACCENT: u32 = 0x21b568;
+pub const ON_ACCENT: u32 = 0x151826;
 
 /// Bundle: `--red`, destructive buttons and errors.
 pub const ERROR: u32 = 0xf25e61;

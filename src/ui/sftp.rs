@@ -338,7 +338,7 @@ fn button(id: &str, label: &str, primary: bool) -> Stateful<Div> {
         .justify_center()
         .rounded_md()
         .font_weight(gpui::FontWeight::SEMIBOLD)
-        .text_color(rgb(if primary { 0xffffff } else { theme::TEXT }))
+        .text_color(rgb(if primary { theme::ON_ACCENT } else { theme::TEXT }))
         .bg(rgb(if primary { theme::ACCENT } else { theme::SURFACE }))
         .surface_feedback(if primary { theme::ACCENT } else { theme::SURFACE })
         .child(label.to_owned())
@@ -583,7 +583,7 @@ impl Shell {
             .child(
                 div()
                     .id(SharedString::from(format!("pick-local-{key}")))
-                    .surface_feedback(theme::SURFACE_ACTIVE)
+                    .surface_feedback(theme::ACCENT)
                     .h(px(30.))
                     .px_3()
                     .flex()
@@ -593,8 +593,8 @@ impl Shell {
                     .bg(rgb(theme::ACCENT))
                     .text_sm()
                     .font_weight(gpui::FontWeight::SEMIBOLD)
-                    .text_color(rgb(0xffffff))
-                    .child(svg().path(icon("local")).size(px(14.)).text_color(rgb(0xffffff)))
+                    .text_color(rgb(theme::ON_ACCENT))
+                    .child(svg().path(icon("local")).size(px(14.)).text_color(rgb(theme::ON_ACCENT)))
                     .child(tr("Local"))
                     .on_click(cx.listener(move |shell, _, _, cx| {
                         shell.show_local(side);
@@ -1078,8 +1078,8 @@ impl Shell {
 
     fn render_row(&self, side: Side, entry: Option<&Entry>, selected: bool, cx: &mut Context<Self>) -> Stateful<Div> {
         let name = entry.map(|e| e.name.clone()).unwrap_or_else(|| "..".into());
-        let text = if selected { 0xffffff } else if entry.is_some_and(Entry::is_hidden) { HIDDEN_TEXT } else { theme::TEXT };
-        let muted = if selected { 0xffffff } else { theme::TEXT_MUTED };
+        let text = if selected { theme::ON_ACCENT } else if entry.is_some_and(Entry::is_hidden) { HIDDEN_TEXT } else { theme::TEXT };
+        let muted = if selected { theme::ON_ACCENT } else { theme::TEXT_MUTED };
         let cell = |width: f32, content: String| div().w(px(width)).flex_none().text_color(rgb(muted)).text_sm().truncate().child(content);
         let icon_el = match entry {
             Some(e) => entry_icon(e),

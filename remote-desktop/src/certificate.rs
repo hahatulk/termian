@@ -13,6 +13,7 @@ pub struct Prompt {
     pub remember: bool,
     endpoint: String,
     subject: String,
+    self_signed: bool,
     valid_from: String,
     valid_until: String,
     previous: Option<[u8; 32]>,
@@ -69,8 +70,11 @@ impl Prompt {
             return None;
         }
         let cert = Certificate::from_der(der).ok()?;
-        self_signed(&cert)?;
         let tbs = cert.tbs_certificate();
+        let is_self_signed = tbs.subject() == tbs.issuer();
+        if is_self_signed {
+            self_signed(&cert)?;
+        }
         let dates = tbs.validity();
         let now = SystemTime::now();
         if now < dates.not_before.to_system_time() || now > dates.not_after.to_system_time() {
@@ -83,12 +87,13 @@ impl Prompt {
             valid_until: dates.not_after.to_string(),
             fingerprint: Sha256::digest(der).into(),
             previous,
+            self_signed: is_self_signed,
             remember: false,
         })
     }
 
     pub fn remembered(&self) -> bool {
-        self.previous == Some(self.fingerprint)
+        self.self_signed && self.previous == Some(self.fingerprint)
     }
 
     pub fn show(&mut self, ui: &mut egui::Ui) -> Option<bool> {
@@ -116,7 +121,11 @@ impl Prompt {
                 tr("The certificate for this host has changed."),
             );
         }
-        ui.label(tr("This certificate is self-signed. Verify its SHA-256 fingerprint with the administrator before connecting."));
+        ui.label(tr(if self.self_signed {
+            "This certificate is self-signed. Verify its SHA-256 fingerprint with the administrator before connecting."
+        } else {
+            "Unknown certificate issuer. Verify the SHA-256 fingerprint with the administrator before connecting."
+        }));
         ui.separator();
         ui.label(format!("{}: {}", tr("Subject"), self.subject));
         ui.label(format!("{}: {}", tr("Valid from"), self.valid_from));
@@ -128,22 +137,31 @@ impl Prompt {
             ui.monospace(hex(old));
         }
         ui.separator();
-        ui.scope(|ui| {
-            let widgets = &mut ui.visuals_mut().widgets;
-            widgets.inactive.bg_stroke = egui::Stroke::new(1.0, color(theme::TEXT_MUTED));
-            widgets.hovered.bg_stroke = egui::Stroke::new(1.0, color(theme::ACCENT));
-            ui.checkbox(
-                &mut self.remember,
-                tr("Remember this certificate for this host"),
-            );
-        });
-        ui.horizontal(|ui| {
+        if self.self_signed {
+            ui.scope(|ui| {
+                let widgets = &mut ui.visuals_mut().widgets;
+                widgets.inactive.bg_stroke = egui::Stroke::new(1.0, color(theme::TEXT_MUTED));
+                widgets.hovered.bg_stroke = egui::Stroke::new(1.0, color(theme::ACCENT));
+                ui.checkbox(
+                    &mut self.remember,
+                    tr("Remember this certificate for this host"),
+                );
+            });
+        }
+        ui.horizontal_wrapped(|ui| {
             if ui.button(tr("Cancel")).clicked() {
                 return Some(false);
             }
-            ui.add(egui::Button::new(tr("Connect")).fill(color(theme::CONNECTING)))
-                .clicked()
-                .then_some(true)
+            ui.add(
+                egui::Button::new(tr(if self.remember {
+                    "Connect"
+                } else {
+                    "Ignore and connect once"
+                }))
+                .fill(color(theme::CONNECTING)),
+            )
+            .clicked()
+            .then_some(true)
         })
         .inner
     }
@@ -156,7 +174,7 @@ mod tests {
     use picky::x509::{certificate::CertificateBuilder, date::UtcDate, name::DirectoryName};
 
     #[test]
-    fn only_a_valid_self_signature_allows_an_exception_for_unknown_issuer() {
+    fn only_a_valid_self_signature_can_be_remembered() {
         let key = PrivateKey::generate_rsa(2048).unwrap();
         let issue = |year| {
             CertificateBuilder::new()
@@ -174,6 +192,23 @@ mod tests {
         let reason = rustls::Error::InvalidCertificate(CertificateError::UnknownIssuer).to_string();
         let prompt =
             |bytes: &[u8], previous| Prompt::new(bytes, "desktop.test:3389", &reason, previous);
+        let issued = CertificateBuilder::new()
+            .validity(
+                UtcDate::ymd(2020, 1, 1).unwrap(),
+                UtcDate::ymd(2099, 1, 1).unwrap(),
+            )
+            .issuer(DirectoryName::new_common_name("Test CA"), &key)
+            .authority_key_identifier(vec![1; 20])
+            .subject(
+                DirectoryName::new_common_name("desktop.test"),
+                key.to_public_key().unwrap(),
+            )
+            .build()
+            .unwrap()
+            .to_der()
+            .unwrap();
+        let once = prompt(&issued, Some(Sha256::digest(&issued).into())).unwrap();
+        assert!(!once.self_signed && !once.remember && !once.remembered());
         let first = prompt(&der, None).unwrap();
         assert!(!first.remember);
         assert!(!first.remembered());

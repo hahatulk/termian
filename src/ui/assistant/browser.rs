@@ -47,7 +47,7 @@ impl Folder {
         text
     }
 
-    pub(super) fn render(&self, cx: &Context<Shell>) -> Div {
+    pub(super) fn render(&self, chrome: theme::Chrome, cx: &Context<Shell>) -> Div {
         let id = self.id;
         let button =
             |key: &str, label: &'static str, action: Action| {
@@ -72,7 +72,7 @@ impl Folder {
             .flex()
             .flex_col()
             .max_h(px(210.))
-            .overflow_y_scroll();
+            .p(px(2.)).overflow_y_scroll();
         if self.entries.is_empty() {
             rows = rows.child(div().p_2().text_xs().child(tr("Folder is empty")));
         }
@@ -92,7 +92,7 @@ impl Folder {
                     .gap_2()
                     .p_1()
                     .rounded_md()
-                    .surface_feedback(theme::INPUT)
+                    .surface_feedback(chrome.input)
                     .child(entry_icon(entry))
                     .child(div().flex_1().min_w_0().child(entry.name.clone()))
                     .when(!entry.is_dir, |d| {
@@ -130,7 +130,7 @@ impl Folder {
             .gap_1()
             .rounded_md()
             .p_2()
-            .bg(rgb(theme::INPUT))
+            .bg(rgb(chrome.input))
             .child(div().text_xs().child(format!(
                 "{}  ({}/{})",
                 self.path,

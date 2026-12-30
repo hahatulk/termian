@@ -25,12 +25,12 @@ const POLL_INTERVAL: Duration = Duration::from_secs(60);
 const AUTO_SYNC_FIRST: Duration = Duration::from_secs(60);
 const AUTO_SYNC_INTERVAL: Duration = Duration::from_secs(60 * 60);
 
-const BORDER: u32 = 0x454950;
-const PANEL: u32 = 0x202328;
-const GROUP: u32 = 0x292d38;
+const BORDER: u32 = theme::INPUT;
+const PANEL: u32 = theme::BACKGROUND;
+const GROUP: u32 = theme::SURFACE;
 const UPLOAD_TONE: u32 = 0xf0bc6b;
 const DOWNLOAD_TONE: u32 = 0x6ac9fd;
-const ERROR_TONE: u32 = 0xec706f;
+const ERROR_TONE: u32 = theme::ERROR;
 /// Legacy title-bar badge text (`#131626`).
 const BADGE_TEXT: u32 = 0x131626;
 
@@ -301,7 +301,7 @@ fn button(id: &str, label: &str, primary: bool, disabled: bool) -> Stateful<Div>
         .bg(rgb(if primary { theme::ACCENT } else { theme::SURFACE_ACTIVE }))
         .text_xs()
         .font_weight(FontWeight::MEDIUM)
-        .text_color(rgb(0xffffff))
+        .text_color(rgb(if primary { theme::ON_ACCENT } else { theme::TEXT }))
         .when(!disabled, |d| d.surface_feedback(if primary { theme::ACCENT } else { theme::SURFACE_ACTIVE }))
         .when(disabled, |d| d.opacity(0.45))
         .child(label.to_owned())
@@ -771,7 +771,7 @@ impl Shell {
                 .gap(px(12.))
                 .rounded(px(6.))
                 .border_1()
-                .border_color(rgb(0x3a4050))
+                .border_color(rgb(theme::INPUT))
                 .child(div().text_xs().font_weight(FontWeight::SEMIBOLD).text_color(rgb(theme::TEXT)).child(tr("HTTP Basic auth")))
                 .child(
                     super::dialog::checkbox("cloud-basic", tr("Сервер за прокси с Basic auth"), basic).text_xs().on_click(cx.listener(move |shell, _, _, cx| {

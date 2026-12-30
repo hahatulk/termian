@@ -194,7 +194,7 @@ pub(super) fn arrow(open: bool) -> impl IntoElement {
 }
 
 pub(super) fn menu_list(children: Vec<AnyElement>) -> Div {
-    div().mt(px(6.)).p(px(5.)).rounded(px(15.)).border_1().border_color(rgba(0xffffff1a)).bg(rgb(0x2f3348)).max_h(px(260.)).overflow_hidden().children(children)
+    div().mt(px(6.)).p(px(5.)).rounded(px(15.)).border_1().border_color(rgba(0xffffff1a)).bg(rgb(theme::SURFACE)).max_h(px(260.)).overflow_hidden().children(children)
 }
 
 pub(super) fn menu_item(id: SharedString, text: &str, selected: bool) -> Stateful<Div> {
@@ -442,7 +442,7 @@ impl SettingsWindow {
                 .items_center()
                 .justify_center()
                 .rounded(px(6.))
-                .bg(rgb(0x3e4257))
+                .bg(rgb(theme::DIALOG_ROW))
                 .text_size(px(16.))
                 .font_weight(FontWeight::BOLD)
                 .text_color(rgb(theme::TEXT))
@@ -561,7 +561,7 @@ impl SettingsWindow {
                 .mt(px(15.))
                 .px(px(10.))
                 .rounded(px(6.))
-                .bg(rgb(0x353950))
+                .bg(rgb(theme::SURFACE_ACTIVE))
                 .child(
                     div()
                         .id("term-script")
@@ -622,7 +622,7 @@ impl SettingsWindow {
                                     .id(SharedString::from(format!("term-shell-remove-{index}")))
                                     .rounded_sm().icon_feedback()
                                     .ml(px(8.))
-                                    .text_color(rgb(0xec706f))
+                                    .text_color(rgb(theme::ERROR))
                                     .child("✕")
                                     .on_click(cx.listener(move |settings, _, _, cx| {
                                         cx.stop_propagation();

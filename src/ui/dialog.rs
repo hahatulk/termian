@@ -20,14 +20,13 @@ pub enum Kind {
 
 pub fn button(id: &str, label: &str, kind: Kind, disabled: bool) -> Stateful<Div> {
     let (bg, fg) = match kind {
-        Kind::Accent => (Some(theme::ACCENT), 0xffffff),
-        Kind::Error => (Some(theme::ERROR), 0xffffff),
-        Kind::Regular => (Some(theme::SURFACE_ACTIVE), theme::TEXT),
-        Kind::Text => (None, theme::TEXT),
+        Kind::Accent => (Some(theme::ACCENT), theme::ON_ACCENT),
+        Kind::Error => (Some(theme::ERROR), theme::ON_ACCENT),
+        Kind::Regular | Kind::Text => (None, theme::TEXT),
     };
     div()
         .id(SharedString::from(id.to_owned()))
-        .h(px(36.))
+        .min_h(px(36.))
         .px_4()
         .flex()
         .items_center()
@@ -35,9 +34,11 @@ pub fn button(id: &str, label: &str, kind: Kind, disabled: bool) -> Stateful<Div
         .rounded_md()
         .font_weight(FontWeight::SEMIBOLD)
         .text_color(rgb(fg))
+        .when(kind == Kind::Regular, |d| d.bg(gpui::rgba(0xffffff1a)))
         .when_some(bg, |d, bg| d.bg(rgb(bg)))
         .when(!disabled, |d| match bg {
             Some(color) => d.surface_feedback(color),
+            None if kind == Kind::Regular => d.pointer_feedback(gpui::rgba(0xffffff2a), gpui::rgba(0xffffff40)),
             None => d.icon_feedback(),
         })
         .when(disabled, |d| d.opacity(0.5))

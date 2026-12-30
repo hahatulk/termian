@@ -62,7 +62,7 @@ pub struct TabDrag {
 
 impl gpui::Render for TabDrag {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        div().px_3().py_1().rounded_md().bg(rgb(theme::ACCENT)).text_sm().text_color(rgb(0xffffff)).child(self.title.clone())
+        div().px_3().py_1().rounded_md().bg(rgb(theme::ACCENT)).text_sm().text_color(rgb(theme::ON_ACCENT)).child(self.title.clone())
     }
 }
 
@@ -593,6 +593,7 @@ impl Shell {
                 view.set_area(w, h - header);
                 view.set_autocomplete(enabled, candidates);
             });
+            let chrome = pane.view.read(cx).chrome();
             let focused = framed && id == workspace.focused;
             let border = if workspace.broadcast { theme::ERROR } else { theme::ACCENT };
             area = area.child(
@@ -602,7 +603,7 @@ impl Shell {
                     .top(px(top))
                     .w(px(w))
                     .h(px(h))
-                    .when(framed, |d| d.border_1().border_color(rgb(if focused || workspace.broadcast { border } else { theme::TITLE_BAR })))
+                    .when(framed, |d| d.border_1().border_color(rgb(if focused || workspace.broadcast { border } else { chrome.panel })))
                     .flex()
                     .flex_col()
                     .drag_over::<TabDrag>(|style, _, _, _| style.border_2().border_color(rgb(theme::ACCENT)))
@@ -638,7 +639,7 @@ impl Shell {
                                 .flex()
                                 .items_center()
                                 .gap_2()
-                                .bg(rgb(theme::TITLE_BAR))
+                                .bg(rgb(chrome.panel))
                                 .text_xs()
                                 .text_color(rgb(if focused { theme::TEXT } else { theme::TEXT_MUTED }))
                                 .child(div().flex_1().truncate().child(pane.title.clone()))
@@ -650,7 +651,7 @@ impl Shell {
                                         .items_center()
                                         .justify_center()
                                         .rounded_sm()
-                                        .hover(|s| s.bg(rgb(theme::SURFACE_ACTIVE)))
+                                        .hover(move |s| s.bg(rgb(chrome.tab_active)))
                                         .child(gpui::svg().path(super::assets::icon("expand")).size(px(10.)).text_color(rgb(theme::TEXT)))
                                         .tooltip(|_, cx| cx.new(|_| super::cloud::Tooltip(tr("Focus mode").into())).into())
                                         .on_click(cx.listener(move |shell, _, _, cx| {
@@ -666,7 +667,7 @@ impl Shell {
                                         .items_center()
                                         .justify_center()
                                         .rounded_sm()
-                                        .hover(|s| s.bg(rgb(theme::SURFACE_ACTIVE)))
+                                        .hover(move |s| s.bg(rgb(chrome.tab_active)))
                                         .child(gpui::svg().path(super::assets::icon("close")).size(px(9.)).text_color(rgb(theme::TEXT)))
                                         .on_click(cx.listener(move |shell, _, _, cx| {
                                             cx.stop_propagation();
@@ -731,6 +732,7 @@ impl Shell {
     /// input buttons, a row per terminal (click shows it, × closes it).
     fn render_focus_list(&self, tab: TabId, cx: &mut Context<Self>) -> AnyElement {
         let Some(workspace) = self.workspaces.get(&tab) else { return div().into_any_element() };
+        let chrome = self.panel_colors(cx);
         let control = |id: &'static str, icon: &'static str, active: bool| {
             div()
                 .id(id)
@@ -740,8 +742,8 @@ impl Shell {
                 .justify_center()
                 .rounded(px(10.))
                 .text_color(rgb(if active { theme::TEXT } else { theme::TEXT_MUTED }))
-                .when(active, |d| d.bg(rgb(theme::SURFACE_ACTIVE)))
-                .hover(|s| s.bg(rgb(theme::SURFACE_ACTIVE)).text_color(rgb(theme::TEXT)))
+                .when(active, |d| d.bg(rgb(chrome.tab_active)))
+                .hover(move |s| s.bg(rgb(chrome.tab_active)).text_color(rgb(theme::TEXT)))
                 .child(gpui::svg().path(super::assets::icon(icon)).size(px(14.)).text_color(rgb(if active { theme::TEXT } else { theme::TEXT_MUTED })))
         };
         let header = div()
@@ -787,8 +789,8 @@ impl Shell {
                     .items_center()
                     .gap_2()
                     .rounded(px(8.))
-                    .bg(rgb(if selected { theme::SURFACE_ACTIVE } else { theme::SURFACE }))
-                    .hover(|s| s.bg(rgb(theme::SURFACE_ACTIVE)))
+                    .bg(rgb(if selected { chrome.tab_active } else { chrome.tab }))
+                    .hover(move |s| s.bg(rgb(chrome.tab_active)))
                     .text_sm()
                     .text_color(rgb(if selected { theme::TEXT } else { theme::TEXT_MUTED }))
                     .child(div().flex_1().min_w_0().truncate().child(pane.title.clone()))
@@ -802,7 +804,7 @@ impl Shell {
                             .items_center()
                             .justify_center()
                             .rounded_sm()
-                            .hover(|s| s.bg(rgb(theme::TITLE_BAR)))
+                            .hover(move |s| s.bg(rgb(chrome.panel)))
                             .child(gpui::svg().path(super::assets::icon("close")).size(px(9.)).text_color(rgb(theme::TEXT)))
                             .on_click(cx.listener(move |shell, _, _, cx| {
                                 cx.stop_propagation();
@@ -825,7 +827,7 @@ impl Shell {
                     .flex_col()
                     .gap(px(15.))
                     .rounded(px(10.))
-                    .bg(rgb(theme::TITLE_BAR))
+                    .bg(rgb(chrome.panel))
                     .child(header)
                     .child(div().id("focus-rows").flex_1().overflow_y_scroll().flex().flex_col().gap(px(5.)).children(rows)),
             )
@@ -919,6 +921,7 @@ impl Shell {
         let tab = self.tabs.active().id;
         let workspace = self.workspaces.get(&tab).filter(|w| w.panes.len() > 1)?;
         let on = workspace.broadcast;
+        let chrome = self.panel_colors(cx);
         Some(
             div()
                 .id("broadcast-toggle")
@@ -929,9 +932,9 @@ impl Shell {
                 .rounded_md()
                 .text_xs()
                 .font_weight(gpui::FontWeight::BOLD)
-                .bg(rgb(if on { theme::ERROR } else { theme::SURFACE }))
+                .bg(rgb(if on { theme::ERROR } else { chrome.tab }))
                 .text_color(rgb(if on { 0xffffff } else { theme::TEXT }))
-                .surface_feedback(if on { theme::ERROR } else { theme::SURFACE })
+                .surface_feedback(if on { theme::ERROR } else { chrome.tab })
                 .child(tr("Broadcast"))
                 .on_click(cx.listener(|shell, _, _, cx| shell.toggle_broadcast(cx)))
                 .into_any_element(),

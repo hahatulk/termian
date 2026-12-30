@@ -28,7 +28,14 @@ final class TerminalView extends View {
     private String tabId = "";
     private boolean secondary;
     private float downX, downY, lastY, wheelX, wheelY;
-    private boolean scrolled;
+    private boolean scrolled, selecting;
+    private final Runnable selectWord = () -> {
+        if (isShown() && !scrolled && !mouseTracking()) {
+            selecting = true;
+            select("start",downX,downY,true);
+            performHapticFeedback(android.view.HapticFeedbackConstants.LONG_PRESS);
+        }
+    };
     private int mouseButtons, reportedButtons;
 
     TerminalView(MainActivity activity) {
@@ -59,6 +66,8 @@ final class TerminalView extends View {
     }
 
     void clear() {
+        removeCallbacks(selectWord);
+        selecting = false;
         frame(null);
         mouseButtons = reportedButtons = 0;
         wheelX = wheelY = 0;
@@ -155,6 +164,14 @@ final class TerminalView extends View {
         }
     }
 
+    private void select(String action,float x,float y,boolean word) {
+        if (tabId.isEmpty() || activity.privacyLocked()) return;
+        float column=(x-padding)/cellWidth;
+        activity.call("terminalSelection","id",tabId,"action",action,"word",word,
+            "row",Math.max(0,Math.min(rows()-1,(int)((y-padding)/lineHeight))),
+            "column",Math.max(0,Math.min(columns()-1,(int)column)),"right",column-(int)column>=0.5f);
+    }
+
     private boolean fingerMoved(MotionEvent event) {
         return Math.abs(event.getX() - downX) > touchSlop || Math.abs(event.getY() - downY) > touchSlop;
     }
@@ -165,7 +182,8 @@ final class TerminalView extends View {
             case MotionEvent.ACTION_DOWN:
                 downX = event.getX();
                 downY = lastY = event.getY();
-                scrolled = false;
+                scrolled = selecting = false;
+                if (localPointer(event)) postDelayed(selectWord,ViewConfiguration.getLongPressTimeout());
                 return true;
             case MotionEvent.ACTION_POINTER_DOWN:
                 scrolled = true;
@@ -175,6 +193,10 @@ final class TerminalView extends View {
                 return true;
             case MotionEvent.ACTION_MOVE:
                 scrolled |= fingerMoved(event);
+                if (selecting) {
+                    select("extend",event.getX(),event.getY(),true);
+                    return true;
+                }
                 if (event.getPointerCount() != 1) return true;
                 int lines = (int) ((event.getY() - lastY) / lineHeight);
                 if (lines != 0) {
@@ -184,10 +206,18 @@ final class TerminalView extends View {
                 }
                 return true;
             case MotionEvent.ACTION_UP:
+                removeCallbacks(selectWord);
+                if (selecting) {
+                    selecting=false;
+                    activity.selectionMenu(this,tabId);
+                    return true;
+                }
                 if (!scrolled && !fingerMoved(event) && !reportMouse("tap", 0, event, 0, 0, false)
                     && localPointer(event)) performClick();
                 return true;
             case MotionEvent.ACTION_CANCEL:
+                removeCallbacks(selectWord);
+                selecting=false;
                 return true;
             default:
                 return super.onTouchEvent(event);
@@ -207,7 +237,12 @@ final class TerminalView extends View {
         if ((mouseButtons & button) != 0) return;
         mouseButtons |= button;
         if (reportMouse("press", buttonCode(button), event, 0, 0, false)) reportedButtons |= button;
-        else if (button == MotionEvent.BUTTON_SECONDARY && !activity.privacyLocked()
+        else if (button == MotionEvent.BUTTON_PRIMARY && localPointer(event)) {
+            downX=event.getX();
+            downY=event.getY();
+            selecting=true;
+            select("start",downX,downY,false);
+        } else if (button == MotionEvent.BUTTON_SECONDARY && !activity.privacyLocked()
             && localPointer(event)) activity.pasteByMouse(tabId);
     }
 
@@ -217,7 +252,11 @@ final class TerminalView extends View {
         if ((reportedButtons & button) != 0) {
             reportedButtons &= ~button;
             reportMouse("release", buttonCode(button), event, 0, 0, true);
-        } else if (click && button == MotionEvent.BUTTON_PRIMARY && localPointer(event)) performClick();
+        } else if (button == MotionEvent.BUTTON_PRIMARY && selecting) {
+            selecting=false;
+            if (click && fingerMoved(event)) activity.selectionMenu(this,tabId);
+            else if (click) performClick();
+        }
     }
 
     private boolean mouseTouch(MotionEvent event) {
@@ -226,6 +265,7 @@ final class TerminalView extends View {
                 if (event.isButtonPressed(MotionEvent.BUTTON_PRIMARY)) mouseDown(event, MotionEvent.BUTTON_PRIMARY);
                 return true;
             case MotionEvent.ACTION_MOVE:
+                if (selecting) select("extend",event.getX(),event.getY(),false);
                 int dragging = Integer.lowestOneBit(event.getButtonState() & reportedButtons);
                 if (dragging != 0) reportMouse("move", buttonCode(dragging), event, 0, 0, true);
                 return true;
@@ -293,7 +333,7 @@ final class TerminalView extends View {
             int columns = (int) wheelX, rows = (int) wheelY;
             wheelX -= columns;
             wheelY -= rows;
-            scroll(event, columns, rows, false);
+            scroll(event, columns, rows, true);
             return true;
         }
         int button = event.getActionButton();

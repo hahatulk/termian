@@ -17,7 +17,7 @@ In Port Forwarding, open the host list and type part of a name, address or tag t
 
 Keepalive defaults to 20 seconds. Set it to 0 to disable it. After a direct SSH connection fails, Retry with OpenSSH (terminal only) starts the system client without loading its SSH config. Enter credentials at the terminal prompt.
 
-Open SSH Explorer in the title bar to browse directories and edit text files beside the terminal. With shell integration enabled, the tree follows directory changes in that pane. The separate SFTP tab stays where you left it. Transfers restores unfinished copies from an encrypted queue for the current Vault. Reconnect both endpoints for a server-to-server copy. Restart transfer asks for confirmation and copies from the beginning.
+Open SSH Explorer in the title bar to browse directories and edit text files beside the terminal. Both side panels use a dark tint of the terminal background. The terminal keeps its own colors. Refresh and Close are in the header. Hover over the path to see the full directory name. With shell integration enabled, the tree follows directory changes in that pane. The separate SFTP tab stays where you left it. Transfers restores unfinished copies from an encrypted queue for the current Vault. Reconnect both endpoints for a server-to-server copy. Restart transfer asks for confirmation and copies from the beginning.
 
 Hold Ctrl+Shift+H for command history or Ctrl+Shift+P for saved passwords. Select a password only at a prompt with echo disabled. Termian pastes it into the active SSH pane without pressing Enter. In the Terminal side panel, Measure CPU (Linux) reads two samples from the server's `/proc/stat` one second apart.
 
@@ -69,7 +69,7 @@ To reuse RDP credentials, open Keychain, click the arrow next to KEY and choose 
 
 For RDP password sign-in, copy the full `DOMAIN\user` name from Windows Remote Desktop Connection into Username and leave Domain empty. You can also enter the username and domain separately. If you paste `DOMAIN\user` into Domain, Termian uses the domain part and checks that the username matches. If Username is empty, Termian uses the pasted username. For a local account, the domain can be the remote computer name. If Windows rejects the sign-in with `0xc000006d`, check these fields before retrying.
 
-If the Termian viewer reports a self-signed RDP certificate, check its SHA-256 fingerprint with the administrator. Click Cancel if it does not match. Connect accepts it for this connection. Select "Remember this certificate for this host" before connecting to save the fingerprint on this device for the same Vault, host, address and port. If the server presents a different self-signed certificate, Termian shows both fingerprints and asks again.
+If the Termian viewer reports an unknown RDP certificate issuer, check its SHA-256 fingerprint with the administrator. Click Cancel if it does not match. "Ignore and connect once" accepts the displayed certificate for this connection. For a valid self-signed certificate, select "Remember this certificate for this host" before connecting to save the fingerprint on this device for the same Vault, host, address and port. If the server presents a different self-signed certificate, Termian shows both fingerprints and asks again.
 
 To share a writable folder, click "Share folder (read/write)" in Advanced before connecting or on the top bar during an RDP session. The remote computer can read, change and delete files in that folder. Use "Change folder" or "Stop sharing folder" without disconnecting. Folder access ends when the session closes. The server must allow drive redirection.
 
@@ -89,9 +89,19 @@ With shell integration active, choose Record command macro at an empty shell pro
 
 In the RDP or VNC viewer, input recording captures keyboard and mouse events in memory. Do not enter passwords while recording. Replay requires the recorded desktop size. Press Escape to stop.
 
-### Terminal AI assistant (desktop)
+### Terminal AI assistant
 
-Open the AI assistant tab and enable it for this session. Choose OpenAI Responses, Anthropic Messages or Gemini GenerateContent for a native API request. These providers return complete replies. The Codex, Claude and Grok buttons launch the corresponding installed CLI from `PATH` in a separate local terminal without sending the chat or terminal selection. Choose Ollama, LM Studio or vLLM to fill in its local API address, or enter a custom OpenAI-compatible API base URL including the API prefix. Enter an API key if the server requires one. Enter the model ID manually or click Load model list. This requests model IDs from the selected server without sending your question or terminal text. Type part of an ID in the Model field to filter the results, then select a model. Changing the address cancels any pending request and clears the old model ID, API key and open chats in the pane. Selecting a server sends no request. HTTP is allowed on loopback; remote endpoints require HTTPS. Enabling the assistant sends nothing.
+Open the AI assistant tab on desktop or tap AI in a connected Android terminal. Enable the assistant for the current session. Open the Model provider list to select OpenAI Chat, OpenAI Responses, Anthropic Messages, Gemini GenerateContent, OpenCode Free or Kilo Free. The free providers check their model lists before each request. MultiTool and Abliterated models are excluded. For an API provider, enter its API key and check the API base URL. Enter the model ID manually or click Load model list. This requests model IDs from the selected server without sending your question or terminal text. Type part of an ID in the Model field to filter the results, then select a model. Changing the address cancels any pending request and clears the old model ID, API key and open chats in the pane. Selecting a server sends no request. HTTP is allowed on loopback; remote endpoints require HTTPS. Enabling the assistant sends nothing.
+
+Codex, Claude OAuth, Antigravity, Google AI Ultra and Devin connect directly from the computer or Android device. The SSH host does not receive the chat. Codex is selected by default. For Codex and Claude OAuth, click Log in through browser and sign in on the same device. You do not need an API key. After login, select a model from the list or enter its ID. Google AI Ultra and Devin use built-in lists. For Antigravity and Google AI Ultra, enter the Google OAuth client secret first, or enter your own desktop OAuth client ID and secret as `client_id:client_secret`. For Devin, click Log in with the token field empty, paste the sign-in token from Windsurf, then click Log in again. Use a direct Devin model ID. Termian saves one account per subscription provider in encrypted local storage for the current Vault. Select the same provider to reuse the account. Termian refreshes expiring access tokens before requests when the provider issues a refresh token. Log out removes the saved account and clears open chats in that pane. The Message field supports scrolling, Page Up, Page Down, Enter to send and Shift+Enter for a new line.
+
+Use Add recent terminal output to put up to 128 lines (16 KiB) in the draft. Check the masked text for secrets before sending. You can also add selected text. The assistant does not receive a live feed of the terminal.
+
+On Android, use the plus beside the message to add terminal text or read server files over SFTP. Tap the chat title to rename, switch, save or reopen a chat. The arrow beside the message opens a preview before sending. When the model proposes a command, return to an empty Bash, Zsh or Fish prompt on the server or the Android local shell. Confirm Enable shell integration, then review and confirm Run this command. This targets the selected terminal even when broadcast is on. Check the exit code and masked output. Tap Send result and continue to share that output. Review proposed file edits separately before applying them.
+
+### Desktop chat controls
+
+The Codex, Claude and Grok CLI buttons open the corresponding installed program in a separate local terminal without sending the chat or terminal selection.
 
 Click New chat to start a separate conversation in the same terminal pane. Click the current chat name to switch chats or choose Rename. Press Enter to save the name or Esc to cancel. Each chat has its own history, draft, attachments, command output and proposed file edit. Chats share the terminal session and model settings. Wait for any file operation, request or assistant command to finish before switching chats. Clear chat clears only the current conversation. Open chats stay in memory until you disable the assistant, disconnect or change the API address or key.
 
@@ -157,7 +167,11 @@ The debug APK is `dist/android/termian-debug.apk`.
 
 In Vaults, open Hosts and add a host. Enter an SSH server address, a username, and a password or key. On Android, tap "Save". Select the host to connect, then run `pwd` in the terminal.
 
-Use the mouse wheel or trackpad to scroll terminal history on desktop. In full-screen programs such as GNU nano, scrolling moves through the file. Hold Shift to keep scrolling local to the terminal.
+Use the mouse wheel, trackpad or an Android swipe to scroll terminal history. In full-screen programs such as GNU nano, scrolling moves through the file. Hold Shift to keep scrolling local to the terminal.
+
+On Android, tap the search icon or press Ctrl+Shift+F to find text in the active terminal or an open log. Long-press a word and drag to select text. Use the tab strip to switch sessions. At 720 dp and wider, AI opens beside the terminal. On a phone it uses the full content area. Closing the chat returns to the same session.
+
+Android can create and edit SSH, RDP and VNC hosts. Select the protocol above the address. RDP and VNC sessions require the desktop viewer.
 
 When desktop terminal suggestions appear, Enter runs what you typed. Press Tab to select the first suggestion and Tab again to cycle through the list. Press Enter to insert the selected command, then Enter again to run it. Esc dismisses the list. Multiline suggestions require bracketed paste support in the shell.
 

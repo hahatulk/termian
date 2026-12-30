@@ -556,7 +556,7 @@ impl Shell {
                         .id("saved-chats")
                         .flex_1()
                         .min_h_0()
-                        .overflow_y_scroll();
+                        .p(px(2.)).overflow_y_scroll();
                     if listing.unreadable {
                         list = list.child(
                             div()
@@ -683,7 +683,7 @@ impl Shell {
             .id("other-chats")
             .flex_1()
             .min_h_0()
-            .overflow_y_scroll();
+            .p(px(2.)).overflow_y_scroll();
         let mut chats = a.others.iter().collect::<Vec<_>>();
         chats.sort_unstable_by_key(|chat| std::cmp::Reverse(chat.number));
         for chat in chats {
@@ -715,7 +715,7 @@ impl Shell {
                 div()
                     .flex_none()
                     .rounded_md()
-                    .bg(rgb(theme::SURFACE_ACTIVE))
+                    .bg(rgb(self.panel_colors(cx).tab_active))
                     .px_2()
                     .py_2()
                     .truncate()

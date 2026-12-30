@@ -27,11 +27,11 @@ gpui::actions!(termian, [OpenSettings, OpenVaults, OpenSftp, OpenFileAccess, Qui
 pub use termian_native::settings_menu::Tab;
 use termian_native::settings_menu::AppItem;
 
-const FOREGROUND: u32 = 0x1e2133;
-const BORDER: u32 = 0x151826;
-pub(super) const CARD: u32 = 0x292c3f;
-const ERROR_TONE: u32 = 0xec706f;
-pub(super) const MUTED: u32 = 0x9ea5b3;
+const FOREGROUND: u32 = theme::BACKGROUND;
+const BORDER: u32 = theme::TITLE_BAR;
+pub(super) const CARD: u32 = theme::SURFACE;
+const ERROR_TONE: u32 = theme::ERROR;
+pub(super) const MUTED: u32 = theme::TEXT_MUTED;
 
 pub struct SettingsWindow {
     pub(super) shell: Entity<Shell>,
@@ -336,10 +336,10 @@ pub(super) fn action_button(id: impl Into<SharedString>, label: &str, primary: b
         .items_center()
         .rounded(px(6.))
         .border_1()
-        .border_color(rgb(if primary { theme::ACCENT } else { 0x454950 }))
+        .border_color(rgb(if primary { theme::ACCENT } else { theme::INPUT }))
         .when(primary, |d| d.bg(rgb(theme::ACCENT)))
         .text_size(px(13.))
-        .text_color(rgb(if primary { 0xffffff } else { theme::TEXT }))
+        .text_color(rgb(if primary { theme::ON_ACCENT } else { theme::TEXT }))
         .when(disabled, |d| d.opacity(0.5))
         .when(!disabled, |d| d.surface_feedback(if primary { theme::ACCENT } else { CARD }))
         .child(label.to_owned())
@@ -617,13 +617,13 @@ impl SettingsWindow {
                 .items_center()
                 .gap(px(10.))
                 .rounded(px(10.))
-                .bg(rgb(0x353950))
+                .bg(rgb(theme::SURFACE_ACTIVE))
                 .child(div().w(px(150.)).flex_none().truncate().child(format!(".{ext}")))
                 .child({
                     let key = ("settings", Field::App(field_ext.clone()));
                     let input = div().id(SharedString::from(format!("settings-app-{ext}")))
                         .flex_1().min_w_0().h(px(30.)).px(px(8.)).flex().items_center().rounded(px(6.)).border_1()
-                        .border_color(rgb(if editing.is_some() { theme::ACCENT } else { 0x353950 }))
+                        .border_color(rgb(if editing.is_some() { theme::ACCENT } else { theme::SURFACE_ACTIVE }))
                         .child(text_input::text(&key, editing.as_deref().unwrap_or(&path), "", editing.is_some(), Mode::Line, cx));
                     text_input::field(input, &key, Mode::Line, move |settings, window, cx| {
                         let field = Field::App(field_ext.clone());
@@ -675,7 +675,7 @@ impl SettingsWindow {
                 .mt(px(15.))
                 .p(px(10.))
                 .rounded(px(10.))
-                .bg(rgb(0x23263a))
+                .bg(rgb(theme::SIDEBAR))
                 .text_size(px(14.))
                 .text_color(rgb(theme::TEXT))
                 .child(div().px(px(10.)).h(px(40.)).flex().items_center().gap(px(10.)).child(div().w(px(150.)).child(tr("File Type"))).child(tr("Open With")))
@@ -694,7 +694,7 @@ impl SettingsWindow {
         let mut card = vec![
             div().text_size(px(14.)).font_weight(FontWeight::SEMIBOLD).text_color(rgb(theme::TEXT)).child(tr("Logs retention policies")).into_any_element(),
             div().mt(px(10.)).text_size(px(14.)).text_color(rgb(MUTED)).child(tr("Control how logs are stored in your vaults.")).into_any_element(),
-            div().my(px(10.)).h(px(1.)).w_full().bg(rgb(0x353950)).into_any_element(),
+            div().my(px(10.)).h(px(1.)).w_full().bg(rgb(theme::SURFACE_ACTIVE)).into_any_element(),
             div()
                 .p(px(10.))
                 .flex()
@@ -747,7 +747,7 @@ impl SettingsWindow {
                     .mt(px(10.))
                     .p(px(15.))
                     .rounded(px(10.))
-                    .bg(rgb(0x23263a))
+                    .bg(rgb(theme::SIDEBAR))
                     .text_size(px(14.))
                     .text_color(rgb(theme::TEXT))
                     .child(div().font_weight(FontWeight::SEMIBOLD).child(tr("Confirm disabling logs")))

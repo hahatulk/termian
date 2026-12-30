@@ -17,7 +17,10 @@ pub(super) fn menus() -> Value {
         .filter_map(|&(id, title)| {
             if !matches!(
                 id,
-                "pasteToTerminal"
+                "copyFromTerminal"
+                    | "selectAllInTerminal"
+                    | "openTerminalSearch"
+                    | "pasteToTerminal"
                     | "localTerminal"
                     | "close"
                     | "bottom"

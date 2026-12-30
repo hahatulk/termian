@@ -29,6 +29,8 @@ pub struct Chrome {
     pub tab: u32,
     pub tab_active: u32,
     pub panel: u32,
+    pub input: u32,
+    pub divider: u32,
     pub text: u32,
     pub muted: u32,
 }
@@ -36,14 +38,51 @@ pub struct Chrome {
 impl Chrome {
     /// Tabs and panel are the terminal background lightened, text stays the app's.
     pub fn from_terminal(background: u32) -> Self {
+        const MAX_CHANNEL: u32 = 42;
+        let peak = (background >> 16).max((background >> 8) & 255).max(background & 255);
+        let background = if peak > MAX_CHANNEL {
+            crate::terminal::blend(background, 0, (255 * MAX_CHANNEL / peak) as u8)
+        } else {
+            background
+        };
         let tint = |amount: u8| crate::terminal::blend(0xffffff, background, amount);
-        Self { bar: background, tab: tint(16), tab_active: tint(36), panel: tint(10), text: TEXT, muted: TEXT_MUTED }
+        Self {
+            bar: background,
+            tab: tint(16),
+            tab_active: tint(36),
+            panel: tint(10),
+            input: tint(26),
+            divider: tint(30),
+            text: TEXT,
+            muted: TEXT_MUTED,
+        }
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn panel_text_contrast_across_terminal_themes() {
+        fn luminance(color: u32) -> f64 {
+            let channel = |shift: u32| {
+                let v = ((color >> shift) & 255) as f64 / 255.;
+                if v <= 0.04045 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) }
+            };
+            0.2126 * channel(16) + 0.7152 * channel(8) + 0.0722 * channel(0)
+        }
+
+        for theme in crate::terminal_settings::themes() {
+            let chrome = Chrome::from_terminal(theme.background);
+            for surface in [chrome.panel, chrome.tab, chrome.input, chrome.tab_active] {
+                for color in [chrome.text, chrome.muted] {
+                    let ratio = (luminance(color) + 0.05) / (luminance(surface) + 0.05);
+                    assert!(ratio >= 4.5, "{}: {color:06x} on {surface:06x}: {ratio}", theme.name);
+                }
+            }
+        }
+    }
 
     #[test]
     fn chrome_lightens_the_terminal_background_and_keeps_app_text() {

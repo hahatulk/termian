@@ -210,7 +210,7 @@ pub(super) fn parse(answer: &str) -> Vec<Block> {
     blocks
 }
 
-pub(super) fn render(blocks: &[Block], id: uuid::Uuid, cx: &Context<Shell>) -> Div {
+pub(super) fn render(blocks: &[Block], id: uuid::Uuid, chrome: theme::Chrome, cx: &Context<Shell>) -> Div {
     let mut body = div().flex().flex_col().gap_2().min_w_0();
     for (index, block) in blocks.iter().enumerate() {
         let text = StyledText::new(block.text.clone()).with_highlights(block.styles.clone());
@@ -221,7 +221,7 @@ pub(super) fn render(blocks: &[Block], id: uuid::Uuid, cx: &Context<Shell>) -> D
                     .flex_none()
                     .rounded_md()
                     .p_2()
-                    .bg(rgb(theme::INPUT))
+                    .bg(rgb(chrome.input))
                     .child(
                         div()
                             .flex()

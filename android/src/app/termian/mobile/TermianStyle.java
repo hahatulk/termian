@@ -18,8 +18,9 @@ final class TermianStyle {
     static final int ACTIVE = 0xff353950;
     static final int INPUT = 0xff3a3e54;
     static final int TEXT = 0xffe6e8ef;
-    static final int MUTED = 0xff8d91a5;
+    static final int MUTED = 0xffb1b7c8;
     static final int GREEN = 0xff21b568;
+    static final int ON_ACCENT = BAR;
     static final int GREEN_TEXT = 0xff71d99c;
     static final int CONNECTING = 0xff1f3b2f;
     static final int CONNECTING_TEXT = 0xff3dbd6e;
@@ -60,6 +61,7 @@ final class TermianStyle {
     }
 
     void action(View view, int color, int radius) {
+        if (view instanceof TextView && color==GREEN) ((TextView)view).setTextColor(ON_ACCENT);
         view.setBackground(new RippleDrawable(ColorStateList.valueOf(0x28ffffff), shape(color, radius), shape(0xffffffff, radius)));
         view.setFocusable(true);
     }

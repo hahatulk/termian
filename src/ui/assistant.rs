@@ -3,12 +3,13 @@ mod chats;
 mod message;
 use super::{
     dialog::{self, Kind},
+    pointer::PointerFeedback,
     text_input::{self, Mode},
 };
 use crate::Shell;
 use futures::StreamExt;
 use gpui::{div, prelude::*, px, rgb, ClipboardItem, Context, Div, KeyDownEvent, Window};
-use termian_native::assistant::{masked_question, ChatTurn, FileEdit, Provider, UndoEdit};
+use termian_native::assistant::{Account, masked_question, suggestion, ChatTurn, FileEdit, Provider, UndoEdit, PROVIDERS};
 use termian_native::{language::text as tr, theme};
 use zeroize::Zeroizing;
 
@@ -75,12 +76,14 @@ impl CommandState {
 }
 
 enum Request {
+    Login,
     Models,
     Message,
     Continue(uuid::Uuid),
 }
 
 enum Reply {
+    LoggedIn(Account),
     Models(Vec<String>),
     Answer(String, Vec<message::Block>),
 }
@@ -190,14 +193,19 @@ impl Proposal {
 #[derive(Default)]
 pub(super) struct Assistant {
     provider: Provider,
+    account: Option<Account>,
+    provider_index: usize,
+    provider_scroll: gpui::ScrollHandle,
     base: String,
     model: String,
     models: Option<Vec<String>>,
     token: Zeroizing<String>,
+    login_input: Zeroizing<String>,
     capture: Option<termian_native::assistant::CommandOutput>,
     saving: Option<uuid::Uuid>,
     reading: Option<uuid::Uuid>,
     settings_collapsed: bool,
+    providers_open: bool,
     chat: Chat,
     others: Vec<Chat>,
     chats_open: bool,
@@ -215,6 +223,7 @@ struct Chat {
     name: String,
     storage: chats::ChatStorage,
     question: String,
+    draft_scroll: gpui::ScrollHandle,
     result: Option<String>,
     attachments: Vec<Attachment>,
     proposals: Vec<Proposal>,
@@ -364,6 +373,26 @@ impl Assistant {
         self.rename = None;
     }
 
+    fn select_provider(&mut self, index: usize, shell: &Shell) {
+        let (_, provider, base) = PROVIDERS[index];
+        self.providers_open = false;
+        if self.provider == provider && !self.base.is_empty() {
+            return;
+        }
+        self.set_provider(provider, base.to_owned());
+        match Account::load(&shell.store, shell.vaults.selected(), provider) {
+            Ok(account) => self.account = account,
+            Err(error) => self.chat.error = Some(error),
+        }
+        self.field = if provider.requires_key() || (provider.login_field().is_some() && self.account.is_none()) {
+            Field::Token
+        } else if provider.subscription() && self.account.is_none() {
+            Field::Question
+        } else {
+            Field::Model
+        };
+    }
+
     fn set_base(&mut self, base: String) {
         self.set_provider(self.provider, base);
     }
@@ -371,7 +400,9 @@ impl Assistant {
     fn set_provider(&mut self, provider: Provider, base: String) {
         if self.provider != provider || self.base != base {
             self.clear_all_chats();
+            self.account = None;
             self.token = Default::default();
+            self.login_input = Default::default();
             self.model.clear();
             self.models = None;
             self.provider = provider;
@@ -413,6 +444,27 @@ impl Shell {
                 return;
             }
         }
+        if a.providers_open {
+            view.update(cx, |v, _| {
+                let a = &mut v.assistant;
+                match event.keystroke.key.as_str() {
+                    "escape" => a.providers_open = false,
+                    "enter" => a.select_provider(a.provider_index, self),
+                    "up" => a.provider_index = a.provider_index.saturating_sub(1),
+                    "down" => a.provider_index = (a.provider_index + 1).min(PROVIDERS.len()-1),
+                    _ => return,
+                }
+                a.provider_scroll.scroll_to_item(a.provider_index);
+            });
+            cx.stop_propagation();
+            cx.notify();
+            return;
+        }
+        if event.keystroke.key == "enter" && field == Field::Token && a.provider.subscription() {
+            cx.stop_propagation();
+            self.request_assistant(Request::Login, cx);
+            return;
+        }
         if field == Field::Question
             && event.keystroke.key == "enter"
             && !event.keystroke.modifiers.shift
@@ -426,10 +478,20 @@ impl Shell {
             Field::ArchiveSearch => a.archive_query.clone(),
             Field::Url => a.base.clone(),
             Field::Model => a.model.clone(),
+            Field::Token if a.provider.subscription() => a.login_input.to_string(),
             Field::Token => a.token.to_string(),
             Field::RemotePath => a.chat.remote_path.clone(),
             Field::Question => a.chat.question.clone(),
         });
+        let scroll = a.chat.draft_scroll.clone();
+        if field == Field::Question && matches!(event.keystroke.key.as_str(), "pageup" | "pagedown") {
+            let mut offset = scroll.offset();
+            offset.y += px(if event.keystroke.key == "pageup" { 80. } else { -80. });
+            scroll.set_offset(offset);
+            cx.stop_propagation();
+            cx.notify();
+            return;
+        }
         let result = text_input::edit(
             ("assistant", id, a.chat.number, field),
             Some(&mut value),
@@ -437,6 +499,10 @@ impl Shell {
             field.mode(),
             cx,
         );
+        if field == Field::Question && (matches!(result, dialog::Key::Edited)
+            || matches!(event.keystroke.key.as_str(), "left" | "right" | "up" | "down" | "home" | "end")) {
+            text_input::reveal_cursor(&value, &scroll, cx);
+        }
         if matches!(result, dialog::Key::Edited) {
             view.update(cx, |view, _| {
                 let a = &mut view.assistant;
@@ -448,6 +514,10 @@ impl Shell {
                     Field::Model => {
                         a.request = None;
                         a.model = std::mem::take(&mut *value);
+                    }
+                    Field::Token if a.provider.subscription() => {
+                        a.request = None;
+                        a.login_input = value;
                     }
                     Field::Token => {
                         a.clear_all_chats();
@@ -695,18 +765,53 @@ impl Shell {
             return;
         };
         let a = &view.read(cx).assistant;
-        let list_models = matches!(action, Request::Models);
+        let settings = matches!(action, Request::Models | Request::Login);
         let continuing = matches!(action, Request::Continue(_));
         if !a.enabled
             || a.saving.is_some()
             || a.request.is_some()
             || a.base.trim().is_empty()
-            || (!list_models && (a.reading.is_some() || a.model.trim().is_empty()))
+            || (!matches!(action, Request::Login) && a.provider.subscription() && a.account.is_none())
+            || (!settings && (a.reading.is_some() || a.model.trim().is_empty()))
         {
             return;
         }
+        let login = if matches!(action, Request::Login) {
+            if let Some(account) = &a.account {
+                if let Err(error) = account.logout() {
+                    view.update(cx, |v, _| v.assistant.chat.error = Some(error));
+                    cx.notify();
+                    return;
+                }
+                view.update(cx, |v, _| {
+                    v.assistant.clear_all_chats();
+                    v.assistant.account = None;
+                    v.assistant.field = Field::Question;
+                    v.assistant.models = None;
+                });
+                cx.notify();
+                return;
+            }
+            match termian_native::assistant::Login::begin(a.provider, &a.login_input) {
+                Ok((url, login)) => {
+                    if let Some(url) = url {
+                        cx.open_url(&url);
+                    }
+                    if login.is_none() { return; }
+                    login
+                }
+                Err(error) => {
+                    view.update(cx, |v, _| v.assistant.chat.error = Some(error));
+                    cx.notify();
+                    return;
+                }
+            }
+        } else {
+            None
+        };
+        let a = &view.read(cx).assistant;
         let message = match action {
-            Request::Models => String::new(),
+            Request::Models | Request::Login => String::new(),
             Request::Message if !a.chat.question.trim().is_empty() => a.message(),
             Request::Continue(id)
                 if a.chat.history.last().is_some_and(|turn| turn.turn.id == id) =>
@@ -719,9 +824,12 @@ impl Shell {
         let provider = a.provider;
         let base = a.base.clone();
         let key = a.token.clone();
+        let account = a.account.clone();
+        let store = self.store.clone();
+        let vault = self.vaults.selected();
         let draft = a.chat.question.clone();
         let sent = masked_question(&message, &key);
-        let chat = (!list_models).then(|| {
+        let chat = (!settings).then(|| {
             (
                 a.model.clone(),
                 a.chat
@@ -738,14 +846,15 @@ impl Shell {
             view.assistant.request = Some(Pending {
                 id,
                 _cancel: cancel,
-                question: (!list_models).then(|| sent.clone()),
+                question: (!settings).then(|| sent.clone()),
                 partial: String::new(),
             });
             view.assistant.chat.error = None;
-            if list_models {
+            if settings {
                 view.assistant.models = None;
             } else {
                 view.assistant.settings_collapsed = true;
+                view.assistant.providers_open = false;
                 view.assistant.chat.scroll.scroll_to_bottom();
             }
         });
@@ -759,6 +868,13 @@ impl Shell {
                     biased;
                     _ = stopped => Ok(None),
                     result = async {
+                        if let Some(login) = login {
+                            return login.finish(&store, vault).await.map(Reply::LoggedIn);
+                        }
+                        let key = match account {
+                            Some(account) => account.access().await?,
+                            None => key,
+                        };
                         match chat {
                             Some((model, history, question)) => termian_native::assistant::ask(provider, &base, &model, &key, &history, &question, |delta| {
                                 let _ = tx.unbounded_send(delta.to_owned());
@@ -806,7 +922,8 @@ impl Shell {
                 }
             }
             let result = request.await;
-            let _ = this.update(cx, |_, cx| {
+            let _ = this.update(cx, |shell, cx| {
+                let mut load_models = false;
                 let _ = view.update(cx, |view, cx| {
                     let a = &mut view.assistant;
                     if a.request.as_ref().map(|r| r.id) != Some(id) {
@@ -848,11 +965,20 @@ impl Shell {
                             }
                             a.autosave(cx);
                         }
+                        Ok(Some(Reply::LoggedIn(account))) => {
+                            load_models = true;
+                            a.account = Some(account);
+                            a.login_input = Default::default();
+                            a.field = Field::Model;
+                        }
                         Ok(Some(Reply::Models(models))) => a.models = Some(models),
                         Ok(None) => {}
                         Err(error) => a.chat.error = Some(error),
                     }
                 });
+                if load_models && shell.active_terminal().is_some_and(|active| active.entity_id() == view.entity_id()) {
+                    shell.request_assistant(Request::Models, cx);
+                }
                 cx.notify();
             });
         })
@@ -861,8 +987,10 @@ impl Shell {
     }
 
     pub(super) fn render_assistant(&self, window: &Window, cx: &mut Context<Self>) -> Div {
+        let chrome = self.panel_colors(cx);
         let mut body = div()
             .id("assistant-panel")
+            .p(px(2.))
             .flex_1()
             .min_h_0()
             .overflow_y_scroll()
@@ -870,7 +998,7 @@ impl Shell {
             .flex_col()
             .gap_2()
             .text_color(rgb(theme::TEXT))
-            .child(tr("AI assistant"))
+            .child(div().font_weight(gpui::FontWeight::SEMIBOLD).child(tr("AI assistant")))
             .child(div().text_xs().text_color(rgb(theme::TEXT_MUTED))
                 .child(tr("Review your question before sending. Terminal output is included only if you add it.")));
         let Some(view) = self.active_terminal() else {
@@ -890,10 +1018,10 @@ impl Shell {
                 } else {
                     "Enable assistant for this session"
                 }),
-                Kind::Regular,
+                if enabled { Kind::Text } else { Kind::Accent },
                 !available,
             )
-            .on_click(cx.listener(move |_, _, _, cx| {
+            .on_click(cx.listener(move |shell, _, window, cx| {
                 target.update(cx, |v, _| {
                     if v.generation != generation
                         || !v.accepts_input()
@@ -905,6 +1033,10 @@ impl Shell {
                         enabled: !enabled,
                         ..Default::default()
                     };
+                    if !enabled {
+                        v.assistant.select_provider(0, shell);
+                        window.focus(&shell.panel_focus);
+                    }
                 });
                 cx.notify();
             })),
@@ -958,7 +1090,7 @@ impl Shell {
             _ => {}
         }
         if !enabled {
-            return div().flex().flex_col().child(body).child(controls);
+            return div().flex_1().min_h_0().flex().flex_col().child(body).child(controls);
         }
         if a.request.is_some() {
             let target = view.clone();
@@ -979,38 +1111,35 @@ impl Shell {
         }
         let field_input = |field: Field, label: &'static str, value: &str, cx: &Context<Self>| {
             let key = ("assistant", view.entity_id(), a.chat.number, field);
-            let input = div()
-                .id(label)
-                .flex_none()
-                .flex()
-                .when(field != Field::Question, |d| d.h(px(32.)).items_center())
-                .when(field == Field::Question, |d| {
-                    d.h(px(96.)).overflow_y_scroll()
-                })
-                .px_2()
-                .rounded_md()
-                .bg(rgb(theme::INPUT))
-                .child(text_input::text(
-                    key,
-                    value,
-                    "",
-                    a.field == field && self.panel_focus.is_focused(window),
-                    field.mode(),
-                    cx,
-                ));
+            let focused = a.field == field && self.panel_focus.is_focused(window);
+            let text = text_input::text(key, value, "", focused, field.mode(), cx);
+            let input = if field == Field::Question {
+                text.id(label).h(px(96.)).w_full().overflow_y_scroll().track_scroll(&a.chat.draft_scroll)
+            } else {
+                div().id(label).flex().h(px(32.)).items_center().child(text)
+            }
+            .flex_none()
+            .px_2()
+            .rounded_md()
+            .bg(rgb(chrome.input))
+            .border_1()
+            .border_color(rgb(if focused { theme::ACCENT } else { chrome.input }));
             div()
                 .flex_none()
                 .flex()
                 .flex_col()
                 .gap_1()
-                .child(div().text_xs().child(tr(label)))
+                .child(div().text_xs().text_color(rgb(chrome.muted)).child(tr(label)))
                 .child(text_input::field(
                     input,
                     key,
                     field.mode(),
                     move |shell, window, cx| {
                         if let Some(view) = shell.active_terminal() {
-                            view.update(cx, |v, _| v.assistant.field = field);
+                            view.update(cx, |v, _| {
+                                v.assistant.providers_open = false;
+                                v.assistant.field = field;
+                            });
                             window.focus(&shell.panel_focus);
                         }
                     },
@@ -1049,59 +1178,54 @@ impl Shell {
                 target.update(cx, |v, _| {
                     if v.generation == generation && v.assistant.enabled {
                         v.assistant.settings_collapsed = !v.assistant.settings_collapsed;
+                        v.assistant.field = Field::Question;
+                        v.assistant.providers_open = false;
                     }
                 });
                 cx.notify();
             })),
         );
         if !a.settings_collapsed {
-            let mut providers = div().flex().flex_wrap().gap_1();
-            for (name, provider, base) in [
-                ("Ollama", Provider::Compatible, "http://127.0.0.1:11434/v1"),
-                ("LM Studio", Provider::Compatible, "http://127.0.0.1:1234/v1"),
-                ("vLLM", Provider::Compatible, "http://127.0.0.1:8000/v1"),
-                ("OpenAI Responses", Provider::OpenAi, "https://api.openai.com/v1"),
-                ("Anthropic Messages", Provider::Anthropic, "https://api.anthropic.com/v1"),
-                (
-                    "Gemini GenerateContent",
-                    Provider::Gemini,
-                    "https://generativelanguage.googleapis.com/v1beta",
-                ),
-                ("OpenAI-compatible", Provider::Compatible, ""),
-            ] {
-                let target = view.clone();
-                providers = providers.child(
-                    dialog::button(
-                        name,
-                        name,
-                        if a.provider == provider && a.base == base {
-                            Kind::Accent
-                        } else {
-                            Kind::Regular
-                        },
-                        false,
-                    )
+            let selected = PROVIDERS.iter().position(|item| item.1 == a.provider).unwrap_or_default();
+            let target = view.clone();
+            let open = a.providers_open;
+            body = body
+                .child(div().text_xs().text_color(rgb(chrome.muted)).child(tr("Model provider")))
+                .child(div().id("assistant-provider").h(px(32.)).flex_none()
+                    .flex().items_center().px_2().rounded_md()
+                    .bg(rgb(chrome.input)).surface_feedback(chrome.input)
+                    .child(div().flex_1().min_w_0().truncate().child(PROVIDERS[selected].0))
+                    .child(gpui::svg().path(super::assets::icon("caret_down")).size(px(10.))
+                        .text_color(rgb(chrome.muted))
+                        .when(open, |s| s.with_transformation(gpui::Transformation::rotate(gpui::percentage(0.5)))))
                     .on_click(cx.listener(move |shell, _, window, cx| {
                         target.update(cx, |v, _| {
                             if v.generation == generation && v.assistant.enabled {
-                                v.assistant.set_provider(provider, base.to_owned());
-                                v.assistant.field = if base.is_empty() {
-                                    Field::Url
-                                } else if provider.requires_key() {
-                                    Field::Token
-                                } else {
-                                    Field::Model
-                                };
+                                v.assistant.providers_open = !open;
+                                v.assistant.provider_index = selected;
+                                v.assistant.provider_scroll.scroll_to_item(selected);
                                 window.focus(&shell.panel_focus);
                             }
                         });
                         cx.notify();
-                    })),
-                );
+                    })));
+            if open {
+                let mut menu = div().id("assistant-providers").track_scroll(&a.provider_scroll).flex_none().max_h(px(210.))
+                    .p_1().rounded_md().bg(rgb(chrome.tab)).overflow_y_scroll();
+                for (index, &(name, _, _)) in PROVIDERS.iter().enumerate() {
+                    let target = view.clone();
+                    menu = menu.child(super::settings_terminal::menu_item(name.into(), name, a.provider_index == index)
+                        .on_click(cx.listener(move |shell, _, window, cx| {
+                            target.update(cx, |v, _| {
+                                if v.generation != generation || !v.assistant.enabled { return; }
+                                v.assistant.select_provider(index, shell);
+                                window.focus(&shell.panel_focus);
+                            });
+                            cx.notify();
+                        })));
+                }
+                body = body.child(menu);
             }
-            body = body
-                .child(div().text_xs().child(tr("Model provider")))
-                .child(providers);
             for (field, label, value) in [
                 (Field::Url, "API base URL", a.base.as_str()),
                 (Field::Model, "Model", a.model.as_str()),
@@ -1115,22 +1239,49 @@ impl Shell {
                     a.token.as_str(),
                 ),
             ] {
-                body = body.child(field_input(field, label, value, cx));
+                if a.provider.configurable() || field == Field::Model && (!a.provider.subscription() || a.account.is_some()) {
+                    body = body.child(field_input(field, label, value, cx));
+                }
             }
-            let can_list = !a.base.trim().is_empty() && a.request.is_none();
-            body = body.child(
-                dialog::button(
-                    "assistant-list-models",
-                    tr("Load model list"),
-                    Kind::Regular,
-                    !can_list,
-                )
-                .when(can_list, |d| {
-                    d.on_click(
-                        cx.listener(|shell, _, _, cx| shell.request_assistant(Request::Models, cx)),
+            let subscription = a.provider.subscription();
+            if a.account.is_none() {
+                if let Some(label) = a.provider.login_field() {
+                    if a.provider == Provider::Devin {
+                        body = body.child(div().text_xs().text_color(rgb(chrome.muted)).child(tr(
+                            "Open Windsurf in your browser, paste the sign-in token here, then click Log in.",
+                        )));
+                    }
+                    body = body.child(field_input(Field::Token, label, &a.login_input, cx));
+                }
+            }
+            let can_request = !a.base.trim().is_empty() && a.request.is_none();
+            if subscription {
+                body = body.child(
+                    dialog::button(
+                        "assistant-login",
+                        tr(if a.account.is_some() {
+                            "Log out"
+                        } else if a.provider == Provider::Devin && !a.login_input.trim().is_empty() {
+                            "Log in"
+                        } else {
+                            "Log in through browser"
+                        }),
+                        if a.account.is_none() { Kind::Accent } else { Kind::Regular },
+                        !can_request,
                     )
-                }),
-            );
+                    .when(can_request, |d| {
+                        d.on_click(cx.listener(|shell, _, _, cx| shell.request_assistant(Request::Login, cx)))
+                    }),
+                );
+            }
+            if !subscription || a.account.is_some() {
+                body = body.child(
+                    dialog::button("assistant-list-models", tr("Load model list"), Kind::Regular, !can_request)
+                        .when(can_request, |d| {
+                            d.on_click(cx.listener(|shell, _, _, cx| shell.request_assistant(Request::Models, cx)))
+                        }),
+                );
+            }
             if let Some(models) = &a.models {
                 let mut matching = models
                     .iter()
@@ -1183,7 +1334,7 @@ impl Shell {
             }
         }
         if !a.settings_collapsed {
-            let mut cli = div().flex().flex_wrap().gap_1();
+            let mut cli = div().flex_none().flex().flex_wrap().gap_1();
             for (label, executable) in [
                 ("Codex CLI", "codex"),
                 ("Claude CLI", "claude"),
@@ -1191,7 +1342,7 @@ impl Shell {
             ] {
                 let target = view.clone();
                 cli = cli.child(
-                    dialog::button(label, label, Kind::Regular, false).on_click(
+                    dialog::button(label, label, Kind::Regular, false).px_2().text_xs().on_click(
                         cx.listener(move |shell, _, window, cx| {
                             let current = target.read(cx);
                             if current.generation != generation || !current.assistant.enabled {
@@ -1236,7 +1387,7 @@ impl Shell {
                     div()
                         .flex_none()
                         .rounded_md()
-                        .bg(rgb(theme::SURFACE_ACTIVE))
+                        .bg(rgb(chrome.tab_active))
                         .p_2()
                         .child(
                             div()
@@ -1256,15 +1407,15 @@ impl Shell {
                     div()
                         .flex_none()
                         .rounded_md()
-                        .bg(rgb(theme::SURFACE))
+                        .bg(rgb(chrome.tab))
                         .p_2()
                         .child(
                             div()
                                 .text_xs()
                                 .text_color(rgb(theme::TEXT_MUTED))
-                                .child(tr("AI assistant")),
+                                .child(div().font_weight(gpui::FontWeight::SEMIBOLD).child(tr("AI assistant"))),
                         )
-                        .child(message::render(blocks, turn.id, cx))
+                        .child(message::render(blocks, turn.id, chrome, cx))
                         .when(jump == Some((turn.id, true)), anchor),
                 );
             for edit in saved {
@@ -1287,7 +1438,7 @@ impl Shell {
                     .gap_1()
                     .rounded_md()
                     .p_2()
-                    .bg(rgb(theme::SURFACE))
+                    .bg(rgb(chrome.tab))
                     .child(div().text_color(rgb(theme::ACCENT)).child(status))
                     .child(div().text_xs().child(format!(
                         "{}: {}",
@@ -1330,7 +1481,7 @@ impl Shell {
                         div()
                             .flex_none()
                             .rounded_md()
-                            .bg(rgb(theme::SURFACE_ACTIVE))
+                            .bg(rgb(chrome.tab_active))
                             .p_2()
                             .child(
                                 div()
@@ -1344,13 +1495,13 @@ impl Shell {
                         div()
                             .flex_none()
                             .rounded_md()
-                            .bg(rgb(theme::SURFACE))
+                            .bg(rgb(chrome.tab))
                             .p_2()
                             .child(
                                 div()
                                     .text_xs()
                                     .text_color(rgb(theme::TEXT_MUTED))
-                                    .child(tr("AI assistant")),
+                                    .child(div().font_weight(gpui::FontWeight::SEMIBOLD).child(tr("AI assistant"))),
                             )
                             .child(div().child(if request.partial.is_empty() {
                                 tr("Waiting for server…").to_owned()
@@ -1403,7 +1554,7 @@ impl Shell {
                                 div()
                                     .flex_none()
                                     .rounded_md()
-                                    .bg(rgb(theme::INPUT))
+                                    .bg(rgb(chrome.input))
                                     .p_2()
                                     .font_family("Menlo")
                                     .text_xs()
@@ -1470,7 +1621,7 @@ impl Shell {
                             .flex_none()
                             .max_h(px(180.))
                             .overflow_y_scroll()
-                            .bg(rgb(theme::INPUT))
+                            .bg(rgb(chrome.input))
                             .rounded_md()
                             .p_2()
                             .font_family("Menlo")
@@ -1695,7 +1846,7 @@ impl Shell {
             let mut list = div()
                 .id("attached-files")
                 .max_h(px(84.))
-                .overflow_y_scroll();
+                .p(px(2.)).overflow_y_scroll();
             for (index, file) in a.chat.attachments.iter().enumerate() {
                 let target = view.clone();
                 let file_id = file.id;
@@ -1786,6 +1937,25 @@ impl Shell {
             cx,
         ));
         body = body.child(
+            dialog::button("assistant-output", tr("Add recent terminal output"), Kind::Regular, false)
+                .on_click(cx.listener(|shell, _, window, cx| {
+                    if let Some(view) = shell.active_terminal() {
+                        view.update(cx, |v, _| {
+                            let output = v.output_for_assistant(&v.assistant.token);
+                            if output.is_empty() {
+                                v.assistant.chat.error = Some(tr("No output").into());
+                            } else {
+                                v.assistant.chat.draft_scroll.scroll_to_bottom();
+                                v.assistant.chat.question.push_str(&format!("\n{}\n{}", tr("Terminal output:"), output));
+                                v.assistant.field = Field::Question;
+                                window.focus(&shell.panel_focus);
+                            }
+                        });
+                        cx.notify();
+                    }
+                })),
+        );
+        body = body.child(
             dialog::button(
                 "assistant-selection",
                 tr("Add terminal selection"),
@@ -1803,6 +1973,7 @@ impl Shell {
                                 &text,
                                 &v.assistant.token,
                             );
+                            v.assistant.chat.draft_scroll.scroll_to_bottom();
                             v.assistant.chat.question.push_str(&selection);
                             v.assistant.field = Field::Question;
                             window.focus(&shell.panel_focus);
@@ -1849,13 +2020,14 @@ impl Shell {
         }
         if a.chat.files_open {
             if let Some(folder) = &a.chat.folder {
-                body = body.child(folder.render(cx));
+                body = body.child(folder.render(chrome, cx));
             }
         }
         let enabled = a.saving.is_none()
             && a.reading.is_none()
             && a.request.is_none()
             && !a.base.trim().is_empty()
+            && (!a.provider.subscription() || a.account.is_some())
             && !a.model.trim().is_empty()
             && !a.chat.question.trim().is_empty();
         composer = composer.child(
@@ -1896,17 +2068,4 @@ impl Shell {
             .child(controls)
             .child(composer)
     }
-}
-
-fn suggestion<'a>(answer: &'a str, fence: &str) -> Option<&'a str> {
-    let mut lines = answer.lines().skip_while(|line| *line != fence);
-    lines.next()?;
-    let command = lines.next()?;
-    (!command.trim().is_empty()
-        && command.len() <= 4096
-        && !command.chars().any(|c| {
-            c.is_control() || matches!(c, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
-        })
-        && lines.next() == Some("```"))
-    .then_some(command)
 }

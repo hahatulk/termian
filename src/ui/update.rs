@@ -3,7 +3,7 @@
 //! a notice in the corner offers a restart. The user chooses when, so open SSH
 //! sessions are never cut off by an update.
 
-use termian_native::language::text as tr;
+use termian_native::{language::text as tr, theme};
 use gpui::{div, prelude::*, px, rgb, Context, Div, FontWeight, Stateful, Task};
 use std::time::Duration;
 use termian_native::updater::{self, Channel, Mode, Package, Schedule, State, Status};
@@ -194,14 +194,14 @@ impl Shell {
                 .px(px(16.))
                 .py(px(14.))
                 .border_1()
-                .border_color(rgb(0x454950))
+                .border_color(rgb(theme::INPUT))
                 .rounded(px(10.))
-                .bg(rgb(0x272b30))
+                .bg(rgb(theme::SURFACE))
                 .shadow_lg()
-                .text_color(rgb(0xf2f3f5))
+                .text_color(rgb(theme::TEXT))
                 .text_size(px(13.))
                 .child(div().font_weight(FontWeight::SEMIBOLD).child(title))
-                .child(div().text_size(px(12.)).text_color(rgb(0x9ea5b3)).child(text))
+                .child(div().text_size(px(12.)).text_color(rgb(theme::TEXT_MUTED)).child(text))
                 .child(
                     div()
                         .flex()
@@ -225,20 +225,6 @@ impl Shell {
 }
 
 fn notice_button(id: &'static str, label: &'static str, primary: bool) -> Stateful<Div> {
-    let (border, background, hover) = if primary { (0x3d7bfd, 0x3d7bfd, 0x5a8fff) } else { (0x454950, 0x35393f, 0x454950) };
-    div()
-        .id(id)
-        .min_h(px(28.))
-        .px(px(12.))
-        .py(px(4.))
-        .flex()
-        .items_center()
-        .border_1()
-        .border_color(rgb(border))
-        .rounded(px(6.))
-        .bg(rgb(background))
-        .hover(move |style| style.bg(rgb(hover)))
-        .text_size(px(12.))
-        .cursor_pointer()
-        .child(label)
+    use super::dialog::{button, Kind};
+    button(id, label, if primary { Kind::Accent } else { Kind::Regular }, false)
 }

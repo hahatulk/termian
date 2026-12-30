@@ -371,8 +371,7 @@ impl Shell {
         if !matches!(self.tabs.active().kind, TabKind::Session { .. }) {
             return None;
         }
-        let (background, _) = self.focused_view(self.tabs.active().id)?.read(cx).colors();
-        Some(theme::Chrome::from_terminal(background))
+        Some(self.focused_view(self.tabs.active().id)?.read(cx).chrome())
     }
 
     fn render_tab(&self, tab: &Tab, chrome: Option<theme::Chrome>, cx: &mut Context<Self>) -> Stateful<Div> {
@@ -678,6 +677,7 @@ impl Render for Shell {
             .flex_col()
             .font_family(theme::UI_FONT)
             .text_size(px(14.))
+            .text_color(rgb(theme::TEXT))
             .bg(rgb(theme::BACKGROUND))
             .child(
                 div()
@@ -826,13 +826,12 @@ impl VaultStartup {
 impl Render for VaultStartup {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         div().size_full().flex().flex_col().justify_center().items_center().gap_3().px_6()
-            .bg(rgb(0x202228)).text_color(rgb(0xf0f0f0))
+            .font_family(theme::UI_FONT).bg(rgb(theme::BACKGROUND)).text_color(rgb(theme::TEXT))
             .child(div().text_lg().child(if self.opening { tr("Opening vault…") } else { tr("Vault locked") }))
             .children(self.error.as_ref().map(|error| div().text_sm().child(error.clone())))
             .when(!self.opening, |view| view.child(
-                div().id("retry-vault").px_4().py_2().rounded_md().bg(rgb(0x3c454a)).surface_feedback(0x3c454a)
-                    .on_click(cx.listener(|startup, _, window, cx| startup.open(window, cx)))
-                    .child(tr("Try Again")),
+                ui::dialog::button("retry-vault", tr("Try Again"), ui::dialog::Kind::Regular, false)
+                    .on_click(cx.listener(|startup, _, window, cx| startup.open(window, cx))),
             ))
     }
 }

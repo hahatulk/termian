@@ -731,9 +731,8 @@ impl TerminalView {
     }
 
     /// The terminal theme's background and text, for tinting the window around it.
-    pub fn colors(&self) -> (u32, u32) {
-        let look = self.terminal.look();
-        (look.background, look.foreground)
+    pub(crate) fn chrome(&self) -> termian_native::theme::Chrome {
+        termian_native::theme::Chrome::from_terminal(self.terminal.look().background)
     }
 
     pub fn step_search(&mut self, previous: bool, cx: &mut Context<Self>) {
@@ -752,6 +751,7 @@ impl TerminalView {
     }
 
     fn render_search(&self, window: &Window, cx: &mut Context<Self>) -> Option<gpui::Stateful<gpui::Div>> {
+        let chrome = self.chrome();
         let query = self.search.as_ref()?;
         let focused = self.search_focus.is_focused(window);
         let arrow = |id: &str, up: bool| {
@@ -790,10 +790,10 @@ impl TerminalView {
                 .items_center()
                 .gap_2()
                 .rounded(px(5.))
-                .bg(rgb(termian_native::theme::INPUT))
+                .bg(rgb(chrome.input))
                 .border_1()
-                .border_color(rgb(if !self.search_found { termian_native::theme::ERROR } else if focused { termian_native::theme::ACCENT } else { termian_native::theme::INPUT }))
-                .font_family(".SystemUIFont")
+                .border_color(rgb(if !self.search_found { termian_native::theme::ERROR } else if focused { termian_native::theme::ACCENT } else { chrome.input }))
+                .font_family(termian_native::theme::UI_FONT)
                 .text_xs()
                 .child(gpui::svg().path(icon("search")).size(px(12.)).text_color(rgb(if focused || !empty { termian_native::theme::TEXT } else { termian_native::theme::TEXT_MUTED })))
                 .child(div().flex_1().min_w_0().child(text_input::text("terminal-search", query, tr("Search terminal"), focused, Mode::Line, cx)))
@@ -1072,6 +1072,10 @@ impl TerminalView {
 
     pub(super) fn assistant_ssh(&self) -> Option<&Session> {
         (self.connection.is_some() && self.accepts_input()).then_some(&self.session)
+    }
+
+    pub(super) fn output_for_assistant(&self, key: &str) -> String {
+        termian_native::assistant::recent_output(&self.terminal, key)
     }
 
     pub(super) fn selected_for_assistant(&self) -> Option<String> {
@@ -1454,6 +1458,7 @@ impl TerminalView {
         let height = a.shown.len() as f32 * 26. + 8.;
         let below = PADDING + (row + 1) as f32 * line_height;
         let top = if row + 1 + (height / line_height).ceil() as usize > rows { (PADDING + row as f32 * line_height - height).max(0.) } else { below };
+        let chrome = self.chrome();
         let rows = a.shown.iter().enumerate().map(|(i, s)| {
             let source = match &s.source {
                 termian_native::autocomplete::Source::History => "history".to_owned(),
@@ -1469,12 +1474,12 @@ impl TerminalView {
                 .rounded_sm()
                 .overflow_hidden()
                 .line_height(px(26.))
-                .when(Some(i) == a.selected, |row| row.bg(rgb(termian_native::theme::SURFACE_ACTIVE)))
-                .hover(|style| style.bg(rgb(termian_native::theme::SURFACE_ACTIVE)))
+                .when(Some(i) == a.selected, |row| row.bg(rgb(chrome.tab_active)))
+                .hover(move |style| style.bg(rgb(chrome.tab_active)))
                 .child(div().flex_1().min_w_0().truncate()
                     .text_color(rgb(if Some(i) == a.selected { termian_native::theme::ACCENT } else { termian_native::theme::TEXT }))
                     .child(suggestion_preview(&s.text)))
-                .child(div().flex_none().max_w(px(120.)).truncate().text_xs().font_family(".SystemUIFont").text_color(rgb(termian_native::theme::TEXT_MUTED)).child(source))
+                .child(div().flex_none().max_w(px(120.)).truncate().text_xs().font_family(termian_native::theme::UI_FONT).text_color(rgb(termian_native::theme::TEXT_MUTED)).child(source))
                 .on_mouse_down(MouseButton::Left, cx.listener(move |view, _, _, cx| {
                     cx.stop_propagation();
                     view.accept_suggestion(i, cx);
@@ -1489,9 +1494,9 @@ impl TerminalView {
                 .w(px(420.))
                 .p_1()
                 .rounded_md()
-                .bg(rgb(termian_native::theme::SURFACE))
+                .bg(rgb(chrome.tab))
                 .border_1()
-                .border_color(rgb(termian_native::theme::SURFACE_ACTIVE))
+                .border_color(rgb(chrome.tab_active))
                 .shadow_lg()
                 .children(rows),
         )
@@ -1681,10 +1686,8 @@ impl TerminalView {
             self.mouse_scroll = self.mouse_scroll + delta;
             let (columns, rows) = (self.mouse_scroll.x as i32, self.mouse_scroll.y as i32);
             self.mouse_scroll = self.mouse_scroll - point(columns as f32, rows as f32);
-            if tracking && (columns != 0 || rows != 0) {
-                self.send_mouse(TerminalMouse::Scroll { columns, rows }, event.position, event.modifiers, false);
-            } else if let Some(bytes) = self.terminal.alternate_scroll_input(rows) {
-                self.session.write_raw(bytes);
+            if columns != 0 || rows != 0 {
+                self.send_mouse(TerminalMouse::Scroll { columns, rows }, event.position, event.modifiers, !tracking);
             }
             cx.stop_propagation();
             return;
