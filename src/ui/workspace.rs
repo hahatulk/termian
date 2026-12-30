@@ -224,6 +224,17 @@ impl Shell {
                     if shell.side_panel.is_some() && shell.tabs.active().id == tab { cx.notify(); }
                 }
                 TerminalEvent::ExplorerChanged => cx.notify(),
+                TerminalEvent::ExplorerTerminal(path) => {
+                    let origin = shell.workspaces.get(&tab).and_then(|w| w.panes.get(&pane)).map(|p| p.origin.clone());
+                    let startup = Some(format!("cd '{}'", path.replace('\'', "'\\''")));
+                    if let Some(main) = shell.main_window {
+                        cx.defer(move |cx| main.update(cx, move |shell, window, cx| match origin {
+                            Some(Origin::Host(host)) => shell.connect_host_with(host, startup, window, cx),
+                            Some(Origin::Ssh { label, os, target }) => shell.open_ssh_for(None, label, os, *target, startup, window, cx),
+                            _ => {}
+                        }));
+                    }
+                }
                 TerminalEvent::Copied => {
                     shell.copied = Some(cx.spawn(async move |this, cx| {
                         cx.background_executor().timer(std::time::Duration::from_millis(1100)).await;

@@ -332,6 +332,7 @@ pub fn candidate_config(vault: &Vault, changes: ConfigChanges) -> Result<cloud::
         },
         basic_user,
         auto_sync: saved.auto_sync,
+        disabled: saved.disabled,
         workspace: saved.workspace,
     };
     config.validate()?;

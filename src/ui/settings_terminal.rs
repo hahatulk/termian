@@ -167,7 +167,7 @@ impl Element for Switch {
 }
 
 /// `SettingsSwitch`: the label on the left, the switch on the right.
-fn switch(id: &str, text: &str, on: bool) -> Stateful<Div> {
+pub(super) fn switch(id: &str, text: &str, on: bool) -> Stateful<Div> {
     div().id(SharedString::from(id.to_owned())).mt(px(15.)).flex().items_center().justify_between().gap(px(10.)).rounded_md().icon_feedback().child(label(text)).child(toggle(on))
 }
 

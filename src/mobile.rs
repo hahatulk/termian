@@ -71,6 +71,7 @@ struct Connection {
     dirty: bool,
     title: String,
     source: Option<crate::workspace_template::Target>,
+    quick: Option<SshTarget>,
     history: Option<u64>,
     log: Option<crate::session_log::SessionLog>,
     pending_log: Option<mpsc::Receiver<()>>,
@@ -172,7 +173,7 @@ impl App {
         let entries = self.vaults.entries().iter().map(|entry| {
             json!({"id": entry.id.to_string(), "name": entry.name()})
         }).collect::<Vec<_>>();
-        json!({"entries": entries, "selected": self.vaults.selected().to_string(), "vaultName": self.vaults.selected_name(), "cloud": self.vault.cloud.is_some()})
+        json!({"entries": entries, "selected": self.vaults.selected().to_string(), "vaultName": self.vaults.selected_name(), "cloud": self.vault.cloud.as_ref().is_some_and(|c| c.validate().is_ok())})
     }
 
     fn can_switch_vault(&self) -> Result<(), String> {
@@ -465,12 +466,31 @@ impl App {
         )
     }
 
+    fn quick_terminal(&mut self, target: SshTarget, startup: Option<String>) -> Result<Value, String> {
+        let title = target.host.clone();
+        let archive = Archive::new(&self.store, self.vaults.selected(), None,
+            Some((&target.host, target.port, target.username.as_deref())));
+        let result = self.new_terminal(
+            session::ssh(target.clone(), self.size.0, self.size.1),
+            archive,
+            title,
+            None,
+            false,
+            false,
+            startup,
+        )?;
+        if let Some(c) = self.sessions.get_mut(&self.next_tab) {
+            c.quick = Some(target);
+        }
+        Ok(result)
+    }
+
     fn tabs(&self) -> Value {
         json!(self
             .sessions
             .iter()
             .map(|(id, c)| json!({
-                "id": id.to_string(), "label": c.title, "ready": c.ready, "status": c.status,
+                "id": id.to_string(), "label": c.title, "ready": c.ready, "ssh": c.ready && c.session.is_some() && c.source != Some(crate::workspace_template::Target::Local), "status": c.status,
             }))
             .collect::<Vec<_>>())
     }
@@ -534,6 +554,7 @@ impl App {
                 startup,
                 dirty: true,
                 title,
+                quick: None,
                 source: if local {
                     Some(crate::workspace_template::Target::Local)
                 } else {
@@ -673,7 +694,10 @@ impl App {
             app.poll_sessions(false);
         }
         let (events, frame, secondary_frame) = self.poll_sessions(true);
-        let files = self.files.as_mut().map(files::Browser::poll);
+        let files = self.files.as_mut().map(|files| {
+            let cwd = files.tab.and_then(|id| self.sessions.get(&id)).and_then(|c| c.assistant.cwd.as_deref());
+            files.poll(cwd)
+        });
         let forwards = self.forward_poll();
         let sync = completed(&mut self.sync).map(|response| {
             match response.and_then(|(vaults, mut vault, result)| {
@@ -722,7 +746,7 @@ impl App {
                 || op.starts_with("delete")
                 || matches!(
                     op,
-                    "configureCloud"
+                    "configureCloud" | "setCloudEnabled"
                         | "sync"
                         | "cloudPreview"
                         | "forceUpload"
@@ -730,6 +754,7 @@ impl App {
                         | "clearLogs"
                         | "unbookmarkLog"
                         | "connect"
+                        | "filesTerminal"
                         | "openWorkspace"
                         | "local"
                         | "duplicateHost"
@@ -822,18 +847,7 @@ impl App {
                 target.options.term = options.term;
                 target.options.keepalive = options.keepalive;
                 target.options.pqc_kex = options.pqc_kex;
-                let title = target.host.clone();
-                let archive = Archive::new(&self.store, self.vaults.selected(), None,
-                    Some((&target.host, target.port, target.username.as_deref())));
-                self.new_terminal(
-                    session::ssh(target, self.size.0, self.size.1),
-                    archive,
-                    title,
-                    None,
-                    false,
-                    false,
-                    None,
-                )
+                self.quick_terminal(target, None)
             }
             "local" => self.local(),
             "selectTab" => self.select(id()?),
@@ -860,9 +874,47 @@ impl App {
                 Ok(self.tab_state())
             }
             "filesOpen" => {
-                self.files = Some(files::Browser::new(
-                    self.target(id()?)?, self.root.clone(), args["showHidden"] == true,
-                )?);
+                use crate::workspace_template::Target;
+                let id = id()?;
+                let (remote, host, tab) = if args["terminal"] == true {
+                    let c = self.sessions.get(&id).filter(|c| c.ready && c.source != Some(Target::Local))
+                        .ok_or("Select a connected SSH terminal.")?;
+                    let host = match c.source { Some(Target::Host(id)) => Some(id), _ => None };
+                    (c.session.as_ref().ok_or("Disconnected")?.files(), host, Some(id))
+                } else {
+                    (crate::remote_fs::RemoteFs::connect(self.target(id)?), Some(id), None)
+                };
+                self.files = Some(files::Browser::new(remote, self.root.clone(), args["showHidden"] == true, host, tab)?);
+                Ok(json!({}))
+            }
+            "filesTerminal" => {
+                let browser = self.files.as_ref().ok_or("Disconnected")?;
+                let path = browser.folder(args)?;
+                if path.chars().any(char::is_control) { return Err("Invalid path.".into()); }
+                let startup = Some(format!("cd '{}'", path.replace('\'', "'\\''")));
+                if let Some(host) = browser.host {
+                    self.connect(host, startup)
+                } else {
+                    let target = browser.tab.and_then(|id| self.sessions.get(&id))
+                        .and_then(|c| c.quick.clone()).ok_or("Disconnected")?;
+                    self.quick_terminal(target, startup)
+                }
+            }
+            "filesCwd" => {
+                let browser = self.files.as_mut().ok_or("Disconnected")?;
+                let path = browser.tab.and_then(|id| self.sessions.get(&id))
+                    .and_then(|c| c.assistant.cwd.as_ref()).ok_or_else(|| crate::language::text("Enable shell integration").to_owned())?;
+                browser.call("filesPath", &json!({"path":path}))
+            }
+            "filesFollow" => {
+                let browser = self.files.as_mut().ok_or("Disconnected")?;
+                let enabled = args["enabled"] == true;
+                if enabled {
+                    let c = browser.tab.and_then(|id| self.sessions.get_mut(&id))
+                        .filter(|c| c.ready && !c.screen.alt_screen()).ok_or("Select a connected SSH terminal.")?;
+                    c.assistant.follow_shell(c.session.as_ref().ok_or("Disconnected")?, c.screen.bracketed_paste());
+                }
+                browser.follow(enabled);
                 Ok(json!({}))
             }
             "filesClose" => {
@@ -875,7 +927,16 @@ impl App {
                 .ok_or("SFTP is not connected.")?
                 .call(op, args),
             "poll" => Ok(self.poll()),
-            "cloud" => Ok(json!({"url":self.vault.cloud.as_ref().map(|c| &c.url),
+            "setCloudEnabled" => {
+                let enabled = args["enabled"].as_bool().ok_or("Invalid setting")?;
+                self.vaults.set_cloud_enabled(&mut self.vault, enabled)?;
+                self.cancel_picker();
+                self.ticket = None;
+                Ok(json!({}))
+            }
+            "cloud" => Ok(json!({"disabled":self.vault.cloud.as_ref().is_some_and(|c| c.disabled),
+                "configured":self.vault.cloud.as_ref().is_some_and(|c| c.validate().is_ok()),
+                "url":self.vault.cloud.as_ref().map(|c| &c.url),
                 "basicUser":self.vault.cloud.as_ref().map(|c| &c.basic_user)})),
             "configureCloud" => {
                 let url = text(args, "url").trim();
@@ -909,6 +970,7 @@ impl App {
                     },
                     basic_user,
                     auto_sync: false,
+                    disabled: false,
                     workspace: uuid::Uuid::nil(),
                 };
                 self.vaults.set_cloud(&mut self.vault, config)?;

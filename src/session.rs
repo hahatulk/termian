@@ -46,6 +46,8 @@ enum Input {
     Cpu(futures::channel::oneshot::Sender<Option<u8>>),
     Data { bytes: Vec<u8>, raw: bool },
     Answer(Answer),
+    Explorer(crate::remote_fs::explorer::Task),
+    Files(crate::remote_fs::Attachment),
     Browse(Option<String>, futures::channel::oneshot::Sender<crate::remote_fs::FolderListing>),
     TextFile(String, crate::editor_file::Request, futures::channel::oneshot::Sender<crate::editor_file::Reply>),
     Resize(u16, u16),
@@ -78,6 +80,18 @@ impl Session {
         let (reply, result) = futures::channel::oneshot::channel();
         let _ = self.input.unbounded_send(Input::Cpu(reply));
         result
+    }
+
+    pub fn files(&self) -> crate::remote_fs::RemoteFs {
+        let (remote, attachment) = crate::remote_fs::RemoteFs::attached();
+        let _ = self.input.unbounded_send(Input::Files(attachment));
+        remote
+    }
+
+    pub fn explore(&self, action: crate::remote_fs::explorer::Action) -> UnboundedReceiver<crate::remote_fs::explorer::Event> {
+        let (events, rx) = unbounded();
+        let _ = self.input.unbounded_send(Input::Explorer(crate::remote_fs::explorer::Task { action, events }));
+        rx
     }
 
     pub fn browse(&self, path: Option<String>) -> futures::channel::oneshot::Receiver<crate::remote_fs::FolderListing> {
@@ -258,7 +272,7 @@ fn local_command_with_history(command: portable_pty::CommandBuilder, columns: u1
                 Input::Resize(cols, rows) => {
                     let _ = master.resize(size(cols, rows));
                 }
-                Input::Answer(_) | Input::TextFile(..) | Input::Browse(..) | Input::Cpu(_) => {}
+                Input::Answer(_) | Input::TextFile(..) | Input::Browse(..) | Input::Explorer(..) | Input::Files(..) | Input::Cpu(_) => {}
                 Input::Close => break,
             }
         }
@@ -364,7 +378,7 @@ pub fn serial(options: &crate::serial::SerialOptions) -> Result<Session, String>
                     }
                 }
                 Input::Close => break,
-                Input::Resize(..) | Input::Answer(_) | Input::TextFile(..) | Input::Browse(..) | Input::Cpu(_) => {}
+                Input::Resize(..) | Input::Answer(_) | Input::TextFile(..) | Input::Browse(..) | Input::Explorer(..) | Input::Files(..) | Input::Cpu(_) => {}
             }
         }
         closed.store(true, std::sync::atomic::Ordering::Relaxed);
@@ -1316,6 +1330,13 @@ async fn pump(
                         let _ = reply.send(samples.as_deref().and_then(cpu_usage));
                     });
                 }
+                Some(Input::Files(attachment)) => {
+                    tokio::spawn(attachment.run(handle.clone()));
+                }
+                Some(Input::Explorer(task)) => {
+                    let handle = handle.clone();
+                    tokio::spawn(async move { task.run(&handle, &std::env::temp_dir()).await });
+                }
                 Some(Input::Browse(path, reply)) => {
                     let handle = handle.clone();
                     tokio::spawn(async move {
@@ -2176,6 +2197,53 @@ pub(crate) mod tests {
         collect_until(&mut session, "<hostkey");
         session.answer(Answer::HostKey(HostKeyDecision::Once));
         assert!(collect_until(&mut session, "echo=false>").contains("<prompt root@127.0.0.1's password"));
+    }
+
+    #[test]
+    fn explorer_changes_files_on_the_terminal_connection() {
+        use crate::remote_fs::{explorer::{job, Action, Event}, Operation};
+        use crate::transfer::Direction;
+        let root = tempfile::tempdir().unwrap();
+        let state = tempfile::tempdir().unwrap();
+        let port = server::start_with_sftp(root.path().to_owned());
+        let mut session = ssh(target(port, state.path().join("known_hosts")), 80, 24);
+        assert!(collect_until(&mut session, "<hostkey").contains("<hostkey"));
+        session.answer(Answer::HostKey(HostKeyDecision::Once));
+        assert!(collect_until(&mut session, "echo=false>").contains("echo=false>"));
+        session.answer(Answer::Text(Some(server::PASSWORD.into())));
+        assert!(collect_until(&mut session, "welcome").contains("welcome"));
+        let run = |op| futures::executor::block_on(async {
+            let mut events = session.explore(op);
+            let mut _control = None;
+            let mut results = Vec::new();
+            while let Some(event) = events.next().await {
+                match event {
+                    Event::Progress(_) => {}
+                    Event::Control(c) => _control = Some(c),
+                    Event::Conflict(path, tx) => { assert_eq!(path, "/dir/item"); tx.send(false).unwrap(); }
+                    Event::Retry(error) => panic!("{error}"),
+                    Event::Results(items) => results = items,
+                    Event::Done(outcome) => return outcome.map(|_|results),
+                }
+            }
+            panic!("disconnected")
+        });
+        run(Action::Create("/item".into())).unwrap();
+        std::fs::write(root.path().join("item"), b"sample").unwrap();
+        assert!(run(Action::Create("/item".into())).is_err());
+        run(Action::Change(vec![Operation::MakeDir("/dir".into())])).unwrap();
+        let item = || job(Direction::Download, "/".into(), "/dir".into(), "item".into(), false);
+        run(Action::Copy(vec![item()])).unwrap();
+        assert!(run(Action::Copy(vec![item()])).is_err());
+        assert_eq!(run(Action::Search("/".into(), "item".into())).unwrap().len(), 2);
+        assert_eq!(run(Action::Usage("/dir".into())).unwrap()[0].1.size, 6);
+        for name in ["test.zip", "test.tar.gz"] {
+            run(Action::Compress(vec![item()], format!("/{name}"))).unwrap();
+            run(Action::Extract(vec![job(Direction::Download, "/".into(), String::new(), name.into(), false)])).unwrap();
+            assert_eq!(std::fs::read(root.path().join(format!("{name}.unpacked/item"))).unwrap(), b"sample");
+        }
+        run(Action::Change(vec![Operation::Remove { path: "/dir".into(), is_dir: true }])).unwrap();
+        assert!(!root.path().join("dir").exists());
     }
 
     #[test]

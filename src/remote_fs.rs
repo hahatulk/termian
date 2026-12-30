@@ -3,6 +3,7 @@
 //! as `Login` events and are answered with [`RemoteFs::answer`]. Transfers
 //! and file operations run concurrently with listings.
 
+pub mod explorer;
 mod preview;
 mod editor;
 pub use editor::EditorFile;
@@ -47,7 +48,24 @@ pub enum Operation {
     Chmod { path: String, mode: u32 },
 }
 
+pub(crate) struct Attachment {
+    commands: UnboundedReceiver<Command>,
+    events: UnboundedSender<RemoteEvent>,
+}
+
+impl Attachment {
+    pub async fn run(self, handle: Arc<russh::client::Handle<crate::session::Verifier>>) {
+        let work = self.commands.filter_map(|cmd| futures::future::ready(match cmd {
+            Command::Work(item) => Some(item),
+            Command::Answer(_) => None,
+        }));
+        let result = serve(handle, String::new(), work, self.events.clone(), None).await;
+        let _ = self.events.unbounded_send(RemoteEvent::Closed(result.err()));
+    }
+}
+
 enum Work {
+    Explorer(explorer::Task, std::path::PathBuf),
     Editor { path: String, req: crate::editor_file::Request, reply: futures::channel::oneshot::Sender<crate::editor_file::Reply> },
     List(String),
     Names { request: u64, path: String },
@@ -70,6 +88,19 @@ pub struct RemoteFs {
 }
 
 impl RemoteFs {
+    pub(crate) fn attached() -> (Self, Attachment) {
+        let (commands, rx) = unbounded();
+        let (tx, events) = unbounded();
+        (Self { commands: Arc::new(commands), events: Some(events), controls: HashMap::new(), next_transfer: 0 },
+         Attachment { commands: rx, events: tx })
+    }
+
+    pub fn explore(&self, action: explorer::Action, temp: std::path::PathBuf) -> UnboundedReceiver<explorer::Event> {
+        let (events, rx) = unbounded();
+        let _ = self.commands.unbounded_send(Command::Work(Work::Explorer(explorer::Task { action, events }, temp)));
+        rx
+    }
+
     pub fn connect(target: SshTarget) -> Self {
         let (commands, command_rx) = unbounded();
         let (events_tx, events) = unbounded();
@@ -172,7 +203,7 @@ async fn run(
 ) -> Result<(), String> {
     // Answers go to the prompter while logging in; other work queues up meanwhile.
     let (answer_tx, answers) = unbounded();
-    let (work_tx, mut work) = unbounded::<Work>();
+    let (work_tx, work) = unbounded::<Work>();
     tokio::spawn(async move {
         while let Some(command) = commands.next().await {
             let sent = match command {
@@ -194,17 +225,30 @@ async fn run(
         picked: None,
     }));
     let (handle, username) = connect_with_username(&target, prompter.clone()).await?;
-    let handle = Arc::new(handle);
+    serve(Arc::new(handle), username, work, events, Some(prompter)).await
+}
+
+async fn serve(
+    handle: Arc<russh::client::Handle<crate::session::Verifier>>,
+    username: String,
+    mut work: impl futures::Stream<Item = Work> + Unpin,
+    events: UnboundedSender<RemoteEvent>,
+    prompter: Option<Arc<Mutex<dyn Prompter>>>,
+) -> Result<(), String> {
     let sftp = Arc::new(open_sftp(&handle).await?);
     // A second, raw session reads directory long names, the only place SFTP
     // v3 names the owner and group. Listings work without it.
     let raw = raw_session(&handle).await.map(Arc::new);
     let home = sftp.canonicalize(".").await.unwrap_or_else(|_| "/".into());
-    prompter.lock().await.event(LoginEvent::Stage(Stage::Ready));
+    if let Some(prompter) = prompter { prompter.lock().await.event(LoginEvent::Stage(Stage::Ready)); }
     let _ = events.unbounded_send(RemoteEvent::Connected { home, username });
 
     while let Some(item) = work.next().await {
         match item {
+            Work::Explorer(task, temp) => {
+                let handle = handle.clone();
+                tokio::spawn(async move { task.run(&handle, &temp).await });
+            }
             Work::Editor { path, req, reply } => {
                 let (handle, sftp) = (handle.clone(), sftp.clone());
                 tokio::spawn(async move {

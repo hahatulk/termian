@@ -59,6 +59,7 @@ pub enum TerminalEvent {
     PromptReady,
     AssistantChanged,
     ExplorerChanged,
+    ExplorerTerminal(String),
     MacroChanged,
     /// Shell integration saw a command finish.
     Command(String),
@@ -221,6 +222,7 @@ pub struct TerminalView {
     serial_form: Option<serial_form::SerialForm>,
     integration: Integration,
     explorer: ssh_explorer::Explorer,
+    explorer_focus: FocusHandle,
     /// The screen as it was before the install line: shown instead of the
     /// alternate screen the line is typed on, until the shell leaves it.
     frozen: Option<termian_native::terminal::Snapshot>,
@@ -394,6 +396,7 @@ impl TerminalView {
             serial_form: None,
             integration: Integration::default(),
             explorer: Default::default(),
+            explorer_focus: cx.focus_handle(),
             frozen: None,
             last_output: std::time::Instant::now(),
             autocomplete: Autocomplete::default(),

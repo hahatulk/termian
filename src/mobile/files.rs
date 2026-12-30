@@ -5,13 +5,24 @@ use serde_json::{json, Value};
 
 use super::text;
 use crate::{
+    editor_file::{self, Access, Request},
     files::{self, Entry},
+    remote_fs::explorer::{self, Action, Event},
     remote_fs::{Operation, RemoteEvent, RemoteFs, TransferId},
-    session::SshTarget,
     transfer::{Control, Destination, Direction, Item, Job, Planned, TransferEvent},
 };
 
 pub(super) struct Browser {
+    pub(super) host: Option<u64>,
+    pub(super) tab: Option<u64>,
+    follow: bool,
+    cwd: Option<String>,
+    clipboard: Option<(String, Vec<Entry>, bool)>,
+    task: Option<UnboundedReceiver<Event>>,
+    control: Option<futures::channel::mpsc::UnboundedSender<Control>>,
+    conflict: Option<futures::channel::oneshot::Sender<bool>>,
+    batch: Option<String>,
+    editing: Option<std::sync::mpsc::Receiver<Value>>,
     remote: RemoteFs,
     events: UnboundedReceiver<RemoteEvent>,
     panel: files::Panel,
@@ -25,18 +36,33 @@ pub(super) struct Browser {
 }
 
 impl Browser {
-    pub(super) fn new(target: SshTarget, root: PathBuf, show_hidden: bool) -> Result<Self, String> {
+    pub(super) fn new(
+        mut remote: RemoteFs,
+        root: PathBuf,
+        show_hidden: bool,
+        host: Option<u64>,
+        tab: Option<u64>,
+    ) -> Result<Self, String> {
         let temp = tempfile::Builder::new()
             .prefix("sftp-")
             .tempdir_in(root)
             .map_err(|e| e.to_string())?;
-        let mut remote = RemoteFs::connect(target);
         let events = remote
             .take_events()
             .ok_or("Could not display SFTP events.")?;
         let mut panel = files::Panel::new("/");
         panel.show_hidden = show_hidden;
         Ok(Self {
+            host,
+            tab,
+            follow: false,
+            cwd: None,
+            clipboard: None,
+            task: None,
+            control: None,
+            conflict: None,
+            batch: None,
+            editing: None,
             remote,
             events,
             panel,
@@ -48,6 +74,31 @@ impl Browser {
             preview: None,
             next_preview: 0,
         })
+    }
+
+    pub(super) fn folder(&self, args: &Value) -> Result<String, String> {
+        if !self.ready || self.loading {
+            return Err("Wait for the folder listing.".into());
+        }
+        let name = text(args, "name");
+        if name.is_empty() {
+            return Ok(self.panel.path.clone());
+        }
+        let e = self
+            .panel
+            .entry(name)
+            .filter(|e| e.is_dir && !e.is_link)
+            .ok_or("Select a folder.")?;
+        Ok(files::join(&self.panel.path, &e.name))
+    }
+
+    pub(super) fn follow(&mut self, enabled: bool) {
+        self.follow = enabled;
+        self.cwd = None;
+    }
+
+    fn start(&mut self, action: Action) {
+        self.task = Some(self.remote.explore(action, self.temp.path().to_owned()));
     }
 
     fn refresh(&mut self) {
@@ -70,7 +121,7 @@ impl Browser {
             "entries":self.panel.rows().iter().map(|e| json!({
                 "name":e.name, "folder":e.is_dir, "link":e.is_link, "hidden":e.is_hidden(),
                 "size":e.size_label(), "modified":e.modified_label(),
-                "mode":e.mode.map(|n| format!("{:03o}", n & 0o777))
+                "mode":e.mode.map(|n| format!("{:03o}", n & 0o7777))
             })).collect::<Vec<_>>()
         })
     }
@@ -78,13 +129,41 @@ impl Browser {
     pub(super) fn call(&mut self, op: &str, args: &Value) -> Result<Value, String> {
         if op == "filesHidden" {
             self.panel.show_hidden = args["enabled"] == true;
-            return Ok(if self.ready && !self.loading { self.listing() } else { json!({}) });
+            return Ok(if self.ready && !self.loading {
+                self.listing()
+            } else {
+                json!({})
+            });
         }
         if op == "filesAnswer" {
             self.remote.answer(super::login_answer(args));
             return Ok(json!({}));
         }
+        if op == "filesConflict" {
+            if let Some(reply) = self.conflict.take() {
+                let _ = reply.send(args["replace"] == true);
+            }
+            return Ok(json!({}));
+        }
         if op == "filesControl" {
+            if self.task.is_some() {
+                if args["retry"] == true {
+                    if let Some(control) = &self.control {
+                        let _ = control.unbounded_send(Control::Retry);
+                    }
+                } else {
+                    if let Some(control) = self.control.take() {
+                        let _ = control.unbounded_send(Control::Cancel);
+                    }
+                    self.conflict = None;
+                    self.task = None;
+                    if self.batch.take().is_some() {
+                        self.remove_stage("outgoing", true);
+                    }
+                    self.refresh();
+                }
+                return Ok(json!({}));
+            }
             if let Some((id, _, _, _)) = self.transfer.as_ref() {
                 let control = if args["retry"] == true {
                     Control::Retry
@@ -104,7 +183,11 @@ impl Browser {
         if !self.ready {
             return Err("SFTP is not connected.".into());
         }
-        if self.transfer.is_some() || self.export.is_some() {
+        if self.transfer.is_some()
+            || self.export.is_some()
+            || self.task.is_some()
+            || self.editing.is_some()
+        {
             return Err("Finish the current file transfer first.".into());
         }
         let entry = || {
@@ -120,7 +203,162 @@ impl Browser {
             }
         };
         let relative = |e: &Entry| files::join(&self.panel.path, &e.name);
+        if self.loading
+            && !matches!(
+                op,
+                "filesRefresh" | "filesUp" | "filesBack" | "filesForward"
+            )
+        {
+            return Err("Wait for the folder listing.".into());
+        }
+        let root = self.panel.path.clone();
+        if args["folderPath"].as_str().is_some_and(|p| p != root) {
+            return Err("Folder changed.".into());
+        }
+        let selection = || -> Result<Vec<Entry>, String> {
+            let names = args["names"]
+                .as_array()
+                .filter(|a| !a.is_empty())
+                .ok_or("Select files.")?;
+            names
+                .iter()
+                .map(|n| {
+                    self.panel
+                        .entry(n.as_str().unwrap_or_default())
+                        .filter(|e| files::valid_entry_name(&e.name))
+                        .cloned()
+                        .ok_or_else(|| "File not found.".into())
+                })
+                .collect()
+        };
+        let jobs = |from: &str, to: &str, items: Vec<Entry>| -> Result<Vec<Job>, String> {
+            items
+                .into_iter()
+                .map(|e| {
+                    if e.is_link {
+                        return Err("Select a regular file or folder.".into());
+                    }
+                    Ok(explorer::job(
+                        Direction::Download,
+                        from.into(),
+                        to.into(),
+                        e.name,
+                        e.is_dir,
+                    ))
+                })
+                .collect()
+        };
         match op {
+            "filesSort" => {
+                self.panel.sort_by(match text(args, "by") {
+                    "Type" => files::SortKey::Kind,
+                    "Size" => files::SortKey::Size,
+                    _ => files::SortKey::Name,
+                });
+                return Ok(self.listing());
+            }
+            "filesPath" => {
+                let path = text(args, "path");
+                if !path.starts_with('/') || path.contains('\0') {
+                    return Err("Invalid path.".into());
+                }
+                self.panel.navigate(path.to_owned());
+                self.refresh();
+            }
+            "filesCreate" => self.start(Action::Create(files::join(
+                &root,
+                name(text(args, "newName"))?,
+            ))),
+            "filesLink" => {
+                let e = entry()?;
+                if e.is_link || e.is_dir {
+                    return Err("Select a regular file.".into());
+                }
+                self.start(Action::Hardlink(
+                    relative(e),
+                    files::join(&root, name(text(args, "newName"))?),
+                ));
+            }
+            "filesSearch" => self.start(Action::Search(root, text(args, "query").into())),
+            "filesUsage" => self.start(Action::Usage(root)),
+            "filesClipboard" => {
+                self.clipboard = Some((root, selection()?, args["cut"] == true));
+            }
+            "filesPaste" => {
+                let (from, items, cut) = self.clipboard.clone().ok_or("Clipboard is empty.")?;
+                if from == root {
+                    return Err("Choose a different destination.".into());
+                }
+                if cut {
+                    let mut ops = Vec::new();
+                    for e in items {
+                        let source = files::join(&from, &e.name);
+                        if root == source || root.starts_with(&format!("{source}/")) {
+                            return Err("Choose a different destination.".into());
+                        }
+                        ops.push(Operation::Rename {
+                            from: source,
+                            to: relative(&e),
+                        });
+                    }
+                    self.start(Action::Change(ops));
+                    self.clipboard = None;
+                } else {
+                    self.start(Action::Copy(jobs(&from, &root, items)?));
+                }
+            }
+            "filesCompress" => {
+                let dest = name(text(args, "newName"))?;
+                if !dest.ends_with(".zip") && !dest.ends_with(".tar.gz") {
+                    return Err("Use .zip or .tar.gz.".into());
+                }
+                self.start(Action::Compress(
+                    jobs(&root, "", selection()?)?,
+                    files::join(&root, dest),
+                ));
+            }
+            "filesExtract" => self.start(Action::Extract(jobs(&root, "", selection()?)?)),
+            "filesBatch" => {
+                let out = self.temp.path().join("outgoing");
+                let jobs = jobs(&root, out.to_str().ok_or("Invalid path.")?, selection()?)?;
+                std::fs::create_dir(&out).map_err(|e| e.to_string())?;
+                let prefix = if args["backup"] == true {
+                    "backup"
+                } else {
+                    "download"
+                };
+                self.batch = Some(format!(
+                    "{prefix}-{}",
+                    chrono::Local::now().format("%Y%m%d-%H%M%S")
+                ));
+                self.start(Action::Transfer(jobs));
+            }
+            "filesEdit" | "filesSave" => {
+                let e = entry()?;
+                if e.is_dir || e.is_link {
+                    return Err("Select a regular file.".into());
+                }
+                if text(args, "path") != root {
+                    return Err("Folder changed.".into());
+                }
+                let file = self.remote.editor_file(relative(e));
+                let save = (op == "filesSave").then(|| {
+                    (
+                        text(args, "digest").to_owned(),
+                        text(args, "text").to_owned(),
+                    )
+                });
+                let (tx, rx) = std::sync::mpsc::channel();
+                std::thread::Builder::new().spawn(move || {
+                    let result = match file.request(Request {access: Access::User,save}) {
+                        Ok(Some(content)) => json!({"type":"edit","digest":editor_file::digest(&content),"text":content}),
+                        Ok(None) => json!({"type":"saved"}),
+                        Err(error) => json!({"type":"editError","value":error}),
+                    };
+                    let _ = tx.send(result);
+                }).map_err(|e|e.to_string())?;
+                self.editing = Some(rx);
+            }
             "filesUp" => {
                 if self.panel.up() {
                     self.refresh();
@@ -168,30 +406,30 @@ impl Browser {
                 &self.panel.path,
                 name(text(args, "newName"))?,
             ))]),
-            "filesRename" => self.remote.operate(vec![Operation::Rename {
+            "filesRename" => self.start(Action::Change(vec![Operation::Rename {
                 from: relative(entry()?),
-                to: files::join(&self.panel.path, name(text(args, "newName"))?),
-            }]),
-            "filesDelete" => {
-                let e = entry()?;
-                self.remote.operate(vec![Operation::Remove {
-                    path: relative(e),
-                    is_dir: e.is_dir && !e.is_link,
-                }]);
-            }
-            "filesChmod" => {
-                let e = entry()?;
-                if e.is_link {
-                    return Err("Cannot edit permissions on a symbolic link.".into());
+                to: files::join(&root, name(text(args, "newName"))?),
+            }])),
+            "filesDelete" | "filesChmod" => {
+                let mut ops = Vec::new();
+                for e in selection()? {
+                    ops.push(if op == "filesDelete" {
+                        Operation::Remove {
+                            path: relative(&e),
+                            is_dir: e.is_dir && !e.is_link,
+                        }
+                    } else {
+                        if e.is_link {
+                            return Err("Cannot edit permissions on a symbolic link.".into());
+                        }
+                        Operation::Chmod {
+                            path: relative(&e),
+                            mode: explorer::mode(text(args, "mode"))
+                                .ok_or("Invalid permissions.")?,
+                        }
+                    });
                 }
-                let mode = u32::from_str_radix(text(args, "mode"), 8)
-                    .ok()
-                    .filter(|mode| *mode <= 0o777)
-                    .ok_or("Enter an octal mode between 000 and 777.")?;
-                self.remote.operate(vec![Operation::Chmod {
-                    path: relative(e),
-                    mode,
-                }]);
+                self.start(Action::Change(ops));
             }
             "filesTemp" => {
                 let tree = args["tree"] == true;
@@ -263,11 +501,84 @@ impl Browser {
         Ok(json!({}))
     }
 
-    pub(super) fn poll(&mut self) -> Value {
+    pub(super) fn poll(&mut self, cwd: Option<&str>) -> Value {
         let mut events = Vec::new();
+        if self.follow
+            && self.ready
+            && !self.loading
+            && self.task.is_none()
+            && self.editing.is_none()
+            && self.transfer.is_none()
+            && self.export.is_none()
+            && cwd != self.cwd.as_deref()
+        {
+            if let Some(path) = cwd {
+                self.cwd = Some(path.to_owned());
+                self.panel.navigate(path.to_owned());
+                self.refresh();
+            }
+        }
+        if let Some(rx) = &self.editing {
+            let value = match rx.try_recv() {
+                Ok(v) => Some(v),
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                    Some(json!({"type":"editError","value":"Disconnected"}))
+                }
+                Err(_) => None,
+            };
+            if let Some(v) = value {
+                self.editing = None;
+                if v["type"] == "saved" {
+                    self.refresh();
+                }
+                events.push(v);
+            }
+        }
         for _ in 0..32 {
-            let Ok(event) = self.events.try_recv() else {
-                break;
+            let Some(rx) = &mut self.task else { break };
+            let event = match rx.try_recv() {
+                Ok(e) => e,
+                Err(e) if e.is_closed() => Event::Done(Err("Disconnected".into())),
+                Err(_) => break,
+            };
+            match event {
+                Event::Progress(value) => events.push(json!({"type":"progress","value":value})),
+                Event::Control(control) => self.control = Some(control),
+                Event::Retry(value) => events.push(json!({"type":"retry","value":value})),
+                Event::Conflict(path, reply) => {
+                    self.conflict = Some(reply);
+                    events.push(json!({"type":"conflict","path":path}));
+                }
+                Event::Results(entries) => events.push(
+                    json!({"type":"results","entries":entries.into_iter().map(|(path,e)|
+                    json!({"path":path,"folder":e.is_dir,"size":files::format_size(e.size)})
+                ).collect::<Vec<_>>()}),
+                ),
+                Event::Done(result) => {
+                    self.task = None;
+                    self.control = None;
+                    self.conflict = None;
+                    if let Some(title) = self.batch.take() {
+                        if result.is_ok() {
+                            self.export = Some(("outgoing".into(), true));
+                            events.push(json!({"type":"export","name":title,"tree":true,"path":self.temp.path().join("outgoing")}));
+                            break;
+                        }
+                        self.remove_stage("outgoing", true);
+                    }
+                    match result {
+                        Err(error) => events.push(json!({"type":"error","value":error})),
+                        Ok(()) => events.push(json!({"type":"transferDone","value":crate::language::text("Connected")})),
+                    }
+                    self.refresh();
+                }
+            }
+        }
+        for _ in 0..32 {
+            let event = match self.events.try_recv() {
+                Ok(event) => event,
+                Err(e) if e.is_closed() && (self.ready || self.loading) => RemoteEvent::Closed(None),
+                Err(_) => break,
             };
             match event {
                 RemoteEvent::Login(event) => {
@@ -299,6 +610,7 @@ impl Browser {
                 },
                 RemoteEvent::Closed(error) => {
                     self.ready = false;
+                    self.loading = false;
                     self.preview = None;
                     events.push(json!({"type":"closed","value":error.unwrap_or_else(|| "Disconnected".into())}));
                 }

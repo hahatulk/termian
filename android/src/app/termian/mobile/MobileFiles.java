@@ -34,7 +34,15 @@ final class MobileFiles {
     private View backFolder, forwardFolder;
     private String export, exportName;
     private boolean ready, documentBusy, showHidden;
-    private boolean chooseAppAfterSave;
+    private boolean chooseAppAfterSave, attached, follow;
+    private String externalText, terminalId, editName, editFolder, digest;
+    private boolean external;
+    private Uri editUri;
+    private EditText editor;
+    private AlertDialog editorDialog;
+    private JSONObject current;
+    private final java.util.LinkedHashSet<String> selected=new java.util.LinkedHashSet<>();
+    private static final int EDIT_COPY=45, EDIT_APP=46;
     private MobileFileReader reader;
     boolean polling;
 
@@ -126,6 +134,11 @@ final class MobileFiles {
         remote.addView(scroll,new LinearLayout.LayoutParams(-1,0,1));
     }
 
+    void openTerminal(String id,String title) {
+        if (polling && ready && id.equals(terminalId)) { app.page("sftp"); return; }
+        open(MainActivity.obj("id",id,"label",title,"terminal",true));
+    }
+
     void open(JSONObject host) {
         if (documentBusy) return;
         if (polling) {
@@ -136,9 +149,15 @@ final class MobileFiles {
 
     private void start(JSONObject host) {
         app.allowNetwork(() -> {
-            JSONObject response=app.call("filesOpen","id",host.optString("id"),"showHidden",showHidden);
+            boolean terminal=host.optBoolean("terminal");
+            JSONObject response=app.call("filesOpen","id",host.optString("id"),"showHidden",showHidden,"terminal",terminal);
             if(error(response))return;
             closePreview();
+            attached=terminal;
+            terminalId=terminal?host.optString("id"):null;
+            follow=false;
+            selected.clear();
+            current=null;
             polling=true;
             ready=false;
             chooseAppAfterSave=false;
@@ -157,6 +176,22 @@ final class MobileFiles {
             remote.addView(activity);
             path=app.label("/",14,TermianStyle.TEXT);
             path.setMaxLines(2);
+            path.setOnClickListener(v -> goToFolder());
+            remote.setOnDragListener((v,event) -> {
+                switch (event.getAction()) {
+                    case android.view.DragEvent.ACTION_DRAG_STARTED:
+                        return ready && !documentBusy && event.getClipDescription()!=null;
+                    case android.view.DragEvent.ACTION_DROP:
+                        if (!ready || documentBusy || event.getClipData().getItemCount()!=1) return false;
+                        Uri uri=event.getClipData().getItemAt(0).getUri();
+                        if (uri==null || !"content".equals(uri.getScheme())) return false;
+                        android.view.DragAndDropPermissions grant=app.requestDragAndDropPermissions(event);
+                        documentBusy=true;
+                        importItem(uri,android.provider.DocumentsContract.isTreeUri(uri),grant);
+                        return true;
+                    default: return true;
+                }
+            });
             remote.addView(path);
             LinearLayout actions=new LinearLayout(app);
             backFolder=app.style.iconAction("sftp_arrow",text("Back folder"),() -> run("filesBack"));
@@ -168,15 +203,7 @@ final class MobileFiles {
             actions.addView(forwardFolder);
             actions.addView(app.button("Up",() -> run("filesUp")),new LinearLayout.LayoutParams(0,app.dp(48),1));
             actions.addView(app.button(text("Refresh"),() -> run("filesRefresh")),new LinearLayout.LayoutParams(0,app.dp(48),1));
-            View more=app.style.iconAction("dots",text("File actions"),() -> {});
-            more.setOnClickListener(anchor -> {
-                android.widget.PopupMenu menu=new android.widget.PopupMenu(app,anchor);
-                menu.getMenu().add(text("New Folder")).setOnMenuItemClickListener(v -> { folderDialog(null); return true; });
-                menu.getMenu().add(text(showHidden ? "Hide Hidden Files" : "Show Hidden Files"))
-                    .setOnMenuItemClickListener(v -> { setHidden(!showHidden); return true; });
-                menu.getMenu().add(text("Cancel transfer")).setOnMenuItemClickListener(v -> { run("filesControl","retry",false); return true; });
-                menu.show();
-            });
+            View more=app.style.iconAction("dots",text("File actions"),() -> fileMenu(null));
             actions.addView(more);
             remote.addView(actions);
             ScrollView scroll=new ScrollView(app);
@@ -212,17 +239,19 @@ final class MobileFiles {
     private void run(String operation,Object... values) {
         if (!ready) { app.toast(text("Connect to an SFTP host first.")); return; }
         if (documentBusy) { app.toast(text("Finish the current file operation first.")); return; }
-        error(app.call(operation,values));
+        JSONObject result=app.call(operation,values);
+        if (!error(result) && result.has("entries")) listing(result);
     }
 
     private void folderDialog(JSONObject file) {
         LinearLayout form=app.column();
+        String folder=path.getText().toString();
         EditText text=app.field(form,text("Name"),file==null?"":file.optString("name"),InputType.TYPE_CLASS_TEXT);
         new AlertDialog.Builder(app).setTitle(file==null?text("New folder"):text("Rename")).setView(form)
             .setNegativeButton(text("Cancel"),null).setPositiveButton(text("Save"),(d,w) -> {
                 String name=MainActivity.value(text);
-                if(file==null)run("filesMkdir","newName",name);
-                else run("filesRename","name",file.optString("name"),"newName",name);
+                if(file==null)run("filesMkdir","newName",name,"folderPath",folder);
+                else run("filesRename","name",file.optString("name"),"newName",name,"folderPath",folder);
             }).show();
     }
 
@@ -251,43 +280,168 @@ final class MobileFiles {
         return true;
     }
 
-    private void fileMenu(JSONObject file) {
-        boolean folder=file.optBoolean("folder");
-        boolean link=file.optBoolean("link");
-        String name=file.optString("name");
-        java.util.ArrayList<String> options=new java.util.ArrayList<>();
-        if (!link) {
-            options.add("Open");
-            if (!folder) options.add("Open with...");
-            options.add("Copy to target directory");
+    private void prompt(String title,String initial,java.util.function.Consumer<String> submit) {
+        LinearLayout form=app.column();
+        EditText input=app.field(form,text(title),initial,InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
+        new AlertDialog.Builder(app).setView(form).setNegativeButton(text("Cancel"),null)
+            .setPositiveButton(text("Apply"),(d,w) -> submit.accept(input.getText().toString())).show();
+    }
+
+    private void goToFolder() {
+        prompt("Go to folder",path.getText().toString(),p -> run("filesPath","path",p));
+    }
+
+    private void confirm(String title,String message,Runnable accept) {
+        new AlertDialog.Builder(app).setTitle(text(title)).setMessage(message)
+            .setNegativeButton(text("Cancel"),null).setPositiveButton(text(title),(d,w) -> accept.run()).show();
+    }
+
+    private void permissions(JSONArray names,String initial) {
+        LinearLayout form=app.column();
+        String folder=path.getText().toString();
+        EditText mode=app.field(form,text("Octal mode"),initial,InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
+        String[] groups={"Owner","Group","Others"};
+        String[] labels={"Read","Write","Execute"};
+        android.widget.CheckBox[] flags=new android.widget.CheckBox[9];
+        for(int i=0;i<9;i++) {
+            if(i%3==0) {
+                form.addView(app.label(text(groups[i/3]),14,TermianStyle.TEXT));
+                form.addView(new LinearLayout(app));
+            }
+            LinearLayout row=(LinearLayout)form.getChildAt(form.getChildCount()-1);
+            flags[i]=app.check(row,text(labels[i%3]));
+            flags[i].setLayoutParams(new LinearLayout.LayoutParams(0,-2,1));
+            flags[i].setOnClickListener(v -> {
+                int bits=0;
+                for(int k=0;k<9;k++) if(flags[k].isChecked()) bits|=0400>>k;
+                String value=mode.getText().toString();
+                if(value.matches("[0-7]{4}")) bits|=Integer.parseInt(value,8)&07000;
+                mode.setText(String.format(java.util.Locale.ROOT,"%03o",bits));
+            });
         }
-        options.add("Rename");
-        options.add("Delete");
-        if (!link) options.add("Edit Permissions");
+        mode.addTextChangedListener(new android.text.TextWatcher(){
+            public void beforeTextChanged(CharSequence s,int start,int count,int after){}
+            public void onTextChanged(CharSequence s,int start,int before,int count){}
+            public void afterTextChanged(android.text.Editable s){
+                String v=s.toString();
+                int bits=v.matches("[0-7]{1,4}")?Integer.parseInt(v,8):0;
+                for(int k=0;k<9;k++) flags[k].setChecked(v.length()==9?v.charAt(k)=="rwxrwxrwx".charAt(k):(bits&(0400>>k))!=0);
+            }
+        });
+        mode.setText(initial);
+        new AlertDialog.Builder(app).setTitle(text("Edit permissions")).setView(form)
+            .setNegativeButton(text("Cancel"),null).setPositiveButton(text("Apply"),(d,w) ->
+                run("filesChmod","names",names,"mode",MainActivity.value(mode),"folderPath",folder)).show();
+    }
+
+    private void fileMenu(JSONObject file) {
+        if(!ready || documentBusy) return;
+        if(file!=null && !selected.isEmpty() && !selected.contains(file.optString("name"))) clearSelection();
+        JSONArray names=new JSONArray(selected);
+        if(names.length()==0 && file!=null) names.put(file.optString("name"));
+        JSONObject first=file;
+        if(first==null && names.length()>0 && current!=null) {
+            JSONArray entries=current.optJSONArray("entries");
+            for(int i=0;i<entries.length();i++) if(entries.optJSONObject(i).optString("name").equals(names.optString(0))) first=entries.optJSONObject(i);
+        }
+        JSONObject item=first;
+        boolean one=names.length()==1 && item!=null;
+        boolean folder=one && item.optBoolean("folder");
+        boolean link=one && item.optBoolean("link");
+        String name=one?item.optString("name"):"";
+        String root=path.getText().toString();
+        java.util.ArrayList<String> options=new java.util.ArrayList<>();
+        if(one && !link) {
+            options.add("Open");
+            if(!folder) java.util.Collections.addAll(options,"Edit","Edit in another app","Open with...","Create hard link");
+        }
+        if(names.length()==0 || folder && !link) options.add("Open terminal here");
+        if(names.length()>0) {
+            java.util.Collections.addAll(options,"Cut","Copy","Copy path","Download","Back up locally","Compress");
+            if(!folder) options.add("Extract");
+            if(one) options.add("Rename");
+            if(!link) options.add("Edit permissions");
+            options.add("Delete");
+        }
+        if(!selected.isEmpty()) options.add("Clear selection");
+        java.util.Collections.addAll(options,"Select All","Paste","New file","New folder","Upload","Go to folder","Search","Disk usage","Sort");
+        if(attached) java.util.Collections.addAll(options,"Go to shell directory","Follow terminal directory");
+        options.add(showHidden?"Hide Hidden Files":"Show Hidden Files");
+        options.add("Cancel transfer");
         String[] labels=options.stream().map(MainActivity::text).toArray(String[]::new);
-        new AlertDialog.Builder(app).setTitle(name).setItems(labels,(d,w) -> {
-            switch (options.get(w)) {
-                case "Open": if (folder) run("filesFolder","name",name); else preview(name); break;
-                case "Open with...": download(name, true); break;
-                case "Copy to target directory": download(name, false); break;
-                case "Rename": folderDialog(file); break;
-                case "Edit Permissions":
-                    LinearLayout form=app.column();
-                    EditText mode=app.field(form,text("Octal mode"),MainActivity.fieldValue(file,"mode"),InputType.TYPE_CLASS_NUMBER);
-                    new AlertDialog.Builder(app).setTitle(text("Edit Permissions")).setView(form)
-                        .setNegativeButton(text("Cancel"),null).setPositiveButton(text("Apply"),(a,b) ->
-                            run("filesChmod","name",name,"mode",MainActivity.value(mode))).show();
+        if(attached && follow) labels[options.indexOf("Follow terminal directory")]=text("Stop following terminal directory");
+        new AlertDialog.Builder(app).setTitle(one?name:text("File actions")).setItems(labels,(d,w) -> {
+            if(!root.contentEquals(path.getText())) { app.toast(text("Folder changed.")); return; }
+            String cmd=options.get(w);
+            switch(cmd) {
+                case "Open": if(folder) run("filesFolder","name",name); else preview(name); break;
+                case "Edit": case "Edit in another app": edit(name,cmd.equals("Edit in another app")); break;
+                case "Open with...": download(name,true); break;
+                case "Open terminal here": app.allowNetwork(() -> app.useTab(app.call("filesTerminal","name",name))); break;
+                case "New folder": folderDialog(null); break;
+                case "Rename": folderDialog(item); break;
+                case "New file": prompt(cmd,"",v -> run("filesCreate","newName",v,"folderPath",root)); break;
+                case "Create hard link": prompt(cmd,name+".link",v -> run("filesLink","name",name,"newName",v,"folderPath",root)); break;
+                case "Edit permissions": permissions(names,MainActivity.fieldValue(item,"mode")); break;
+                case "Delete": confirm(cmd,text("Delete selected items and their contents?")+"\n"+names.toString(),() -> run("filesDelete","names",names,"folderPath",root)); break;
+                case "Copy": case "Cut":
+                    run("filesClipboard","names",names,"cut",cmd.equals("Cut"));
+                    clearSelection();
                     break;
-                case "Delete":
-                    new AlertDialog.Builder(app).setTitle(text("Delete") + ": " + name)
-                        .setMessage(folder&&!link?text("This deletes the folder and its contents."): text("This deletes the remote entry."))
-                        .setNegativeButton(text("Cancel"),null).setPositiveButton(text("Delete"),(a,b) -> run("filesDelete","name",name)).show();
+                case "Copy path":
+                    java.util.ArrayList<String> paths=new java.util.ArrayList<>();
+                    for(int i=0;i<names.length();i++) paths.add(root+(root.endsWith("/")?"":"/")+names.optString(i));
+                    app.getSystemService(android.content.ClipboardManager.class).setPrimaryClip(android.content.ClipData.newPlainText(text(cmd),String.join("\n",paths)));
                     break;
+                case "Paste": run("filesPaste"); break;
+                case "Download": if(one) { download(name,false); break; }
+                case "Back up locally": run("filesBatch","names",names,"backup",cmd.equals("Back up locally")); break;
+                case "Upload": new AlertDialog.Builder(app).setTitle(text(cmd)).setItems(new String[]{text("File"),text("Folder")},(a,i)->pick(i==1)).show(); break;
+                case "Compress": prompt(cmd,(one?name:"archive")+".zip",v -> run("filesCompress","names",names,"newName",v,"folderPath",root)); break;
+                case "Extract": run("filesExtract","names",names); break;
+                case "Go to folder": goToFolder(); break;
+                case "Search": prompt(cmd,"",v -> run("filesSearch","query",v)); break;
+                case "Disk usage": run("filesUsage"); break;
+                case "Sort":
+                    String[] keys={"Name","Type","Size"};
+                    new AlertDialog.Builder(app).setTitle(text(cmd)).setItems(java.util.Arrays.stream(keys).map(MainActivity::text).toArray(String[]::new),
+                        (a,i) -> run("filesSort","by",keys[i])).show();
+                    break;
+                case "Select All":
+                    if(current!=null) {
+                        JSONArray entries=current.optJSONArray("entries");
+                        for(int i=0;i<entries.length();i++) selected.add(entries.optJSONObject(i).optString("name"));
+                        drawRows();
+                    }
+                    break;
+                case "Clear selection": clearSelection(); break;
+                case "Go to shell directory": run("filesCwd"); break;
+                case "Follow terminal directory":
+                    if(follow) setFollow(false);
+                    else confirm("Enable shell integration",text("Return to an empty Bash, Zsh or Fish prompt. Termian will install command tracking for this session."),() -> setFollow(true));
+                    break;
+                case "Cancel transfer": run("filesControl","retry",false); break;
+                default: setHidden(!showHidden);
             }
         }).show();
     }
 
+    private void setFollow(boolean enabled) {
+        if(!error(app.call("filesFollow","enabled",enabled))) follow=enabled;
+    }
+
+    private void clearSelection() {
+        selected.clear();
+        if(current!=null) drawRows();
+    }
+
     private void listing(JSONObject listing) {
+        current=listing;
+        clearSelection();
+    }
+
+    private void drawRows() {
+        JSONObject listing=current;
         path.setText(listing.optString("path"));
         navEnabled(backFolder,listing.optBoolean("canBack"));
         navEnabled(forwardFolder,listing.optBoolean("canForward"));
@@ -298,20 +452,152 @@ final class MobileFiles {
             boolean link=f.optBoolean("link");
             boolean dir=f.optBoolean("folder") && !link;
             String name=f.optString("name");
-            add(rows,app.style.fileCard(dir ? "folder" : link ? "link" : "file", name, dir ? text("Folder") : f.optString("size"),
+            Runnable toggle=() -> {
+                if(!selected.add(name)) selected.remove(name);
+                drawRows();
+            };
+            View card=app.style.fileCard(dir ? "folder" : link ? "link" : "file", name, dir ? text("Folder") : f.optString("size"),
                 () -> {
-                    if (dir) run("filesFolder", "name", name);
+                    if (!selected.isEmpty()) toggle.run();
+                    else if (dir) run("filesFolder", "name", name);
                     else if (link) fileMenu(f);
                     else preview(name);
-                }, () -> fileMenu(f), f.optBoolean("hidden")));
+                }, () -> fileMenu(f), f.optBoolean("hidden"));
+            card.setOnLongClickListener(v -> { toggle.run(); return true; });
+            if(selected.contains(name)) card.setBackgroundColor(TermianStyle.GREEN);
+            add(rows,card);
         }
         if (entries.length()==0) rows.addView(app.label(text("Folder is empty"),15,TermianStyle.MUTED));
+    }
+
+    private void edit(String name,boolean otherApp) {
+        editFolder=path.getText().toString();
+        if(error(app.call("filesEdit","name",name,"path",editFolder))) return;
+        editName=name;
+        external=otherApp;
+        documentBusy=true;
+    }
+
+    private void showEditor(String content) {
+        editor=new EditText(app);
+        editor.setSaveEnabled(false);
+        editor.setInputType(InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_FLAG_MULTI_LINE|InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
+        editor.setTypeface(android.graphics.Typeface.MONOSPACE);
+        editor.setGravity(android.view.Gravity.TOP);
+        editor.setText(content);
+        editorDialog=new AlertDialog.Builder(app).setTitle(editName).setView(editor)
+            .setNegativeButton(text("Cancel"),null).setPositiveButton(text("Save"),null)
+            .setOnDismissListener(d -> { editorDialog=null; editor=null; documentBusy=false; }).show();
+        editorDialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> {
+            if(!error(app.call("filesSave","name",editName,"path",editFolder,"digest",digest,"text",editor.getText().toString()))) {
+                editor.setEnabled(false);
+                v.setEnabled(false);
+                editorDialog.setCancelable(false);
+                editorDialog.getButton(AlertDialog.BUTTON_NEGATIVE).setEnabled(false);
+            }
+        });
+    }
+
+    private void editResult(int request,int result,Intent data) {
+        if(request==EDIT_COPY) {
+            if(result!=Activity.RESULT_OK || data==null || data.getData()==null) {
+                documentBusy=false;
+                externalText=null;
+                return;
+            }
+            Uri uri=data.getData();
+            String content=externalText;
+            externalText=null;
+            new Thread(() -> {
+                try(OutputStream out=app.getContentResolver().openOutputStream(uri,"wt")) {
+                    out.write(content.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+                } catch(Exception e) {
+                    app.runOnUiThread(() -> editFailed("Could not save the file."));
+                    return;
+                }
+                app.runOnUiThread(() -> {
+                    if(app.isDestroyed() || app.privacyLocked()) { documentBusy=false; return; }
+                    editUri=uri;
+                    Intent edit=new Intent(Intent.ACTION_EDIT).setDataAndType(uri,"text/plain")
+                        .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION|Intent.FLAG_GRANT_WRITE_URI_PERMISSION);
+                    try { app.startActivityForResult(Intent.createChooser(edit,text("Edit in another app")),EDIT_APP); }
+                    catch(RuntimeException e) { editFailed("No app could open the saved file."); }
+                });
+            }).start();
+        } else if(editUri!=null) {
+            Uri uri=editUri;
+            editUri=null;
+            new Thread(() -> {
+                try(InputStream in=app.getContentResolver().openInputStream(uri);
+                    java.io.ByteArrayOutputStream bytes=new java.io.ByteArrayOutputStream()) {
+                    byte[] chunk=new byte[8192];
+                    int n;
+                    while((n=in.read(chunk))!=-1) {
+                        if(bytes.size()+n>1048576) throw new java.io.IOException();
+                        bytes.write(chunk,0,n);
+                    }
+                    String content=java.nio.charset.StandardCharsets.UTF_8.newDecoder()
+                        .decode(java.nio.ByteBuffer.wrap(bytes.toByteArray())).toString();
+                    app.runOnUiThread(() -> {
+                        if(app.isDestroyed() || app.privacyLocked()) { documentBusy=false; return; }
+                        showEditor(content);
+                    });
+                } catch(Exception e) { app.runOnUiThread(() -> editFailed("Could not read the selected item.")); }
+            }).start();
+        }
+    }
+
+    private void editFailed(String message) {
+        documentBusy=false;
+        editUri=null;
+        app.toast(text(message));
+    }
+
+    private void results(JSONArray entries) {
+        String[] labels=new String[entries.length()];
+        for(int i=0;i<entries.length();i++) {
+            JSONObject e=entries.optJSONObject(i);
+            labels[i]=e.optString("path")+"   "+e.optString("size");
+        }
+        new AlertDialog.Builder(app).setTitle(text("Go to folder")).setItems(labels,(d,i) -> {
+            JSONObject entry=entries.optJSONObject(i);
+            String p=entry.optString("path");
+            if(!entry.optBoolean("folder")) p=p.substring(0,Math.max(1,p.lastIndexOf('/')));
+            run("filesPath","path",p);
+        }).setNegativeButton(text("Cancel"),null).show();
     }
 
     void events(JSONArray events) {
         for(int i=0;i<events.length();i++) {
             JSONObject e=events.optJSONObject(i);
             switch(e.optString("type")) {
+                case "conflict":
+                    new AlertDialog.Builder(app).setTitle(text("Replace existing item")).setMessage(e.optString("path"))
+                        .setNegativeButton(text("Cancel"),(d,w) -> run("filesConflict","replace",false))
+                        .setOnCancelListener(d -> run("filesConflict","replace",false))
+                        .setPositiveButton(text("Replace"),(d,w) -> run("filesConflict","replace",true)).show();
+                    break;
+                case "results": results(e.optJSONArray("entries")); break;
+                case "edit":
+                    digest=e.optString("digest");
+                    if(external) {
+                        externalText=e.optString("text");
+                        app.startActivityForResult(new Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE)
+                            .setType("text/plain").putExtra(Intent.EXTRA_TITLE,editName),EDIT_COPY);
+                    } else showEditor(e.optString("text"));
+                    break;
+                case "saved":
+                    if(editorDialog!=null) editorDialog.dismiss();
+                    break;
+                case "editError":
+                    if(editorDialog!=null) {
+                        editor.setEnabled(true);
+                        editorDialog.setCancelable(true);
+                        editorDialog.getButton(AlertDialog.BUTTON_POSITIVE).setEnabled(true);
+                        editorDialog.getButton(AlertDialog.BUTTON_NEGATIVE).setEnabled(true);
+                    } else documentBusy=false;
+                    app.toast(e.optString("value"));
+                    break;
                 case "connected": ready=true;activity.setText(text("Connected"));break;
                 case "listing": listing(e); break;
                 case "progress": activity.setText(e.optString("value"));break;
@@ -368,6 +654,7 @@ final class MobileFiles {
     }
 
     void result(int request,int result,Intent intent) {
+        if(request==EDIT_COPY || request==EDIT_APP) { editResult(request,result,intent); return; }
         boolean download=request==CREATE||request==SAVE_TREE;
         boolean tree=request==PICK_TREE||request==SAVE_TREE;
         if(!download&&request!=PICK&&request!=PICK_TREE)return;
@@ -400,9 +687,13 @@ final class MobileFiles {
                         openSaved(document,name);
                 });
             }).start();
-        } else {
+        } else importItem(document,tree,null);
+    }
+
+    private void importItem(Uri document,boolean tree,android.view.DragAndDropPermissions grant) {
+            String folder=path.getText().toString();
             JSONObject target=app.call("filesTemp","tree",tree);
-            if(error(target)){documentBusy=false;return;}
+            if(error(target)){documentBusy=false;if(grant!=null)grant.release();return;}
             String staged=target.optString("path");
             new Thread(() -> {
                 String name="upload";
@@ -418,7 +709,7 @@ final class MobileFiles {
                 } catch(Exception e) {
                     app.runOnUiThread(() -> {documentBusy=false; activity.setText(text("Could not read the selected item."));});
                     return;
-                }
+                } finally { if(grant!=null) grant.release(); }
                 String label=name;
                 app.runOnUiThread(() -> {
                     documentBusy=false;
@@ -427,10 +718,8 @@ final class MobileFiles {
                     android.widget.CheckBox replace=app.check(form,text("Replace existing item"));
                     new AlertDialog.Builder(app).setTitle(tree ? text("Upload folder") : text("Upload file")).setView(form)
                         .setNegativeButton(text("Cancel"),null).setPositiveButton(text("Upload"),(d,w) ->
-                            run("filesUpload","tree",tree,"newName",MainActivity.value(title),"replace",replace.isChecked())).show();
+                            run("filesUpload","folderPath",folder,"tree",tree,"newName",MainActivity.value(title),"replace",replace.isChecked())).show();
                 });
             }).start();
-        }
     }
-
 }

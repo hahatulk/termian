@@ -270,6 +270,16 @@ impl VaultSet {
         Ok(())
     }
 
+    pub fn set_cloud_enabled(&mut self, vault: &mut Vault, enabled: bool) -> Result<(), String> {
+        let mut catalog = self.catalog.clone();
+        let config = catalog.cloud.as_mut().ok_or(self_cloud::NOT_CONFIGURED)?;
+        config.disabled = !enabled;
+        self.save_catalog(&catalog)?;
+        self.catalog = catalog;
+        self.attach_cloud(self.selected(), vault);
+        Ok(())
+    }
+
     pub fn sync_all(
         &mut self,
         active: &mut Vault,
@@ -932,6 +942,23 @@ mod tests {
         let (store, work_vault) = set.select(&personal, Destination::Existing(work)).unwrap();
         assert_eq!(work_vault.cloud, Some(personal_config.scoped(work)));
         assert!(store.load().unwrap().unwrap().cloud.is_none());
+    }
+
+    #[test]
+    fn disabled_sync_survives_restart_and_keeps_server_settings() {
+        let dir = tempfile::tempdir().unwrap();
+        let base = Store::new(dir.path().join("vault.bin"), [7; 32]);
+        let config = cloud::tests::config("https://sync.invalid");
+        let (mut set, _, mut vault) = VaultSet::load(base.clone(), Vault::default()).unwrap();
+        set.set_cloud(&mut vault, config.clone()).unwrap();
+        set.set_cloud_enabled(&mut vault, false).unwrap();
+        let (mut set, _, mut vault) = VaultSet::load(base, Vault::default()).unwrap();
+        let saved = vault.cloud.as_ref().unwrap();
+        assert!(saved.disabled);
+        assert!(saved.validate().is_err());
+        assert!(saved.catalog().is_err());
+        set.set_cloud_enabled(&mut vault, true).unwrap();
+        assert_eq!(vault.cloud, Some(config));
     }
 
     fn one_host(label: &str) -> Vault {

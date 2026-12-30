@@ -35,6 +35,8 @@ pub struct CloudConfig {
     /// Hourly sync; on unless turned off.
     #[serde(default = "enabled")]
     pub auto_sync: bool,
+    #[serde(default)]
+    pub disabled: bool,
     #[serde(skip)]
     pub workspace: uuid::Uuid,
 }
@@ -54,6 +56,9 @@ pub struct Cloud {
 
 impl CloudConfig {
     pub fn validate(&self) -> Result<Cloud, String> {
+        if self.disabled {
+            return Err(crate::language::text("Sync is off. Your connection settings are saved.").into());
+        }
         let url = validate_url(&self.url)?;
         if self.token.is_empty() || self.token.len() > MAX_SECRET_LENGTH || !self.token.bytes().all(|b| (0x21..=0x7e).contains(&b)) {
             return Err("Недопустимый токен".into());

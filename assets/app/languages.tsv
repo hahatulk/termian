@@ -610,6 +610,8 @@ Store your most used commands to reuse them in one click.	Сохраняйте �
 Switch	Переключить	Wechseln	Cambiar	Changer	切换
 Switch SFTP host?	Сменить SFTP-хост?	SFTP-Host wechseln?	¿Cambiar el host SFTP?	Changer d'hôte SFTP ?	切换 SFTP 主机吗？
 Switch Vault	Выбрать Vault	Vault wechseln	Cambiar de Vault	Changer de Vault	切换 Vault
+Enable server sync	Синхронизация с сервером	Serversynchronisierung aktivieren	Activar sincronización con el servidor	Activer la synchronisation avec le serveur	启用服务器同步
+Sync is off. Your connection settings are saved.	Синхронизация выключена. Настройки подключения сохранены.	Die Synchronisierung ist aus. Die Verbindungseinstellungen bleiben gespeichert.	La sincronización está desactivada. Se conservan los ajustes de conexión.	La synchronisation est désactivée. Les paramètres de connexion sont conservés.	同步已关闭。连接设置已保存。
 Sync	Синхронизация	Synchronisierung	Sincronizar	Synchronisation	同步
 Sync automatically every hour (merge device and cloud data)	Синхронизировать автоматически каждый час (изменения устройства и облака объединяются)	Jede Stunde automatisch synchronisieren (Geräte- und Cloud-Daten zusammenführen)	Sincronizar automáticamente cada hora (combinar los datos del dispositivo y de la nube)	Synchroniser automatiquement toutes les heures (fusionner les données de l'appareil et celles du cloud)	每小时自动同步（合并设备和云端数据）
 Sync cannot merge these credentials. Compare the conflicting records on your devices.	Синхронизация не может объединить эти учётные данные. Сверьте конфликтующие записи на устройствах.	Diese Zugangsdaten lassen sich nicht automatisch zusammenführen. Vergleichen Sie die betroffenen Einträge auf Ihren Geräten.	No se pudieron combinar estas credenciales. Compara los registros en conflicto en tus dispositivos.	Impossible de fusionner ces identifiants. Comparez les entrées en conflit sur vos appareils.	同步无法合并这些凭据。请比较各设备上发生冲突的记录。
@@ -1100,3 +1102,23 @@ Log in through browser	Войти через браузер	Im Browser anmelden	
 Open Windsurf in your browser, paste the sign-in token here, then click Log in.	Откройте Windsurf в браузере, вставьте сюда токен входа и нажмите «Войти».	Öffnen Sie Windsurf im Browser, fügen Sie hier das Anmeldetoken ein und klicken Sie auf Anmelden.	Abra Windsurf en el navegador, pegue aquí el token de inicio de sesión y pulse Iniciar sesión.	Ouvrez Windsurf dans le navigateur, collez ici le jeton de connexion et cliquez sur Se connecter.	在浏览器中打开 Windsurf，将登录令牌粘贴到此处，然后点击登录。
 Login failed	Не удалось войти	Anmeldung fehlgeschlagen	Error de inicio de sesión	Échec de la connexion	登录失败
 Log out	Выйти	Abmelden	Cerrar sesión	Se déconnecter	退出登录
+Open terminal here	Открыть терминал здесь	Terminal hier öffnen	Abrir terminal aquí	Ouvrir le terminal ici	在此打开终端
+Copy path	Копировать путь	Pfad kopieren	Copiar ruta	Copier le chemin	复制路径
+Back up locally	Создать локальную копию	Lokale Sicherung erstellen	Crear copia de seguridad local	Créer une sauvegarde locale	在本地备份
+Compress	Создать архив	Komprimieren	Comprimir	Compresser	压缩
+Extract	Распаковать	Entpacken	Extraer	Extraire	解压
+New file	Новый файл	Neue Datei	Nuevo archivo	Nouveau fichier	新建文件
+Create hard link	Создать жёсткую ссылку	Hardlink erstellen	Crear enlace físico	Créer un lien physique	创建硬链接
+Disk usage	Занято на диске	Speicherbelegung	Uso del disco	Utilisation du disque	磁盘用量
+Go to folder	Перейти в папку	Zum Ordner wechseln	Ir a la carpeta	Aller au dossier	前往文件夹
+Invalid file name	Недопустимое имя файла	Ungültiger Dateiname	Nombre de archivo no válido	Nom de fichier non valide	文件名无效
+Invalid value	Недопустимое значение	Ungültiger Wert	Valor no válido	Valeur non valide	值无效
+Follow terminal directory	Следовать за терминалом	Terminalordner folgen	Seguir directorio del terminal	Suivre le dossier du terminal	跟随终端目录
+Delete selected items and their contents?	Удалить выбранные файлы и папки со всем содержимым?	Auswahl samt Inhalt löschen?	¿Eliminar la selección y su contenido?	Supprimer la sélection et son contenu ?	删除所选项目及其内容？
+Choose a different destination.	Выберите другую папку назначения.	Wählen Sie ein anderes Ziel.	Elija otro destino.	Choisissez une autre destination.	请选择其他目标位置。
+The server does not support hard links.	Сервер не поддерживает жёсткие ссылки.	Der Server unterstützt keine Hardlinks.	El servidor no admite enlaces físicos.	Le serveur ne prend pas en charge les liens physiques.	服务器不支持硬链接。
+Too many entries. Select a smaller folder.	Слишком много файлов. Выберите папку поменьше.	Zu viele Einträge. Wählen Sie einen kleineren Ordner.	Demasiados elementos. Elija una carpeta más pequeña.	Trop de fichiers. Choisissez un dossier plus petit.	项目过多。请选择较小的文件夹。
+Cancelled	Отменено	Abgebrochen	Cancelado	Annulé	已取消
+Edit in another app	Изменить в другом приложении	In anderer App bearbeiten	Editar en otra aplicación	Modifier dans une autre application	在其他应用中编辑
+Stop following terminal directory	Не следовать за терминалом	Terminalordner nicht mehr folgen	Dejar de seguir el directorio del terminal	Ne plus suivre le dossier du terminal	停止跟随终端目录
+Folder changed.	Папка изменилась.	Der Ordner hat sich geändert.	La carpeta ha cambiado.	Le dossier a changé.	文件夹已更改。

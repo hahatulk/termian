@@ -446,6 +446,8 @@ impl SettingsWindow {
         let status = shell.cloud.header.status.clone();
         let config = shell.vault.cloud.clone().filter(|c| c.validate().is_ok());
         let configured = config.is_some();
+        let disabled = shell.vault.cloud.as_ref().is_some_and(|c| c.disabled);
+        let busy = shell.cloud_toggle_busy();
         let auto_sync = config.as_ref().is_some_and(|c| c.auto_sync);
         let (line, tone) = self_cloud::settings_status(&status, config.as_ref().map(|c| c.url.as_str()));
         let connected = configured && self_cloud::connected(&status);
@@ -460,83 +462,113 @@ impl SettingsWindow {
 
         let mut cloud = vec![
             section_title(tr("Своё облако")).into_any_element(),
-            body_text(tr("Личная синхронизация с вашим сервером. Кнопки отправки и получения заменяют снимок целиком после подтверждения.")).into_any_element(),
-            div()
-                .mt(px(12.))
-                .flex()
-                .items_center()
-                .gap(px(8.))
-                .text_size(px(13.))
-                .text_color(rgb(theme::TEXT))
-                .child(div().size(px(8.)).flex_none().rounded_full().bg(rgb(tone.color())))
-                .child(line)
-                .into_any_element(),
         ];
-        if let (true, Status::Error { message, credentials }) = (configured, &status) {
+        let saved = shell.vault.cloud.is_some();
+        cloud.push(super::settings_terminal::switch("settings-cloud-enabled", tr("Enable server sync"), saved && !disabled)
+                .when(busy, |d| d.opacity(0.5))
+                .when(!busy, |d| d.on_click(cx.listener(move |settings, _, _, cx| {
+                    if !saved {
+                        settings.in_main(cx, |shell, window, cx| shell.open_cloud(None, window, cx));
+                        return;
+                    }
+                    settings.shell.update(cx, |shell, cx| {
+                        if shell.cloud_toggle_busy() { return; }
+                        match shell.vaults.set_cloud_enabled(&mut shell.vault, disabled) {
+                            Ok(()) => {
+                                shell.cloud.header.reset();
+                                if disabled { shell.check_cloud(false, cx); }
+                            }
+                            Err(message) => shell.cloud.header.set(Status::Error { message, credentials: false }),
+                        }
+                        cx.notify();
+                    });
+                }))).into_any_element());
+        if disabled {
+            cloud.push(body_text(tr("Sync is off. Your connection settings are saved.")).into_any_element());
+            if let Status::Error { message, .. } = &status {
+                cloud.push(notice(false, message.clone()).into_any_element());
+            }
+        } else {
+            cloud.push(body_text(tr("Личная синхронизация с вашим сервером. Кнопки отправки и получения заменяют снимок целиком после подтверждения.")).into_any_element());
             cloud.push(
-                notice(false, tr(message).to_owned())
-                    .when(*credentials, |d| {
-                        d.child(div().mt(px(4.)).text_color(rgb(MUTED)).child(tr("Автоматическая проверка приостановлена до изменения настроек или ручной проверки.")))
+                div()
+                    .mt(px(12.))
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .text_size(px(13.))
+                    .text_color(rgb(theme::TEXT))
+                    .child(div().size(px(8.)).flex_none().rounded_full().bg(rgb(tone.color())))
+                    .child(line)
+                    .into_any_element(),
+            );
+            if let (true, Status::Error { message, credentials }) = (configured, &status) {
+                cloud.push(
+                    notice(false, tr(message).to_owned())
+                        .when(*credentials, |d| {
+                            d.child(div().mt(px(4.)).text_color(rgb(MUTED)).child(tr("Автоматическая проверка приостановлена до изменения настроек или ручной проверки.")))
+                        })
+                        .into_any_element(),
+                );
+            }
+            cloud.push(
+                checkbox("settings-auto-sync", tr("Синхронизировать автоматически каждый час (изменения устройства и облака объединяются)"), configured && auto_sync)
+                    .mt(px(12.))
+                    .text_size(px(13.))
+                    .text_color(rgb(theme::TEXT))
+                    .when(!configured, |d| d.opacity(0.5))
+                    .when(configured, |d| {
+                        d.on_click(cx.listener(move |settings, _, _, cx| {
+                            settings.shell.update(cx, |shell, cx| {
+                                if shell.log_sync_busy() {
+                                    return;
+                                }
+                                if let Some(mut config) = shell.vault.cloud.clone() {
+                                    config.auto_sync = !auto_sync;
+                                    if let Err(message) = shell.vaults.set_cloud(&mut shell.vault, config) {
+                                        shell.cloud.header.set(Status::Error { message, credentials: false });
+                                    }
+                                }
+                                cx.notify();
+                            });
+                        }))
                     })
                     .into_any_element(),
             );
+            let mut buttons = vec![action_button("settings-cloud-config", if configured { tr("Настройки подключения") } else { tr("Подключить сервер") }, false, false)
+                .on_click(cx.listener(|settings, _, _, cx| settings.in_main(cx, |shell, window, cx| shell.open_cloud(None, window, cx))))
+                .into_any_element()];
+            if configured {
+                buttons.push(
+                    action_button("settings-cloud-sync", tr("Синхронизировать"), false, false)
+                        .on_click(cx.listener(|settings, _, _, cx| settings.in_main(cx, |shell, window, cx| shell.open_cloud(Some(Operation::Sync), window, cx))))
+                        .into_any_element(),
+                );
+            }
+            if configured {
+                buttons.push(
+                    action_button("settings-cloud-upload", tr("Отправить данные на сервер"), false, false)
+                        .on_click(cx.listener(|settings, _, _, cx| settings.in_main(cx, |shell, window, cx| shell.open_cloud(Some(Operation::Upload), window, cx))))
+                        .into_any_element(),
+                );
+            }
+            if connected {
+                buttons.push(
+                    action_button("settings-cloud-download", tr("Получить данные с сервера"), false, false)
+                        .on_click(cx.listener(|settings, _, _, cx| settings.in_main(cx, |shell, window, cx| shell.open_cloud(Some(Operation::Download), window, cx))))
+                        .into_any_element(),
+                );
+            }
+            if configured {
+                buttons.push(
+                    action_button("settings-cloud-check", tr("Проверить"), false, checking)
+                        .when(!checking, |d| d.on_click(cx.listener(|settings, _, _, cx| settings.shell.update(cx, |shell, cx| shell.check_cloud(false, cx)))))
+                        .into_any_element(),
+                );
+            }
+            cloud.push(actions_row().children(buttons).into_any_element());
+
         }
-        cloud.push(
-            checkbox("settings-auto-sync", tr("Синхронизировать автоматически каждый час (изменения устройства и облака объединяются)"), configured && auto_sync)
-                .mt(px(12.))
-                .text_size(px(13.))
-                .text_color(rgb(theme::TEXT))
-                .when(!configured, |d| d.opacity(0.5))
-                .when(configured, |d| {
-                    d.on_click(cx.listener(move |settings, _, _, cx| {
-                        settings.shell.update(cx, |shell, cx| {
-                            if shell.log_sync_busy() {
-                                return;
-                            }
-                            if let Some(mut config) = shell.vault.cloud.clone() {
-                                config.auto_sync = !auto_sync;
-                                if let Err(message) = shell.vaults.set_cloud(&mut shell.vault, config) {
-                                    shell.cloud.header.set(Status::Error { message, credentials: false });
-                                }
-                            }
-                            cx.notify();
-                        });
-                    }))
-                })
-                .into_any_element(),
-        );
-        let mut buttons = vec![action_button("settings-cloud-config", if configured { tr("Настройки подключения") } else { tr("Подключить сервер") }, false, false)
-            .on_click(cx.listener(|settings, _, _, cx| settings.in_main(cx, |shell, window, cx| shell.open_cloud(None, window, cx))))
-            .into_any_element()];
-        if configured {
-            buttons.push(
-                action_button("settings-cloud-sync", tr("Синхронизировать"), false, false)
-                    .on_click(cx.listener(|settings, _, _, cx| settings.in_main(cx, |shell, window, cx| shell.open_cloud(Some(Operation::Sync), window, cx))))
-                    .into_any_element(),
-            );
-        }
-        if configured {
-            buttons.push(
-                action_button("settings-cloud-upload", tr("Отправить данные на сервер"), false, false)
-                    .on_click(cx.listener(|settings, _, _, cx| settings.in_main(cx, |shell, window, cx| shell.open_cloud(Some(Operation::Upload), window, cx))))
-                    .into_any_element(),
-            );
-        }
-        if connected {
-            buttons.push(
-                action_button("settings-cloud-download", tr("Получить данные с сервера"), false, false)
-                    .on_click(cx.listener(|settings, _, _, cx| settings.in_main(cx, |shell, window, cx| shell.open_cloud(Some(Operation::Download), window, cx))))
-                    .into_any_element(),
-            );
-        }
-        if configured {
-            buttons.push(
-                action_button("settings-cloud-check", tr("Проверить"), false, checking)
-                    .when(!checking, |d| d.on_click(cx.listener(|settings, _, _, cx| settings.shell.update(cx, |shell, cx| shell.check_cloud(false, cx)))))
-                    .into_any_element(),
-            );
-        }
-        cloud.push(actions_row().children(buttons).into_any_element());
 
         let mut logs = vec![
             section_title(tr("Логи сессий")).into_any_element(),

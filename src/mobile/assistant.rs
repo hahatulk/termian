@@ -123,6 +123,7 @@ struct Request {
 
 #[derive(Default)]
 pub(super) struct Assistant {
+    pub(super) cwd: Option<String>,
     scanner: Option<Scanner>,
     integrated: bool,
     prompt: bool,
@@ -143,6 +144,15 @@ pub(super) struct Assistant {
 }
 
 impl Assistant {
+    pub(super) fn follow_shell(&mut self, session: &crate::session::Session, bracketed: bool) {
+        if !self.integrated {
+            self.scanner = Some(Scanner::default());
+            let install = crate::shell_integration::install_line(false);
+            session.write(&crate::terminal::paste_bytes(install.trim_end_matches('\r'), bracketed));
+            session.write(b"\r");
+        }
+    }
+
     pub(super) fn user_input(&mut self) {
         self.changed |= self.prompt && self.command().is_some() && self.request.is_none();
         self.prompt = false;
@@ -164,6 +174,7 @@ impl Assistant {
                     self.integrated = true;
                     self.changed = true;
                 }
+                ShellEvent::Cwd(path) if self.integrated && path.starts_with('/') => self.cwd = Some(path),
                 ShellEvent::PromptBegins => self.prompt = false,
                 ShellEvent::PromptEnds if self.integrated => {
                     self.prompt = true;

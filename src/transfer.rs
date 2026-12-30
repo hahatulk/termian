@@ -306,7 +306,7 @@ impl Fs {
         }
     }
 
-    async fn kind(&self, path: &str) -> Result<Option<bool>, String> {
+    pub(crate) async fn kind(&self, path: &str) -> Result<Option<bool>, String> {
         match self {
             Fs::Local => match tokio::fs::symlink_metadata(path).await {
                 Ok(meta) => Ok(Some(meta.is_dir() && !meta.file_type().is_symlink()

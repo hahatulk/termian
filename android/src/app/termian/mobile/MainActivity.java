@@ -80,6 +80,7 @@ public final class MainActivity extends Activity {
     private TerminalView terminal, secondaryTerminal;
     private LinearLayout terminalSurface, terminalBar, findBar;
     private Button assistantButton;
+    private View explorerButton;
     private EditText findQuery;
     private String findTab;
     private MobileAssistant assistant;
@@ -279,6 +280,9 @@ public final class MainActivity extends Activity {
         terminalBar=new LinearLayout(this);
         terminalBar.setGravity(Gravity.CENTER_VERTICAL);
         terminalBar.addView(status,new LinearLayout.LayoutParams(0,-2,1));
+        explorerButton=style.iconAction("sftp",text("SSH Explorer"),() -> files.openTerminal(tabId,explorerButton.getTag().toString()));
+        explorerButton.setVisibility(View.GONE);
+        terminalBar.addView(explorerButton);
         terminalBar.addView(style.iconAction("search",text("Find in terminal"),this::openFind));
         assistantButton=button("AI",this::toggleAssistant);
         assistantButton.setContentDescription(text("AI assistant"));
@@ -604,7 +608,7 @@ public final class MainActivity extends Activity {
         }
 
         drawerRows.addView(label(text("Application"),12,MUTED));
-        drawerEntry(drawerRows,"cloud_sync",text("Sync"),false,this::cloudMenu,null);
+        if (call("cloud").optBoolean("configured")) drawerEntry(drawerRows,"cloud_sync",text("Sync"),false,this::cloudMenu,null);
         drawerEntry(drawerRows,"privacy_lock",text("Lock"),false,this::lock,null);
         if(offset>0) {
             ScrollView panel=drawerPanel;
@@ -924,11 +928,14 @@ public final class MainActivity extends Activity {
     private void closeTab(String id) { useTab(call("disconnect", "id", id)); }
 
     void updateTerminalTab() {
+        explorerButton.setVisibility(View.GONE);
         ready = false;
         for (int i = 0; i < tabs.length(); i++) {
             JSONObject tab = tabs.optJSONObject(i);
             if (tabId.equals(tab.optString("id"))) {
                 ready = tab.optBoolean("ready");
+                explorerButton.setTag(tab.optString("label"));
+                explorerButton.setVisibility(tab.optBoolean("ssh") ? View.VISIBLE : View.GONE);
                 status.setText(tab.optString("status")+(broadcasting ? "  ·  Broadcast" : ""));
                 break;
             }

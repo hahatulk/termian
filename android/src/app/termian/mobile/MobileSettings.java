@@ -140,9 +140,28 @@ final class MobileSettings {
         JSONObject config = app.call("cloud");
         LinearLayout cloud = card(page, "Своё облако");
         boolean configured = !config.isNull("url");
-        if (configured) cloud.addView(app.label(config.optString("url"), 14, TermianStyle.MUTED));
-        action(cloud, configured ? "Настройки подключения" : "Подключить сервер", app::editCloudSettings);
-        if (configured) {
+        boolean disabled = config.optBoolean("disabled");
+        {
+            Switch toggle = new Switch(app);
+            toggle.setText(text("Enable server sync"));
+            toggle.setMinHeight(app.dp(48));
+            toggle.setChecked(configured && !disabled);
+            cloud.addView(toggle, new LinearLayout.LayoutParams(-1, -2));
+            toggle.setOnCheckedChangeListener((button, enabled) -> {
+                if (!configured) {
+                    app.renderSettings();
+                    app.editCloudSettings();
+                    return;
+                }
+                JSONObject result = app.call("setCloudEnabled", "enabled", enabled);
+                if (result.has("error")) app.toast(result.optString("error"));
+                app.renderSettings();
+            });
+            if (disabled) description(cloud, "Sync is off. Your connection settings are saved.");
+            else if (configured) cloud.addView(app.label(config.optString("url"), 14, TermianStyle.MUTED));
+        }
+        if (!disabled) action(cloud, configured ? "Настройки подключения" : "Подключить сервер", app::editCloudSettings);
+        if (config.optBoolean("configured")) {
             action(cloud, "Синхронизировать", () -> app.cloudAction("sync"));
             action(cloud, "Отправить данные на сервер", () -> app.cloudAction("forceUpload"));
             action(cloud, "Получить данные с сервера", () -> app.cloudAction("forceDownload"));

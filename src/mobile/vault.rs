@@ -239,6 +239,7 @@ impl App {
                     dirty: true,
                     title,
                     source: None,
+                    quick: None,
                     history: None,
                     log: None,
                     pending_log: None,

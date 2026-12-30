@@ -705,7 +705,7 @@ impl Render for Shell {
                     )
                     .child(div().flex_1())
                     .child(self.render_privacy_button(cx))
-                    .child(self.render_cloud_button(cx))
+                    .children(self.render_cloud_button(cx))
                     .children(self.render_broadcast_button(cx))
                     .children(self.render_explorer_button(cx))
                     .when(matches!(self.tabs.active().kind, TabKind::Session { .. }), |d| d.child(self.render_side_panel_button(cx)))

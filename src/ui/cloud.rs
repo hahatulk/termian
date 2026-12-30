@@ -319,7 +319,7 @@ impl Shell {
     /// `None` opens the settings, as the legacy `open()` without an operation.
     pub fn open_cloud(&mut self, operation: Option<Operation>, window: &mut Window, cx: &mut Context<Self>) {
         text_input::reset(cx);
-        if self.cloud.dialog.is_some() {
+        if self.cloud.dialog.is_some() || self.vault.cloud.as_ref().is_some_and(|c| c.disabled) {
             return;
         }
         let body = match operation {
@@ -437,6 +437,11 @@ impl Shell {
         .detach();
     }
 
+    pub(super) fn cloud_toggle_busy(&self) -> bool {
+        self.cloud.logs_running || self.log_read_pending || self.cloud.dialog.is_some()
+            || self.cloud.running && self.cloud.header.status != Status::Checking
+    }
+
     pub fn log_sync_busy(&self) -> bool {
         self.cloud.running || self.cloud.logs_running
     }
@@ -473,6 +478,10 @@ impl Shell {
             let result = task.await;
             let _ = this.update(cx, |shell, cx| {
                 shell.cloud.running = false;
+                if !configured(&shell.vault) {
+                    cx.notify();
+                    return;
+                }
                 let (status, ticket) = match result {
                     Ok((preview, ticket)) => (Status::Checked(preview), ticket),
                     Err(message) => (Status::Error { credentials: self_cloud::is_credential_error(&message), message }, None),
@@ -701,11 +710,12 @@ impl Shell {
         }
     }
 
-    pub fn render_cloud_button(&self, cx: &mut Context<Self>) -> AnyElement {
+    pub fn render_cloud_button(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if !configured(&self.vault) { return None; }
         let header = &self.cloud.header;
         let title = header.sync_title(clock);
         let sync_icon = svg().path(icon("cloud_sync")).size(px(18.)).text_color(rgb(theme::TEXT));
-        div().id("cloud-sync").relative().size(px(30.)).flex().items_center().justify_center().rounded_md()
+        Some(div().id("cloud-sync").relative().size(px(30.)).flex().items_center().justify_center().rounded_md()
             .icon_feedback()
             .tooltip(move |_, cx| cx.new(|_| Tooltip(title.clone())).into())
             .child(if header.syncing() {
@@ -721,7 +731,7 @@ impl Shell {
                 div().absolute().top(px(-2.)).right(px(-2.)).size(px(13.)).rounded_full().bg(rgb(tone)).flex().items_center().justify_center().text_size(px(9.)).font_weight(FontWeight::BOLD).text_color(rgb(BADGE_TEXT)).child(mark)
             }))
             .on_click(cx.listener(|shell, _, window, cx| shell.open_cloud(Some(Operation::Sync), window, cx)))
-            .into_any_element()
+            .into_any_element())
     }
 
     fn cloud_input(&self, field: Field, label: &str, value: &str, secret: bool, placeholder: &str, hint: Option<&str>, enabled: bool, cx: &mut Context<Self>) -> Div {
