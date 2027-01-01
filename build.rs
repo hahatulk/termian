@@ -48,6 +48,33 @@ fn write_ui_format() {
     fs::write(path, output).expect("write localized formats");
 }
 
+fn android_desktop() {
+    println!("cargo:rerun-if-env-changed=TERMIAN_ANDROID_RDP");
+    let root = PathBuf::from(env::var_os("TERMIAN_ANDROID_RDP").expect("Run scripts/build-android.sh"));
+    let source = "remote-desktop/src/freerdp.c";
+    println!("cargo:rerun-if-changed={source}");
+    println!("cargo:rerun-if-changed={}", root.display());
+    let mut cc = cc::Build::new();
+    cc.include(root.join("include/freerdp3"))
+        .include(root.join("include/winpr3"))
+        .flag("-std=gnu11")
+        .file(source)
+        .compile("termian_rdp");
+    println!("cargo:rustc-link-search=native={}", root.join("lib").display());
+    println!("cargo:rustc-link-search=native={}", root.display());
+    for name in ["freerdp-client3", "remdesk-common", "rdpsnd-common", "freerdp3", "winpr3", "ssl", "crypto", "json-c"] {
+        println!("cargo:rustc-link-lib=static={name}");
+    }
+    for name in ["OpenSLES", "android", "log", "z", "m", "dl"] {
+        println!("cargo:rustc-link-lib={name}");
+    }
+    let runtime = cc.get_compiler().to_command().arg("--print-libgcc-file-name")
+        .output().expect("Find NDK compiler runtime");
+    assert!(runtime.status.success());
+    println!("cargo:rustc-link-arg={}", String::from_utf8(runtime.stdout).unwrap().trim());
+    println!("cargo:rustc-link-arg=-Wl,--no-undefined");
+}
+
 fn main() {
     write_ui_format();
     println!("cargo:rustc-check-cfg=cfg(termian_embedded_desktop)");
@@ -78,6 +105,7 @@ fn main() {
             .expect("compile Termian Windows icon");
             return;
         }
+        Ok("android") => return android_desktop(),
         Ok("macos") => {}
         _ => return,
     }

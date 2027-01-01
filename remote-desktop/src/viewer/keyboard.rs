@@ -1,5 +1,7 @@
 use super::{Input, Session};
-use eframe::egui::{self, Key, Key::*, Modifiers};
+#[cfg(not(target_os = "android"))]
+use crate::egui;
+use crate::egui::{Key, Key::*, Modifiers};
 
 pub(super) const CAPS_LOCK: u16 = 58;
 pub(super) const NUM_LOCK: u16 = 69;
@@ -404,6 +406,7 @@ impl Session {
         keys
     }
 
+    #[cfg(not(target_os = "android"))]
     pub(super) fn keyboard(&mut self, ui: &mut egui::Ui) {
         let unit = (ui.available_width() / 23.).clamp(35., 54.);
         let height = (unit * 0.8).min(36.);

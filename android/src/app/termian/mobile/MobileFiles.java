@@ -18,6 +18,7 @@ import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.util.ArrayList;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
@@ -45,13 +46,62 @@ final class MobileFiles {
     private static final int EDIT_COPY=45, EDIT_APP=46;
     private MobileFileReader reader;
     boolean polling;
+    private String tab="", title="";
+    private final java.util.LinkedHashMap<String,MobileFiles> peers;
 
     MobileFiles(MainActivity app) {
+        this(app,new java.util.LinkedHashMap<>());
+    }
+
+    private MobileFiles(MainActivity app,java.util.LinkedHashMap<String,MobileFiles> peers) {
+        this.peers=peers;
         this.app = app;
         showHidden=app.getPreferences(Activity.MODE_PRIVATE).getBoolean("sftp:showHidden",false);
         view=app.column();
         remote=app.column();
         refreshChooser();
+    }
+
+    String chatId() { return ready ? "sftp:"+tab : ""; }
+
+    private void select(MobileFiles other) {
+        if(this==other || documentBusy || error(app.call("filesSelect","tab",other.tab))) return;
+        closePreview();
+        app.useFiles(other);
+        if(other.ready) other.run("filesRefresh");
+    }
+
+    private void tabs() {
+        ArrayList<MobileFiles> choices=new ArrayList<>(peers.values());
+        String[] names=new String[choices.size()+1];
+        names[0]="+ SFTP";
+        for(int i=0;i<choices.size();i++) names[i+1]=(choices.get(i)==this?"✓  ":"")+choices.get(i).title;
+        new AlertDialog.Builder(app).setTitle("SFTP").setItems(names,(d,i) -> {
+            if(i>0) select(choices.get(i-1));
+            else {
+                JSONArray hosts=app.call("hosts").optJSONArray("hosts");
+                if(hosts==null) return;
+                JSONArray ssh=MobileVault.forProtocol(hosts,"SSH");
+                String[] labels=new String[ssh.length()];
+                for(int j=0;j<labels.length;j++) labels[j]=ssh.optJSONObject(j).optString("label");
+                new AlertDialog.Builder(app).setTitle(text("Connect to host")).setItems(labels,(a,b) -> open(ssh.optJSONObject(b))).show();
+            }
+        }).show();
+    }
+
+    private void direct(JSONArray names,String root) {
+        ArrayList<MobileFiles> targets=new ArrayList<>();
+        for(MobileFiles other:peers.values()) if(other!=this && other.ready) targets.add(other);
+        String[] labels=targets.stream().map(f -> f.title+" · "+f.path.getText()).toArray(String[]::new);
+        new AlertDialog.Builder(app).setTitle(text("Direct SSH copy")).setItems(labels,(d,w) -> {
+            MobileFiles to=targets.get(w);
+            String dest=to.path.getText().toString();
+            confirm("Direct SSH copy",text("The source server needs SSH key access to the destination and must trust its host key.")+
+                "\n"+title+" → "+labels[w]+"\n"+names,() -> {
+                activity.setText(text("Direct SSH copy"));
+                run("filesDirect","tab",to.tab,"folderPath",root,"destination",dest,"names",names);
+            });
+        }).show();
     }
 
     boolean canSwitchVault() { return !documentBusy; }
@@ -141,15 +191,17 @@ final class MobileFiles {
 
     void openTerminal(String id,String title) {
         if (polling && ready && id.equals(terminalId)) { app.showFiles(); return; }
+        for(MobileFiles peer:peers.values()) if(peer!=this && peer.forTerminal(id) && peer.ready) {
+            select(peer);
+            return;
+        }
         open(MainActivity.obj("id",id,"label",title,"terminal",true));
     }
 
     void open(JSONObject host) {
         if (documentBusy) return;
-        if (polling) {
-            new AlertDialog.Builder(app).setTitle(text("Switch SFTP host?")).setMessage(text("The current SFTP connection and its transfers will close."))
-                .setNegativeButton(text("Cancel"),null).setPositiveButton(text("Switch"),(d,w) -> start(host)).show();
-        } else start(host);
+        if(polling) new MobileFiles(app,peers).start(host);
+        else start(host);
     }
 
     private void start(JSONObject host) {
@@ -158,6 +210,9 @@ final class MobileFiles {
             JSONObject response=app.call("filesOpen","id",host.optString("id"),"showHidden",showHidden,"terminal",terminal);
             if(error(response))return;
             closePreview();
+            tab=response.optString("tab");
+            title=host.optString("label");
+            peers.put(tab,this);
             attached=terminal;
             terminalId=terminal?host.optString("id"):null;
             follow=false;
@@ -174,7 +229,9 @@ final class MobileFiles {
             if(flag>=0) header.addView(app.style.flag(flag),new LinearLayout.LayoutParams(app.dp(20),app.dp(15)));
             TextView name=app.label(host.optString("label"),16,TermianStyle.TEXT);
             name.setMaxLines(1);
+            name.setOnClickListener(v -> tabs());
             header.addView(name,new LinearLayout.LayoutParams(0,-2,1));
+            header.addView(app.style.iconAction("plus",text("SFTP tabs"),this::tabs));
             header.addView(app.style.iconAction("upload",text("Upload"),() -> new AlertDialog.Builder(app).setTitle(text("Upload"))
                 .setItems(new String[]{text("File"),text("Folder")},(d,w)->pick(w==1)).show()));
             header.addView(app.style.iconAction("close",text("Disconnect"),this::close));
@@ -218,20 +275,28 @@ final class MobileFiles {
             rows.setPadding(app.dp(12),app.dp(8),app.dp(12),app.dp(8));
             scroll.addView(rows);
             remote.addView(scroll,new LinearLayout.LayoutParams(-1,0,1));
-            app.showFiles();
+            app.useFiles(this);
         });
     }
 
     private void close() {
         if (documentBusy) {app.toast(text("Finish the file picker or save operation first."));return;}
         closePreview();
-        app.call("filesClose");
+        JSONObject result=app.call("filesClose");
+        if(error(result)) return;
+        peers.remove(tab);
+        MobileFiles next=peers.get(result.optString("tab"));
         polling=false;
         ready=false;
         attached=false;
         terminalId=null;
-        refreshChooser();
-        app.filesClosed();
+        if(next!=null) {
+            app.useFiles(next);
+            if(next.ready) next.run("filesRefresh");
+        } else {
+            refreshChooser();
+            app.filesClosed();
+        }
     }
 
     private void add(LinearLayout into,android.view.View view) {
@@ -361,6 +426,9 @@ final class MobileFiles {
         String name=one?item.optString("name"):"";
         String root=path.getText().toString();
         java.util.ArrayList<String> options=new java.util.ArrayList<>();
+        if(one && !link) options.add("Create symbolic link");
+        if(one && link) options.add("Link target");
+        if(names.length()>0 && !link && peers.values().stream().anyMatch(f -> f!=this && f.ready)) options.add("Direct SSH copy");
         if(one && !link) {
             options.add("Open");
             if(!folder) java.util.Collections.addAll(options,"Edit","Edit in another app","Open with...","Create hard link");
@@ -391,6 +459,10 @@ final class MobileFiles {
                 case "New folder": folderDialog(null); break;
                 case "Rename": folderDialog(item); break;
                 case "New file": prompt(cmd,"",v -> run("filesCreate","newName",v,"folderPath",root)); break;
+                case "Direct SSH copy": direct(names,root); break;
+                case "Link target": new AlertDialog.Builder(app).setTitle(name).setMessage(MainActivity.fieldValue(item,"target"))
+                    .setPositiveButton("OK",null).show(); break;
+                case "Create symbolic link": prompt(cmd,name+".link",v -> run("filesSymlink","name",name,"newName",v,"folderPath",root)); break;
                 case "Create hard link": prompt(cmd,name+".link",v -> run("filesLink","name",name,"newName",v,"folderPath",root)); break;
                 case "Edit permissions": permissions(names,MainActivity.fieldValue(item,"mode")); break;
                 case "Delete": confirm(cmd,text("Delete selected items and their contents?")+"\n"+names.toString(),() -> run("filesDelete","names",names,"folderPath",root)); break;

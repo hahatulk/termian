@@ -33,11 +33,36 @@ pub mod palette;
 #[cfg(not(target_os = "android"))]
 pub mod ping;
 pub mod desktop_host;
-#[cfg(not(target_os = "android"))]
 #[path = "../remote-desktop/src/profile.rs"]
 pub mod profile;
-#[cfg(not(target_os = "android"))]
 pub mod rdp_trust;
+#[cfg(target_os = "android")]
+use egui;
+#[cfg(target_os = "android")]
+#[path = "../remote-desktop/src/certificate.rs"]
+mod certificate;
+#[cfg(target_os = "android")]
+#[path = "../remote-desktop/src/clipboard.rs"]
+mod clipboard;
+#[cfg(target_os = "android")]
+#[path = "../remote-desktop/src/entra.rs"]
+mod entra;
+#[cfg(target_os = "android")]
+#[path = "../remote-desktop/src/monitors.rs"]
+mod monitors;
+#[cfg(target_os = "android")]
+#[path = "../remote-desktop/src/rdp.rs"]
+mod rdp;
+#[cfg(target_os = "android")]
+#[path = "../remote-desktop/src/tls.rs"]
+mod tls;
+#[cfg(target_os = "android")]
+#[path = "../remote-desktop/src/viewer.rs"]
+mod viewer;
+#[cfg(target_os = "android")]
+#[path = "../remote-desktop/src/vnc_session.rs"]
+mod vnc_session;
+
 #[cfg(not(target_os = "android"))]
 #[path = "../remote-desktop/src/gateway_credentials.rs"]
 pub mod gateway_credentials;
@@ -50,7 +75,6 @@ pub mod session;
 pub mod serial;
 pub mod session_log;
 pub mod settings_menu;
-#[cfg(not(target_os = "android"))]
 pub mod sftp_queue;
 pub mod shell_history;
 pub mod shell_integration;

@@ -218,6 +218,7 @@ final class MobileSettings {
         dense.setChecked(TermianStyle.compact);
         dense.setOnCheckedChangeListener((button,value) -> app.appearance(mode,value));
         appearance.addView(dense,new LinearLayout.LayoutParams(-1,-2));
+        app.look.options(appearance);
         JSONObject state = app.call("terminalSettings");
         LinearLayout general = card(page, "Terminal settings");
         if (state.has("error")) {
@@ -226,6 +227,11 @@ final class MobileSettings {
         }
         toggle(general, "Right click to paste", "rightClickPaste", state);
         toggle(general, "Bell sound", "bellSound", state);
+        toggle(general,"Autoreconnect","autoReconnect",state);
+        toggle(general,"Autocomplete","autocomplete",state);
+        toggle(general,"Import shell history","history",state);
+        toggle(general,"Detect OS","detectOs",state);
+        toggle(general,"Keyword highlighting","keywords",state);
         toggle(general, "Use bright colours for bold text", "brightenBold", state);
         JSONArray emulations = state.optJSONArray("emulations");
         if (emulations != null) {
@@ -244,6 +250,8 @@ final class MobileSettings {
 
         LinearLayout font = card(page, "Text Size");
         number(font, "Text Size", "font", state.optLong("font"), state.optLong("minFont"), state.optLong("maxFont"));
+
+        number(font,"Line height (%)","lineHeight",state.optLong("lineHeight"),100,220);
 
         LinearLayout theme = card(page, "Terminal theme");
         theme.addView(app.themes().new Choice(state.optString("theme"), null, name -> saveTerminal("theme", name)));

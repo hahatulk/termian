@@ -1,4 +1,6 @@
+#[cfg(not(target_os = "android"))]
 use crate::viewer::Input;
+#[cfg(not(target_os = "android"))]
 use arboard::{Clipboard, ImageData};
 use image::{
     codecs::bmp::{BmpDecoder, BmpEncoder},
@@ -15,12 +17,21 @@ const BITMAP_V4: usize = 108;
 const BITMAP_V5: usize = 124;
 const BI_BITFIELDS: u32 = 3;
 
+#[cfg(target_os = "android")]
+#[derive(Clone)]
+pub struct ImageData<'a> {
+    pub width: usize,
+    pub height: usize,
+    pub bytes: std::borrow::Cow<'a, [u8]>,
+}
+
 #[derive(Clone)]
 pub enum Content {
     Text(String),
     Image(ImageData<'static>),
 }
 
+#[cfg(not(target_os = "android"))]
 pub fn read(text: Option<String>) -> Option<Input> {
     let mut clipboard = Clipboard::new().ok();
     if let Some(paths) = clipboard.as_mut().and_then(|c| c.get().file_list().ok()) {

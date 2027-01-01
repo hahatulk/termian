@@ -106,7 +106,7 @@ fn tokens(value: &str) -> Option<Vec<String>> {
     Some(tokens)
 }
 
-fn parse(text: &str) -> Result<Vec<Host>, String> {
+pub(crate) fn parse(text: &str) -> Result<Vec<Host>, String> {
     let mut blocks = vec![Block::default()];
     let mut aliases = Vec::new();
     let mut seen = std::collections::BTreeSet::new();

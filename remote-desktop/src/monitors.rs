@@ -1,5 +1,6 @@
 use crate::profile::{MonitorMode, Profile};
 use anyhow::{ensure, Context, Result};
+#[cfg(not(target_os = "android"))]
 use display_info::DisplayInfo;
 
 #[repr(C)]
@@ -26,6 +27,7 @@ pub struct Display {
     pub primary: bool,
 }
 
+#[cfg(not(target_os = "android"))]
 pub fn displays() -> Result<Vec<Display>> {
     Ok(DisplayInfo::all()?
         .into_iter()
@@ -88,12 +90,16 @@ pub fn layout(profile: &Profile) -> Result<Layout> {
             .collect();
         return build_layout(&displays);
     }
+    #[cfg(target_os = "android")]
+    anyhow::bail!("Select logical monitors.");
+    #[cfg(not(target_os = "android"))]
     physical_layout(
         profile,
         displays().context("Could not read the local displays.")?,
     )
 }
 
+#[cfg(not(target_os = "android"))]
 fn physical_layout(profile: &Profile, mut displays: Vec<Display>) -> Result<Layout> {
     if profile.monitor_mode == MonitorMode::SelectedPhysical {
         let selected = profile

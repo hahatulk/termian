@@ -211,6 +211,8 @@ jobs:
           workspaces: . -> target/android/rust
           cache-workspace-crates: true
           key: android-ndk-28.2.13676358
+      - name: Install Android native build tools
+        run: sudo apt-get install -y cmake make perl
       - name: Build Android APK for pull request
         if: github.event_name == 'pull_request'
         run: env -u ANDROID_NDK_HOME ./scripts/build-android.sh

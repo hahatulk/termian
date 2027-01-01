@@ -13,7 +13,11 @@ use crate::{
 };
 
 pub(super) struct Browser {
+    pub(super) id: String,
+    pub(super) assistant: super::assistant::Assistant,
     pub(super) host: Option<u64>,
+    pub(super) endpoint: crate::sftp_queue::Endpoint,
+    direct: Option<crate::session::TaskResult<usize>>,
     pub(super) tab: Option<u64>,
     follow: bool,
     cwd: Option<String>,
@@ -23,10 +27,10 @@ pub(super) struct Browser {
     conflict: Option<futures::channel::oneshot::Sender<bool>>,
     batch: Option<String>,
     editing: Option<std::sync::mpsc::Receiver<Value>>,
-    remote: RemoteFs,
+    pub(super) remote: RemoteFs,
     events: UnboundedReceiver<RemoteEvent>,
     panel: files::Panel,
-    ready: bool,
+    pub(super) ready: bool,
     loading: bool,
     temp: tempfile::TempDir,
     transfer: Option<(TransferId, bool, String, bool)>,
@@ -36,12 +40,19 @@ pub(super) struct Browser {
 }
 
 impl Browser {
+    pub(super) fn archive(&self, store: &crate::store::Store, vault: uuid::Uuid) -> super::Archive {
+        let ep = &self.endpoint;
+        super::Archive::new(store, vault, self.host, self.host.is_none()
+            .then_some((&ep.host, ep.port, Some(ep.username.as_str()))))
+    }
+
     pub(super) fn new(
         mut remote: RemoteFs,
         root: PathBuf,
         show_hidden: bool,
         host: Option<u64>,
         tab: Option<u64>,
+        endpoint: crate::sftp_queue::Endpoint,
     ) -> Result<Self, String> {
         let temp = tempfile::Builder::new()
             .prefix("sftp-")
@@ -53,6 +64,10 @@ impl Browser {
         let mut panel = files::Panel::new("/");
         panel.show_hidden = show_hidden;
         Ok(Self {
+            id: uuid::Uuid::new_v4().to_string(),
+            assistant: Default::default(),
+            endpoint,
+            direct: None,
             host,
             tab,
             follow: false,
@@ -92,6 +107,24 @@ impl Browser {
         Ok(files::join(&self.panel.path, &e.name))
     }
 
+    pub(super) fn direct(&mut self, to:&Browser, args:&Value) -> Result<Value,String> {
+        if self.direct.is_some() || !self.ready || self.loading || self.panel.path!=text(args,"folderPath") {
+            return Err("Wait for the folder listing.".into());
+        }
+        let dest = to.folder(&Value::Null)?;
+        if dest!=text(args,"destination") { return Err("Folder changed.".into()); }
+        let entries = args["names"].as_array().filter(|v|!v.is_empty()).ok_or("Select files.")?;
+        let mut paths = Vec::new();
+        for name in entries {
+            let item = self.panel.entry(name.as_str().unwrap_or_default())
+                .filter(|e| !e.is_link && !e.is_dir && files::valid_entry_name(&e.name))
+                .ok_or("Select a regular file.")?;
+            paths.push((files::join(&self.panel.path,&item.name),files::join(&dest,&item.name)));
+        }
+        self.direct = Some(self.remote.channels().direct(to.endpoint.clone(),paths));
+        Ok(json!({}))
+    }
+
     pub(super) fn follow(&mut self, enabled: bool) {
         self.follow = enabled;
         self.cwd = None;
@@ -119,7 +152,7 @@ impl Browser {
         json!({"type":"listing", "path":self.panel.path,
             "canBack":self.panel.can_go_back(), "canForward":self.panel.can_go_forward(),
             "entries":self.panel.rows().iter().map(|e| json!({
-                "name":e.name, "folder":e.is_dir, "link":e.is_link, "hidden":e.is_hidden(),
+                "name":e.name, "target":e.link_target, "folder":e.is_dir, "link":e.is_link, "hidden":e.is_hidden(),
                 "size":e.size_label(), "modified":e.modified_label(),
                 "mode":e.mode.map(|n| format!("{:03o}", n & 0o7777))
             })).collect::<Vec<_>>()
@@ -278,6 +311,10 @@ impl Browser {
                     relative(e),
                     files::join(&root, name(text(args, "newName"))?),
                 ));
+            }
+            "filesSymlink" => {
+                let from = relative(entry()?);
+                self.start(Action::Symlink(from,files::join(&root,name(text(args,"newName"))?)));
             }
             "filesSearch" => self.start(Action::Search(root, text(args, "query").into())),
             "filesUsage" => self.start(Action::Usage(root)),
@@ -503,6 +540,20 @@ impl Browser {
 
     pub(super) fn poll(&mut self, cwd: Option<&str>) -> Value {
         let mut events = Vec::new();
+        if let Some(rx) = &mut self.direct {
+            match rx.try_recv() {
+                Ok(None) => {}
+                result => {
+                    self.direct = None;
+                    let message = match result {
+                        Ok(Some(Ok(count))) => format!("SHA-256: {count}"),
+                        Ok(Some(Err(e))) => e,
+                        _ => "Disconnected".to_owned(),
+                    };
+                    events.push(json!({"type":"transferDone","value":message}));
+                }
+            }
+        }
         if self.follow
             && self.ready
             && !self.loading
@@ -586,7 +637,8 @@ impl Browser {
                         events.push(value);
                     }
                 }
-                RemoteEvent::Connected { home, .. } => {
+                RemoteEvent::Connected { home, username } => {
+                    self.endpoint.username = username;
                     self.ready = true;
                     let show_hidden = self.panel.show_hidden;
                     self.panel = files::Panel::new(&home);

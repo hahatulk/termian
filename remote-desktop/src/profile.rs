@@ -402,6 +402,10 @@ impl Profile {
         std::fs::File::open(path)?
             .take(262145)
             .read_to_end(&mut bytes)?;
+        Self::decode(&bytes)
+    }
+
+    pub fn decode(bytes: &[u8]) -> Result<Self> {
         ensure!(bytes.len() <= 262144, "RDP file is too large.");
         let text = if let Some(b) = bytes.strip_prefix(&[0xff, 0xfe]) {
             ensure!(b.len() % 2 == 0, "Invalid UTF-16 RDP file.");
@@ -411,7 +415,7 @@ impl Profile {
                     .collect::<Vec<_>>(),
             )?
         } else {
-            std::str::from_utf8(&bytes)?
+            std::str::from_utf8(bytes)?
                 .trim_start_matches('\u{feff}')
                 .to_owned()
         };
@@ -510,6 +514,11 @@ impl Profile {
     }
 
     pub fn export(&self, path: &Path) -> Result<()> {
+        std::fs::write(path, self.export_text()?)?;
+        Ok(())
+    }
+
+    pub fn export_text(&self) -> Result<String> {
         self.validate()?;
         if self.protocol != Protocol::Rdp {
             bail!("Select RDP to export an RDP file.");
@@ -519,8 +528,7 @@ impl Profile {
         } else {
             self.host.clone()
         };
-        std::fs::write(path, self.encode(&host))?;
-        Ok(())
+        Ok(self.encode(&host))
     }
 
     fn encode(&self, host: &str) -> String {

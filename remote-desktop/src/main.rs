@@ -1,6 +1,8 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
+use eframe::egui;
 mod certificate;
+mod tls;
 mod clipboard;
 #[path = "../../src/language.rs"]
 mod language;

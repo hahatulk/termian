@@ -46,16 +46,16 @@ final class TerminalView extends View {
         setContentDescription(text("Терминал SSH"));
         padding = activity.dp(6);
         touchSlop = ViewConfiguration.get(activity).getScaledTouchSlop();
-        font(14);
+        font(14,138);
     }
 
-    void font(int size) {
+    void font(int size,int spacing) {
         paint.setTypeface(regular);
         paint.setTextSize(activity.dp(size));
         cellWidth = (float) Math.ceil(paint.measureText("M"));
         Paint.FontMetrics font = paint.getFontMetrics();
-        lineHeight = (float) Math.ceil(font.descent - font.ascent);
-        baseline = -font.ascent;
+        lineHeight = Math.round(paint.getTextSize()*Math.max(100,Math.min(220,spacing))/100f);
+        baseline = (lineHeight-font.descent-font.ascent)/2;
         reportSize();
         invalidate();
     }
@@ -94,7 +94,9 @@ final class TerminalView extends View {
 
     @Override public void onDraw(Canvas canvas) {
         super.onDraw(canvas);
-        canvas.drawColor(frame == null ? 0xff171b20 : opaque(frame.optInt("bg")));
+        int base=frame == null ? 0xff171b20 : opaque(frame.optInt("bg"));
+        canvas.drawColor(base);
+        activity.look.draw(canvas,1,getWidth(),getHeight());
         if (frame == null) return;
         JSONArray lines = frame.optJSONArray("lines");
         if (lines == null) return;
@@ -108,8 +110,11 @@ final class TerminalView extends View {
                 JSONArray run = row.optJSONArray(j);
                 if (run == null) continue;
                 float end = x + run.optInt(1) * cellWidth;
-                paint.setColor(opaque(run.optInt(3)));
-                canvas.drawRect(x, y, end, y + lineHeight, paint);
+                int background=opaque(run.optInt(3));
+                if(background!=base) {
+                    paint.setColor(background);
+                    canvas.drawRect(x, y, end, y + lineHeight, paint);
+                }
                 String text = run.optString(0);
                 int endOfText = text.length();
                 while (endOfText > 0 && text.charAt(endOfText - 1) == ' ') endOfText--;

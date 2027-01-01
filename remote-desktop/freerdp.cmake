@@ -24,7 +24,16 @@ set(options
     -DWITH_JSONC_REQUIRED=ON -DWITH_AAD=ON -DWITH_SYSTEMD=OFF
     -DCHANNEL_URBDRC_CLIENT=ON -DCHANNEL_PRINTER_CLIENT=OFF -DCHANNEL_RDPECAM_CLIENT=OFF)
 
-if(WIN32)
+if(DEFINED ANDROID_ABI)
+    set(work "${target}/android/${ANDROID_ABI}/rdp")
+    set(prefix "${target}/android/${ANDROID_ABI}/deps/usr")
+    include("${CMAKE_CURRENT_LIST_DIR}/android.cmake")
+    list(APPEND options ${android_options} "-DOPENSSL_ROOT_DIR=${prefix}"
+         "-DCMAKE_FIND_ROOT_PATH=${prefix}" -DOPENSSL_USE_STATIC_LIBS=ON
+         -DWITH_KRB5=OFF -DWITH_SMARTCARD_PCSC=OFF -DWITH_INTERNAL_MD4=ON
+         -DWITH_INTERNAL_RC4=ON -DWITH_OPENSLES=ON -DWITH_AAUDIO=OFF
+         -DWITH_ICU=OFF -DCHANNEL_URBDRC_CLIENT=OFF)
+elseif(WIN32)
     file(TO_CMAKE_PATH "$ENV{VCPKG_ROOT}" vcpkg)
     set(deps "${vcpkg}/installed/x64-windows-static-md")
     find_path(usb_include libusb.h HINTS "${deps}/include" PATH_SUFFIXES libusb-1.0 REQUIRED)
@@ -55,6 +64,9 @@ execute_process(COMMAND "${CMAKE_COMMAND}" -S "${source}" -B "${work}/build"
                 "-DCMAKE_INSTALL_PREFIX=${prefix}" ${options} COMMAND_ERROR_IS_FATAL ANY)
 execute_process(COMMAND "${CMAKE_COMMAND}" --build "${work}/build" --config Release
                 --target install --parallel 4 COMMAND_ERROR_IS_FATAL ANY)
+if(DEFINED ANDROID_ABI)
+    return()
+endif()
 file(COPY "${usb_include}/libusb.h"
           "${source}/channels/urbdrc/client/urbdrc_main.h"
           "${source}/channels/urbdrc/common/urbdrc_types.h"

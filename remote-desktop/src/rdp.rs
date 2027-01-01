@@ -1,4 +1,6 @@
+#[cfg_attr(target_os = "android", path = "rdp/remote_app.rs")]
 mod remote_app;
+#[cfg(not(target_os = "android"))]
 pub mod usb;
 
 use crate::{
@@ -8,7 +10,7 @@ use crate::{
     viewer::{Input, Output, PasteQueue, Patch, Transfer},
 };
 use anyhow::{bail, ensure, Context, Result};
-use eframe::egui::{Color32, ColorImage, TouchPhase};
+use crate::egui::{Color32, ColorImage, TouchPhase};
 use std::{
     collections::VecDeque,
     ffi::{c_char, c_int, c_void, CStr, CString},
@@ -20,10 +22,8 @@ use std::{
 };
 use tokio::sync::mpsc::{error::TryRecvError, Receiver};
 use tokio_rustls::rustls::{
-    self,
     client::{danger::ServerCertVerifier, WebPkiServerVerifier},
     pki_types::{pem::PemObject, CertificateDer, ServerName, UnixTime},
-    RootCertStore,
 };
 use zeroize::{Zeroize, Zeroizing};
 
@@ -115,11 +115,10 @@ impl Callbacks {
         let mut chain = CertificateDer::pem_slice_iter(pem);
         let leaf = chain.next().context("Missing server certificate")??;
         let intermediates = chain.collect::<Result<Vec<_>, _>>()?;
-        let mut roots = RootCertStore::empty();
-        roots.add_parsable_certificates(rustls_native_certs::load_native_certs().certs);
+        let roots = crate::tls::roots();
         let verifier = WebPkiServerVerifier::builder_with_provider(
             Arc::new(roots),
-            Arc::new(rustls::crypto::aws_lc_rs::default_provider()),
+            Arc::new(crate::tls::provider()),
         )
         .build()?;
         if let Err(error) =
@@ -200,6 +199,8 @@ unsafe extern "C" fn term_token(
         output.out.status("Waiting for browser sign-in");
         let p = &output.profile;
         let token = tokio::runtime::Handle::current().block_on(crate::entra::sign_in(
+            #[cfg(target_os = "android")]
+            &output.out,
             &p.entra_id,
             &p.host,
             p.port,
@@ -588,6 +589,7 @@ pub async fn run(
             for _ in 0..256 {
                 match input.try_recv() {
                     Ok(Input::PasteText(text)) => paste.push(text),
+                    #[cfg(not(target_os = "android"))]
                     Ok(Input::Usb(request)) => output.out.usb_changed(usb::update(&session, request)),
                     Ok(Input::ShareFolder(path)) => {
                         let result = match path.as_deref().map(folder_path).transpose() {

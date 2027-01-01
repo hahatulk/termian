@@ -63,6 +63,8 @@ for abi in "$@"; do
         x86_64) target=x86_64-linux-android; upper=X86_64_LINUX_ANDROID; lower=x86_64_linux_android ;;
         *) echo "Unknown ABI: $abi" >&2; exit 1 ;;
     esac
+    ANDROID_NDK_ROOT="$ndk" PATH="$llvm:$PATH" cmake -DANDROID_ABI="$abi" -P remote-desktop/freerdp.cmake
+    export TERMIAN_ANDROID_RDP="$out/$abi/deps/usr"
     cc="$llvm/${target}26-clang"
     env "CARGO_TARGET_${upper}_LINKER=$cc" "CC_${lower}=$cc" "AR_${lower}=$llvm/llvm-ar" \
         cargo rustc --locked --release --lib --target "$target" --crate-type cdylib

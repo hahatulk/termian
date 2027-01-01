@@ -28,17 +28,23 @@ On desktop, use `Tab` and `Shift+Tab` to move between controls. A thin outline s
 
 On desktop, click the dot at the bottom right of a host icon to check reachability. Green means the host replied or its local SSH port accepted a connection. Red means the check failed. The flag at the bottom left comes from a local IP database. On Android, choose **Ping** from the host menu to resolve a hostname. A flag can appear even if the host blocks ping. Private addresses have no flag.
 
-On desktop, **Import** in the Servers toolbar reads named `Host` entries from an SSH config file. Review the imported settings before connecting. The importer rejects `Include`, `Match` and `ProxyCommand`.
+To import named `Host` entries from an SSH config file, select **Import** in the desktop Servers toolbar or **+ > Import SSH config** on Android. Review the imported settings before connecting. The importer rejects `Include`, `Match` and `ProxyCommand`.
 
 ### Organize hosts
 
 On desktop, click the bookmark on a card to add a favorite. **Favorites** and **Connected** can be combined with a group name or tags. Drag a host onto a folder to move it. Drop it on another host to set the order. Drag a folder onto another folder to nest it, or onto its handle to reorder it. Press Ctrl+Z within 12 seconds to undo a move, rename, tag change or deletion after closing the editor.
 
+On Android, tap the bookmark on a server card. The filter menu has **Favorites**, **Connected** and sort options for address, CPU, RAM and disk. Long-press a server and choose **Move** to pick a group and position. For a group, open its editor and tap **Move**. Tap **Undo** beside the search field within 12 seconds to undo a move, rename, tag change or deletion.
+
 Host Details lets you set the environment, hardware, icon and country. Select a saved **Jump Host** to use that server's SSH credentials. Enable **Resume via tmux** before connecting if the server has tmux and you want to return to a running task after a network interruption.
 
 Right-click a host to choose a protocol and port for one connection. Telnet and Raw TCP send unencrypted traffic. RDP and VNC open in tabs. Choose **Separate window** to combine multiple RDP sessions in a grid or record input.
 
-In an RDP tab, open **File transfer** to upload a file or share a folder with read/write access. Select **USB devices** to connect or disconnect a device. These controls appear above the remote desktop when the session starts.
+In a desktop RDP tab, open **File transfer** to upload a file or share a folder with read/write access. Select **USB devices** to connect or disconnect a device. These controls appear above the remote desktop when the session starts.
+
+On Android, tap an RDP or VNC card to connect. Long-press it and choose **Connection settings** for a single session. Use **New Tab > Quick Connect** for SSH, RDP, VNC, TCP or Telnet. Choose **Import RDP file** to review a `.rdp` profile before connecting. The RDP form for Quick Connect can export a profile without passwords.
+
+Tap to click, hold to right-click, drag to move an item or pinch to zoom. The actions menu has the system keyboard, input recording and replay. In RDP, **Touch** sends touch events to the server. **Upload file** and **Share a folder copy** use the Android file picker. Edits on the server affect the temporary copy. Before disconnecting, choose **Stop sharing folder**, then **Save folder copy** and select a destination without a `Termian` subfolder.
 
 RDP tabs start in **Direct** mode. Windows receives key presses, repeats and releases and uses its own keyboard layout. Select **Mac** on macOS or **Local** on other systems to type with your local layout. Switch modes on the toolbar or, in a narrow tab, under **Keyboard**.
 
@@ -50,6 +56,8 @@ Click **Full screen** at the right of the toolbar or press Ctrl+Alt+Enter. The t
 
 Right-click a tab to pin it. Drag a tab onto another tab to reorder it, or onto a terminal pane to split the workspace. Middle-click closes a tab. Select **Restore SSH** within three seconds to reopen a live SSH tab.
 
+On Android, long-press a tab to pin, move, rename or duplicate it. In **Workspace**, choose a second terminal and drag the divider to resize the panes. Use **Rotate split** to switch between rows and columns. **Output** shows traffic, zoom, snippets and command history. Enable shell integration at an empty prompt to copy recent output or record commands. Review the commands before replaying them. Tap a suggestion to complete a command without sending it.
+
 On desktop, select **Output** below the terminal to open the side panel, **Snippets** for saved scripts or **Commands** for shell history. The session header has controls for splitting the terminal, switching to full screen and opening the tab menu. Click the three dots at the top left to open the application menu.
 
 On desktop, click a command suggestion to complete the line, then press Enter to run it. Tab goes to the shell even when suggestions are visible.
@@ -58,7 +66,7 @@ Drag the left edge of the terminal side panel to resize it. Click the **×** at 
 
 Use Ctrl or Command with `+`, `-` and `0` to zoom or reset the current terminal. Check the preview before pasting multiple lines.
 
-Open **Settings > Terminal** to change line height or appearance. Select a light or dark interface, edit HEX colors, set brightness, saturation and panel transparency, or choose separate PNG or JPEG wallpapers for the interface and terminal. You can adjust wallpaper intensity and blur, use compact rows and disable animations. Android also has a system theme.
+Open **Settings > Terminal** to change line height or appearance. Select a light or dark interface, edit HEX colors, set brightness, saturation and panel transparency, or choose separate PNG or JPEG wallpapers for the interface and terminal. You can adjust wallpaper intensity and blur and use compact rows. Desktop has a switch to disable animations. Android also has a system theme.
 
 ### Work with remote files
 
@@ -71,11 +79,13 @@ The editor accepts UTF-8 files up to 1 MiB. The file menu lets you copy or move 
 
 Open **SFTP** in the desktop sidebar and use **+ SFTP** for independent tabs. You can create files and symbolic links, inspect link targets, and copy or cut files to paste in another directory on the same connection. Check the upload warning for folders and files that might contain credentials.
 
-For **Direct SSH copy**, connect both panels to servers and select regular files. The source must already have SSH key access to the destination and trust its host key. File data goes directly between the servers. Copying stops at an existing target or a checksum mismatch. The ordinary copy action uses local temporary storage.
+On Android, tap **+** in a connected SFTP tab to open another connection or switch tabs. Open the destination directory, return to the source tab and select regular files. Choose **Direct SSH copy**, check the destination tab and directory, then confirm. The file menu also lets you create a symbolic link or check its target.
+
+For **Direct SSH copy** on desktop, connect both panels to servers and select regular files. The source must already have SSH key access to the destination and trust its host key. File data goes directly between the servers. Copying stops at an existing target or a checksum mismatch. The ordinary copy action uses local temporary storage.
 
 Opening a remote file in an external desktop editor keeps a local draft beside the Vault in `file-drafts`. Open the same file again to resume. Termian checks write access and compares the remote file with the original before uploading. It saves a local backup and verifies the uploaded bytes. Drafts and backups are ordinary files outside the encrypted Vault.
 
-For other protocols, open **New Tab > File Clients**. Install OpenSSH `scp` for SCP, `rclone` for FTP, FTPS, SMB and S3, or `nfs-ls` and `nfs-cp` for NFS.
+For other protocols on desktop, open **New Tab > File Clients**. Install OpenSSH `scp` for SCP, `rclone` for FTP, FTPS, SMB and S3, or `nfs-ls` and `nfs-cp` for NFS.
 
 ### Configure Vault sync
 
@@ -91,30 +101,31 @@ On desktop, select a live terminal, SFTP, RDP or VNC session, then click **Assis
 
 Termian remembers the last provider, model and Effort level for each Vault on this device. Enter API keys again in a new session. Each terminal pane has its own chats and drafts.
 
-Use **+** beside the message to attach files, add terminal output or open server tools. Press Enter or click the up arrow to send the message immediately. Shift+Enter starts a new line. While a reply streams, you can type the next message or click the stop button. If you scroll up, the down arrow returns to the latest reply. Use the compose icon in the header to start another chat.
+On desktop, use **+** beside the message to attach files, add terminal output or open server tools. Press Enter or click the up arrow to send the message immediately. Shift+Enter starts a new line. While a reply streams, you can type the next message or click the stop button. If you scroll up, the down arrow returns to the latest reply. Use the compose icon in the header to start another chat.
 
-Termian saves completed conversations in encrypted files on this device, including sent attachments and shared command output. After restarting, reconnect to the host, enable the assistant and select **Continue chat**. Click the chat title to search the history for this connection, switch chats or turn off **Autosave this chat**. **Clear chat** clears the open conversation. Use the trash icon in the history to delete a saved chat.
+Termian saves completed conversations in encrypted files on this device, including sent attachments and shared command output. After restarting, reconnect to the host and enable the assistant. Select **Continue chat** to open the most recent saved conversation. Select the chat title to switch chats or turn off **Autosave this chat**. On Android, choose **Saved chats** in this menu to search the history for this connection or delete a copy. **Clear chat** clears the open conversation. Saved copies stay on the device.
 
-On Android, open the menu at the top left and select **AI assistant**. Enable the assistant for this session and choose **API** to set the provider and model. On Android, you can ask a question without opening a connection.
+On Android, open the menu at the top left and select **AI assistant**. Enable the assistant for this session and choose **API** to set the provider and model. You can ask a question without a connection. SFTP, RDP and VNC tabs have separate chats without shell access. Tap **+ > Local files** to select UTF-8 text files on your device. In SSH and SFTP, use **+ > Browse server files** to add files from the server. You can attach up to eight files per message, 1 MiB in total. Local attachments are read-only. You can review, apply and undo edits to server files.
 
 For models that support **Effort**, select a level next to the model name or leave it on **Auto**. You can check the level before sending. The reply appears as it arrives. If the provider sends a reasoning summary, tap the timer to expand it. Termian keeps the summary out of saved chats and subsequent requests.
 
 In an SSH session, **Collect summary** reads Linux metrics, container and service counts, error counts and project types. Choose what to include. Check your message and attachments for secrets before sending. On Android, **Review request** shows the masked conversation and attachments before you select **Send message**.
 
-On desktop, the assistant formats Markdown when a reply finishes. Scroll wide tables sideways. Use the copy icon on a code block to copy the code, or the one below a reply to copy the full answer.
+The assistant formats Markdown when a reply finishes. Scroll wide tables sideways. Copy one code block or the full reply.
 
-In a desktop terminal, each reply can propose up to five commands in an ordered checklist. Use the pencil to edit the next command, then choose **Run** or **Skip**. Proposals expire after five minutes. **Run** needs an empty prompt with shell integration. In **Commands** mode over SSH, choose **Review command** and then **Run**. Each command in this mode runs in a separate SSH channel.
+In a terminal, each reply can propose up to five commands in an ordered checklist. On desktop, use the pencil to edit the next command. On Android, select **Review command** to edit it. Choose **Run** or **Skip**. Proposals expire after five minutes. To run commands in the current shell, enable shell integration and return to an empty prompt. In **Commands** mode over SSH, choose **Review command** and then **Run**. Each command in this mode runs in a separate SSH channel.
 
-Expand **Output** to check the exit code and masked output. Termian keeps the first 16 KiB per command from the current shell. Separate SSH channels report stdout and stderr. Each result starts checked, even if the command failed. Uncheck any results you want to exclude. After the last step, **Send log** sends the checked results in order as one message. Your draft and attachments stay in the composer. If the request fails or you cancel it, you can retry with the same log.
+Check the exit code and masked output under each command. On desktop, expand **Output**. Termian keeps the first 16 KiB per command from the current shell. Separate SSH channels report stdout and stderr. Each result starts checked, even if the command failed. Uncheck any results you want to exclude. After the last step, choose **Send log** on desktop or **Send result and continue** on Android to send the checked results in order as one message. Your draft and attachments stay in the composer. If the request fails or you cancel it, you can retry with the same log.
 
-In **Diagnostics**, check the risk and rollback instructions before selecting up to six recovery steps. Review the plan before running it. Termian rechecks each target and stops on failure. Compare the summaries before and after recovery. On desktop, **Review with AI** puts the results in the message field. Edit the text before sending.
+In **Diagnostics**, check the risk and rollback instructions before selecting up to six recovery steps. Review the plan before running it. Termian rechecks each target and stops on failure. Compare the summaries before and after recovery. **Review with AI** puts the results in the message field. Edit the text before sending.
 
 On desktop, **MCP** lets you copy the selected summary or share it for 15 minutes. To read it from a local MCP client, configure the desktop executable as a stdio server with the argument `--mcp-server`. Its only tool is `termian_snapshot`. **Revoke access** deletes the shared file.
 
 ### Other tools
 
 - On desktop, open **Tunnels** to set up port forwarding over a matching open SSH or SFTP connection. The terminal panel can start Chrome or Edge with a temporary profile through SOCKS5. Remote Firefox needs Linux, Xpra HTML5 and SSH socket forwarding. Open **New Tab > Network Diagnostics** to check connectivity. You can split terminal tabs and record command macros. The terminal status bar has shortcuts to **Snippets** and **Shell history**.
-- For RDP or VNC, choose the protocol in the host editor. Android can edit these hosts. Check an unfamiliar RDP certificate fingerprint with the administrator before accepting it.
+- On Android, **New Tab > Network Diagnostics** can resolve a hostname, ping a host or test a TCP port.
+- For RDP or VNC, choose the protocol in the host editor. Check an unfamiliar RDP certificate fingerprint with the administrator before accepting it.
 
 See the [project specification](spec.md) for protocol limits, storage formats and security settings.
 
@@ -168,7 +179,7 @@ The [CMake script](remote-desktop/freerdp.cmake) downloads FreeRDP, verifies the
 
 ### Android
 
-On macOS or x86_64 Linux, install JDK 21, Python 3, `zip`, the Android SDK command-line tools and stable Rust through `rustup`. Set `ANDROID_SDK_ROOT` to your SDK directory. From the repository root, run:
+On macOS or x86_64 Linux, install JDK 21, Python 3, CMake 3.21 or later, `make`, Perl, `zip`, the Android SDK command-line tools and stable Rust through `rustup`. Set `ANDROID_SDK_ROOT` to your SDK directory. From the repository root, run:
 
 ```bash
 sdkmanager --install 'platforms;android-37.0' 'build-tools;37.0.0' 'ndk;28.2.13676358'
@@ -176,7 +187,9 @@ rustup target add aarch64-linux-android x86_64-linux-android
 ./scripts/build-android.sh
 ```
 
-The [build script](scripts/build-android.sh) writes `dist/android/termian-debug.apk`.
+The [build script](scripts/build-android.sh) downloads and checks the SHA-256 digests of the [FreeRDP](remote-desktop/freerdp.cmake), [OpenSSL and json-c](remote-desktop/android.cmake) sources. It builds static libraries for both architectures and writes `dist/android/termian-debug.apk`.
+
+Android uses the built-in RDP and VNC viewer. Separate desktop windows, the multi-session grid, physical monitor selection, USB and smart card redirection, image clipboard sharing, serial ports, local servers and the stdio MCP server are unavailable on Android.
 
 ## Get help
 

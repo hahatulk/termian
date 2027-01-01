@@ -1,3 +1,4 @@
+use crate::desktop_host::Desktop;
 use futures::channel::mpsc::UnboundedReceiver;
 use serde_json::{json, Value};
 
@@ -41,11 +42,15 @@ fn password(args: &Value, previous: Option<String>) -> Option<String> {
 
 impl App {
     fn lists(&self) -> Value {
+        self.sorted_lists(0)
+    }
+
+    fn sorted_lists(&self, sort:u64) -> Value {
         let v = &self.vault;
         json!({
             "workspaces":crate::workspace_template::templates(v).iter().map(|t|json!({"id":t.id.to_string(),"label":t.label,
                 "count":t.workspace_terminals.len()})).collect::<Vec<_>>(),
-            "hosts":self.hosts(),
+            "hosts":self.hosts_sorted(sort),
             "groups": v.groups.iter().map(|g| json!({"id":g.id.to_string(),"label":g.label,"parent":g.parent.map(|id| id.to_string())})).collect::<Vec<_>>(),
             "keys": v.keys.iter().map(|k| json!({"id":k.id.to_string(),"label":k.label,"kind":k.kind,
                 "subtitle":k.subtitle(),"publicKey":k.public_key,"certificate":k.certificate})).collect::<Vec<_>>(),
@@ -57,8 +62,8 @@ impl App {
                 "subtitle":s.subtitle(),"package":s.package.map(|id| id.to_string())})).collect::<Vec<_>>(),
             "packages": v.packages.iter().map(|p| json!({"id":p.id.to_string(),"label":p.label,"count":v.package_snippet_count(p.id)})).collect::<Vec<_>>(),
             "known": known_hosts::read(&self.root.join("known_hosts")).iter().map(|k| json!({"label":k.hostnames,"subtitle":k.key_type,"id":k.line,"flag":self.countries.known_host(&k.hostnames)})).collect::<Vec<_>>(),
-            "recent": v.recent_hosts().iter().take(12).map(|h| json!({"id":h.id.to_string(),"label":h.label,"address":h.address,"os":h.os,"flag":self.countries.get(&h.address),
-                "port":h.port.unwrap_or(22),"group":v.host_location(h)})).collect::<Vec<_>>(),
+            "recent": v.recent_hosts().iter().take(12).map(|h| json!({"id":h.id.to_string(),"label":h.label,"address":h.address,"os":h.os,"protocol":h.settings.desktop.as_ref().map_or("SSH", Desktop::name),"flag":self.countries.get(&h.address),
+                "port":h.port.unwrap_or_else(||h.settings.desktop.as_ref().map_or(22,Desktop::port)),"group":v.host_location(h)})).collect::<Vec<_>>(),
             "logs":v.logs(true).iter().map(|r| json!({"id":r.id.to_string(),"label":r.label,"subtitle":session_log::times_label(r.connected_at,r.disconnected_at.unwrap_or(r.connected_at)),
                 "flag":r.host.and_then(|id|v.host(id)).and_then(|h|self.countries.get(&h.address)),"saved":r.saved,"comment":r.comment,"device":r.device,"os":r.log_os,"live":self.sessions.values().any(|c| c.history == Some(r.id))})).collect::<Vec<_>>(),
             "rules":v.rules.iter().map(|r| json!({"id":r.id.to_string(),"label":r.label,"subtitle":r.rule_text(v),
@@ -105,7 +110,9 @@ impl App {
 
     pub(super) fn vault_call(&mut self, op: &str, args: &Value) -> Result<Value, String> {
         if op == "vault" {
-            return Ok(self.lists());
+            let mut lists = self.sorted_lists(args["sort"].as_u64().unwrap_or_default());
+            lists["undo"] = json!(self.undo.expire().is_some());
+            return Ok(lists);
         }
         if op == "deleteKnown" {
             let path = self.root.join("known_hosts");
@@ -220,7 +227,7 @@ impl App {
             let mut replay = session::replay(data);
             let events = replay.take_events().ok_or("Could not replay the log.")?;
             let title = session_log::log_tab_title(&row.label, row.connected_at);
-            self.next_tab += 1;
+            self.allocate_tab();
             self.selected = Some(self.next_tab);
             self.secondary = None;
             self.broadcast = false;
@@ -239,7 +246,9 @@ impl App {
                     dirty: true,
                     title,
                     source: None,
-                    quick: None,
+                    ssh: None,
+                    tcp: None,
+                    reconnect: None,
                     history: None,
                     log: None,
                     pending_log: None,
@@ -291,6 +300,36 @@ impl App {
         };
         let label = || text(args, "label").trim().to_owned();
         match op {
+            "favorite" => {
+                let id = id()?;
+                let h = v.hosts.iter_mut().find(|h|h.id==id).ok_or("Host not found.")?;
+                h.settings.card.favorite = !h.settings.card.favorite;
+            }
+            "undo" => {
+                if !self.undo.restore(&mut v) { return Err("Nothing to undo.".into()); }
+            }
+            "moveItem" => {
+                use crate::address_book::Node;
+                let node = if args["folder"]==true { Node::Folder(id()?) } else { Node::Host(id()?) };
+                let parent = optional_id(args,"parent")?;
+                let target = optional_id(args,"target")?;
+                let mut placed = false;
+                self.undo.change(&mut v,node,false,|v|placed=node.place(v,parent,target));
+                if !placed { return Err("Choose a different parent group.".into()); }
+            }
+            "importSsh" => {
+                let raw = text(args,"config");
+                if raw.len()>1024*1024 { return Err("SSH config exceeds 1 MiB.".into()); }
+                let hosts = crate::ssh_config::parse(raw)?;
+                let group = optional_id(args,"group")?;
+                self.undo.remove(&mut v,|v| {
+                    for mut h in hosts {
+                        h.id = v.next_id();
+                        h.group = group.filter(|id|v.group(*id).is_some());
+                        v.save_host(h);
+                    }
+                });
+            }
             "duplicateHost" => {
                 v.duplicate_host(id()?).ok_or("Host not found.")?;
             }
@@ -305,14 +344,13 @@ impl App {
                 if label().is_empty() {
                     return Err("Enter a group name.".into());
                 }
-                v.save_group(Group {
-                    id,
-                    label: label(),
-                    parent,
+                self.undo.change(&mut v,crate::address_book::Node::Folder(id),false,|v| {
+                    v.save_group(Group { id, label:label(), parent });
                 });
             }
             "deleteGroup" => {
-                v.remove_group(id()?);
+                let id = id()?;
+                self.undo.remove(&mut v,|v| { v.remove_group(id); });
             }
             "saveIdentity" => {
                 let id = next()?;

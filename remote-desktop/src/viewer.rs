@@ -1,23 +1,37 @@
+#[cfg_attr(target_os = "android", path = "viewer/desktop.rs")]
 mod desktop;
+#[cfg_attr(target_os = "android", path = "viewer/keyboard.rs")]
 mod keyboard;
+#[cfg(target_os = "android")]
+#[path = "viewer/android.rs"]
+mod android;
+#[cfg(target_os = "android")]
+pub(crate) use android::Remote;
+#[cfg(not(target_os = "android"))]
 mod windows;
 
 pub use desktop::Patch;
 pub(crate) use keyboard::paste_key;
-use desktop::{Frame, Texture};
+use desktop::Frame;
+#[cfg(not(target_os = "android"))]
+use desktop::Texture;
+#[cfg(not(target_os = "android"))]
 pub use windows::Viewer;
+#[cfg(not(target_os = "android"))]
 pub use windows::in_tab;
 
+#[cfg(not(target_os = "android"))]
 use crate::language::text as tr;
 use crate::{
     certificate::Prompt,
-    clipboard::{self, Content},
+    clipboard::Content,
     monitors::Layout,
     profile::{Profile, Protocol},
     rdp, vnc_session,
 };
-use eframe::egui::{self, ColorImage, Context, Event, Key};
-use eframe::egui::TouchPhase;
+use crate::egui::{self, ColorImage, Context, TouchPhase};
+#[cfg(not(target_os = "android"))]
+use crate::{clipboard, egui::{Event, Key}};
 use std::{
     collections::{BTreeMap, BTreeSet, VecDeque},
     sync::{Arc, Mutex},
@@ -51,6 +65,7 @@ pub enum Input {
     PasteFiles(Vec<std::path::PathBuf>),
     Upload(Option<std::path::PathBuf>),
     ShareFolder(Option<std::path::PathBuf>),
+    #[cfg(not(target_os = "android"))]
     Usb(rdp::usb::Request),
     PasteFile,
 }
@@ -95,6 +110,8 @@ pub use crate::profile::Transfer;
 
 #[derive(Default)]
 struct Display {
+    #[cfg(target_os = "android")]
+    browser: Option<String>,
     status: String,
     frame: Option<Frame>,
     clipboard: Option<Content>,
@@ -104,6 +121,7 @@ struct Display {
     folder: Option<std::path::PathBuf>,
     folder_pending: bool,
     folder_failed: bool,
+    #[cfg(not(target_os = "android"))]
     usb: Option<Arc<rdp::usb::Devices>>,
     caps_lock: bool,
     num_lock: bool,
@@ -151,6 +169,7 @@ impl Output {
         self.ctx.request_repaint_of(egui::ViewportId::ROOT);
     }
 
+    #[cfg(not(target_os = "android"))]
     pub fn usb_changed(&self, devices: rdp::usb::Devices) {
         self.display.lock().unwrap().usb = Some(Arc::new(devices));
         self.ctx.request_repaint_of(egui::ViewportId::ROOT);
@@ -207,10 +226,12 @@ struct InputMacro {
 impl InputMacro {
     fn record(&mut self, event: &Input) {
         let Some(started) = self.recording else { return };
+        #[cfg(not(target_os = "android"))]
+        if matches!(event, Input::Usb(_)) { return; }
         if matches!(
             event,
             Input::Clipboard(_) | Input::PasteText(_) | Input::PasteFiles(_) | Input::Upload(_)
-                | Input::ShareFolder(_) | Input::Usb(_) | Input::PasteFile | Input::Touch(..) | Input::Resize(..)
+                | Input::ShareFolder(_) | Input::PasteFile | Input::Touch(..) | Input::Resize(..)
         ) || matches!(event, Input::Text(text) if text.len() > 4096)
         {
             return;
@@ -288,6 +309,7 @@ mod tests {
         recording.record(&Input::PasteFile);
         recording.record(&Input::ShareFolder(Some("folder".into())));
         recording.record(&Input::ShareFolder(None));
+        #[cfg(not(target_os = "android"))]
         recording.record(&Input::Usb(rdp::usb::Request::Refresh));
         recording.record(&Input::Resize(1440, 900));
         recording.record(&Input::Text("recorded".into()));
@@ -323,15 +345,21 @@ struct Session {
     output: Output,
     input: mpsc::Sender<Input>,
     cancel: Option<oneshot::Sender<()>>,
+    #[cfg(not(target_os = "android"))]
     texture: Option<Texture>,
     requested_size: (u16, u16),
+    #[cfg(not(target_os = "android"))]
     pending_size: Option<((u16, u16), Instant)>,
     held: BTreeMap<u16, u32>,
     latched: BTreeSet<u16>,
     direct: bool,
     rdp_clipboard: bool,
+    #[cfg(target_os = "android")]
+    paste_requested: bool,
     paste_key_down: bool,
+    #[cfg(not(target_os = "android"))]
     show_keyboard: bool,
+    #[cfg(not(target_os = "android"))]
     usb_open: bool,
     buttons: u8,
     last: (u16, u16),
@@ -405,15 +433,21 @@ impl Session {
             output,
             input: tx,
             cancel: Some(cancel),
+            #[cfg(not(target_os = "android"))]
             texture: None,
             requested_size,
+            #[cfg(not(target_os = "android"))]
             pending_size: None,
             held: Default::default(),
             latched: Default::default(),
             direct: false,
             rdp_clipboard,
+            #[cfg(target_os = "android")]
+            paste_requested: false,
             paste_key_down: false,
+            #[cfg(not(target_os = "android"))]
             show_keyboard: false,
+            #[cfg(not(target_os = "android"))]
             usb_open: false,
             buttons: 0,
             last: (0, 0),
@@ -467,11 +501,31 @@ impl Session {
         }
         self.buttons = 0;
     }
+    fn advance_replay(&mut self, started: Instant) {
+        let elapsed = started.elapsed();
+        for _ in 0..32 {
+            let Some(action) = self.input_macro.next(elapsed) else { break };
+            match action {
+                Input::Key { scan, symbol, down } => self.key(scan, symbol, down),
+                Input::Pointer { x, y, button, down, .. } => {
+                    self.last = (x, y);
+                    if down { self.buttons |= button; } else { self.buttons &= !button; }
+                    self.send(action);
+                }
+                _ => self.send(action),
+            }
+        }
+    }
+
     fn stop_macro_replay(&mut self) {
         self.input_macro.replay = None;
         self.release();
     }
 
+}
+
+#[cfg(not(target_os = "android"))]
+impl Session {
     fn macro_controls(&mut self, ui: &mut egui::Ui) {
         let Some(size) = self.texture.as_ref().map(Texture::size) else { return };
         ui.horizontal_wrapped(|ui| {
@@ -524,19 +578,7 @@ impl Session {
             self.stop_macro_replay();
             return;
         }
-        let elapsed = started.elapsed();
-        for _ in 0..32 {
-            let Some(action) = self.input_macro.next(elapsed) else { break };
-            match action {
-                Input::Key { scan, symbol, down } => self.key(scan, symbol, down),
-                Input::Pointer { x, y, button, down, .. } => {
-                    self.last = (x, y);
-                    if down { self.buttons |= button; } else { self.buttons &= !button; }
-                    self.send(action);
-                }
-                _ => self.send(action),
-            }
-        }
+        self.advance_replay(started);
         let Some((_, index)) = self.input_macro.replay else { return };
         if let Some((at, _)) = self.input_macro.actions.get(index) {
             ctx.request_repaint_after(at.saturating_sub(started.elapsed()));

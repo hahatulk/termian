@@ -1,6 +1,10 @@
 package app.termian.mobile;
 
 import android.app.AlertDialog;
+import android.content.ClipData;
+import android.content.Intent;
+import android.net.Uri;
+import android.provider.OpenableColumns;
 import android.graphics.Typeface;
 import android.text.InputType;
 import android.view.Gravity;
@@ -24,8 +28,9 @@ final class MobileAssistant {
     private final JSONArray providers;
     final LinearLayout view;
     private JSONObject state;
-    private EditText draft, base, key, model;
-    private boolean settings, local, answer, diagnostics;
+    static final int PICK_FILES=317;
+    private EditText draft, base, key, model, picking;
+    private boolean settings, local, answer, diagnostics, terminal, sftp;
     private JSONArray presets, sources;
     private JSONObject review;
     private boolean continuing;
@@ -56,6 +61,7 @@ final class MobileAssistant {
         return app.call("assistant",args);
     }
 
+    boolean pending() { return state!=null && state.optBoolean("pending"); }
     boolean available() { return state!=null; }
 
     private void saveDraft() {
@@ -94,6 +100,8 @@ final class MobileAssistant {
             return;
         }
         if (next.has("local")) local=next.optBoolean("local");
+        if(next.has("terminal")) terminal=next.optBoolean("terminal");
+        if(next.has("sftp")) sftp=next.optBoolean("sftp");
         if (next.has("presets")) presets=next.optJSONArray("presets");
         if (next.has("sources")) sources=next.optJSONArray("sources");
         if (state!=null && next.optInt("current")!=state.optInt("current")) {
@@ -114,7 +122,11 @@ final class MobileAssistant {
                 app.toast(text("Login failed"));
             }
         } else if (event.has("toast")) app.toast(event.optString("toast"));
-        else if (event.has("entries")) archive(event);
+        else if (event.has("recent")) {
+            JSONObject recent=event.optJSONObject("recent");
+            confirm("Continue chat",recent.optString("title")+"\n"+text("Your next message will include this saved conversation."),
+                () -> update(call("restore","saved",recent.optString("id"))));
+        } else if (event.has("entries")) archive(event);
         else if (event.has("folder")) folder(event,0);
     }
 
@@ -130,13 +142,14 @@ final class MobileAssistant {
 
     private void chatPicker() {
         JSONArray chats=state.optJSONArray("chats");
-        String[] choices=new String[chats.length()+5];
+        String[] choices=new String[chats.length()+6];
         choices[0]=text("New chat");
         choices[1]=text("Rename");
         choices[2]=text("Save a copy");
         choices[3]=text("Saved chats");
         choices[4]=text("Clear chat");
-        for (int i=0;i<chats.length();i++) choices[i+5]=chats.optString(i);
+        choices[5]=(state.optBoolean("autosave")?"✓  ":"")+text("Autosave this chat");
+        for (int i=0;i<chats.length();i++) choices[i+6]=chats.optString(i);
         new AlertDialog.Builder(app).setItems(choices,(d,i) -> {
             if (!app.currentAssistant(this)) return;
             switch(i) {
@@ -147,7 +160,8 @@ final class MobileAssistant {
                     () -> update(call("save"))); break;
                 case 3: update(call("archive")); break;
                 case 4: confirm("Clear chat",text("Clear chat"),() -> { answer=false; update(call("clear")); }); break;
-                default: update(call("switch","index",i-5));
+                case 5: update(call("autosave")); break;
+                default: update(call("switch","index",i-6));
             }
         }).show();
     }
@@ -255,13 +269,16 @@ final class MobileAssistant {
 
     private void attachments(LinearLayout list) {
         JSONArray files=state.optJSONArray("files");
+        boolean localFiles=false;
         for(int i=0;i<files.length();i++) {
             int index=i;
             JSONObject file=files.optJSONObject(i);
+            localFiles |= file.optBoolean("local");
             String path=file.optString("path");
             message(list,text("File")+" "+(i+1)+": "+path,file.optString("text"),true);
             list.addView(button("Remove",false,() -> update(call("detach","index",index,"path",path))));
         }
+        if(localFiles) list.addView(app.label(text("Local attachments are read-only."),13,MUTED));
     }
 
     private void confirm(String action, String message, Runnable approved) {
@@ -370,15 +387,103 @@ final class MobileAssistant {
         list.addView(card,lp);
     }
 
+    private Button copy(String content) {
+        return button("Copy",false,() -> app.getSystemService(android.content.ClipboardManager.class)
+            .setPrimaryClip(android.content.ClipData.newPlainText("Termian",content)));
+    }
+
+    private void reply(LinearLayout list,String answer,JSONArray blocks) {
+        if(blocks==null || blocks.length()==0) message(list,text("AI assistant"),answer,false);
+        for(int i=0;blocks!=null && i<blocks.length();i++) {
+            JSONObject block=blocks.optJSONObject(i);
+            String content=block.optString("value");
+            TextView body=app.label("",14,TEXT);
+            body.setTextIsSelectable(true);
+            if(block.optBoolean("code") || block.optBoolean("table")) {
+                body.setTypeface(Typeface.MONOSPACE);
+                body.setText(content);
+                android.widget.HorizontalScrollView row=new android.widget.HorizontalScrollView(app);
+                row.setBackground(app.style.shape(INPUT,12));
+                row.addView(body);
+                list.addView(row);
+                if(block.optBoolean("code")) list.addView(copy(content));
+            } else {
+                body.setText(android.text.Html.fromHtml(content,android.text.Html.FROM_HTML_MODE_COMPACT));
+                list.addView(body);
+            }
+        }
+        list.addView(copy(answer));
+    }
+
     private void addContext() {
-        String[] options=local ? new String[]{text("Add recent terminal output"),text("Add terminal selection")}
-            : new String[]{text("Add recent terminal output"),text("Add terminal selection"),text("Browse server files"),text("Read via SFTP")};
-        new AlertDialog.Builder(app).setItems(options,(dialog,i) -> {
+        java.util.ArrayList<String> options=new java.util.ArrayList<>();
+        options.add(text("Local files"));
+        if(terminal) {
+            options.add(text("Add recent terminal output"));
+            options.add(text("Add terminal selection"));
+        }
+        if(sftp || terminal && !local) {
+            options.add(text("Browse server files"));
+            options.add(text("Read via SFTP"));
+        }
+        new AlertDialog.Builder(app).setItems(options.toArray(new String[0]),(dialog,i) -> {
             if (!app.currentAssistant(this)) return;
-            if (i<2) update(call(i==0 ? "output" : "selection","draft",value(draft)));
-            else if (i==2) update(call("browse"));
+            if(i==0) {
+                picking=draft;
+                app.startActivityForResult(new Intent(Intent.ACTION_OPEN_DOCUMENT).setType("*/*")
+                    .addCategory(Intent.CATEGORY_OPENABLE).putExtra(Intent.EXTRA_ALLOW_MULTIPLE,true),PICK_FILES);
+            } else if(terminal && i<=2) update(call(i==1 ? "output" : "selection","draft",value(draft)));
+            else if(i==(terminal ? 3 : 1)) update(call("browse"));
             else input("Absolute path on server","","Read file for review",this::attach);
         }).show();
+    }
+
+    void pickedFiles(int result,Intent data) {
+        EditText owner=picking;
+        picking=null;
+        if(result!=android.app.Activity.RESULT_OK || data==null || owner==null || owner!=draft) return;
+        ClipData items=data.getClipData();
+        int count=items==null ? 1 : items.getItemCount();
+        String limit="Attach up to 8 files totaling at most 1 MiB.";
+        if(count+state.optJSONArray("files").length()>8) { app.toast(limit); return; }
+        new Thread(() -> {
+            JSONArray docs=new JSONArray();
+            int left=1048576;
+            byte[] buf=new byte[16384];
+            try {
+                for(int i=0;i<count;i++) {
+                    Uri uri=items==null ? data.getData() : items.getItemAt(i).getUri();
+                    if(uri==null || !"content".equals(uri.getScheme())) throw new java.io.IOException();
+                    String name;
+                    try(android.database.Cursor cursor=app.getContentResolver().query(uri,
+                            new String[]{OpenableColumns.DISPLAY_NAME},null,null,null)) {
+                        if(cursor==null || !cursor.moveToFirst()) throw new java.io.IOException();
+                        name=cursor.getString(0);
+                    }
+                    try(java.io.InputStream in=app.getContentResolver().openInputStream(uri);
+                        java.io.ByteArrayOutputStream bytes=new java.io.ByteArrayOutputStream()) {
+                        int n;
+                        while((n=in.read(buf))!=-1) {
+                            left-=n;
+                            if(left<0) {
+                                app.runOnUiThread(() -> { if(app.currentAssistant(this) && owner==draft) app.toast(limit); });
+                                return;
+                            }
+                            bytes.write(buf,0,n);
+                        }
+                        docs.put(MainActivity.obj("name",name,"uri",uri.toString(),"data",
+                            android.util.Base64.encodeToString(bytes.toByteArray(),android.util.Base64.NO_WRAP)));
+                    }
+                }
+                app.runOnUiThread(() -> {
+                    if(app.currentAssistant(this) && owner==draft) update(call("localFiles","items",docs));
+                });
+            } catch(java.io.IOException | RuntimeException e) {
+                app.runOnUiThread(() -> {
+                    if(app.currentAssistant(this) && owner==draft) app.toast("Could not read the selected item.");
+                });
+            }
+        }).start();
     }
 
     private void send(boolean more) {
@@ -440,6 +545,8 @@ final class MobileAssistant {
     private void task(LinearLayout list, boolean busy) {
         if(state.optJSONArray("history").length()>0) {
             list.addView(button("Previous request",false,() -> { answer=true; render(); }));
+        } else if(!busy) {
+            list.addView(button("Continue chat",false,() -> update(call("recent"))));
         }
         LinearLayout choices=card("Task",ACTIVE);
         for(int i=0;i<presets.length();i++) {
@@ -456,7 +563,9 @@ final class MobileAssistant {
         }
         list.addView(choices);
         LinearLayout data=card(local ? "Connection" : "Server data",SURFACE);
-        if(local) {
+        if(sftp) {
+            data.addView(button("Browse server files",false,() -> update(call("browse"))));
+        } else if(local) {
             data.addView(app.label(text("Connect to a Linux server over SSH to collect a summary. You can ask a question without a connection."),14,MUTED));
             if(id.isEmpty()) data.addView(button("Hosts",false,() -> app.page("vault")));
         } else {
@@ -479,7 +588,7 @@ final class MobileAssistant {
         LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(-1,-2);
         lp.topMargin=app.dp(8);
         list.addView(data,lp);
-        if(!id.isEmpty() && !busy) {
+        if(terminal && !busy) {
             LinearLayout modes=new LinearLayout(app);
             boolean commands=state.optBoolean("commands");
             modes.addView(button("Diagnostics",!commands,() -> {
@@ -511,20 +620,47 @@ final class MobileAssistant {
         else {
             JSONArray steps=state.optJSONArray("recovery");
             if(steps.length()==0) list.addView(app.label(text("No recovery actions available"),14,MUTED));
+            java.util.List<android.widget.CheckBox> choices=new java.util.ArrayList<>();
             for(int i=0;i<steps.length();i++) {
-                int index=i;
                 JSONObject step=steps.optJSONObject(i);
                 String command=step.optString("command");
-                message(list,text("Command"),command,false);
-                if(!step.isNull("result")) {
-                    list.addView(app.label(text(step.optBoolean("result") ? "Status verified" : "Status not confirmed. Refresh the summary."),14,TEXT));
-                } else if(!step.optBoolean("current")) {
-                    list.addView(app.label(text("Refresh the summary before running this command."),14,MUTED));
+                if(step.isNull("result") && step.optBoolean("current")) {
+                    android.widget.CheckBox box=app.check(list,command);
+                    box.setTag(step);
+                    choices.add(box);
                 } else {
-                    list.addView(button("Review command",false,() -> confirm("Run this command",
-                        text("This starts a service or starts or restarts a container. Check the target.")+"\n"+command,
-                        () -> update(call("recover","index",index,"command",command)))));
+                    message(list,text("Command"),command,false);
+                    String status=step.isNull("result") ? "Refresh the summary before running this command." :
+                        step.optBoolean("result") ? "Status verified" : "Status not confirmed. Refresh the summary.";
+                    list.addView(app.label(text(status),14,TEXT));
                 }
+                list.addView(app.label(step.optString("advice"),13,MUTED));
+            }
+            if(!choices.isEmpty()) list.addView(button("Review plan",true,() -> {
+                JSONArray commands=new JSONArray();
+                StringBuilder plan=new StringBuilder();
+                for(android.widget.CheckBox box:choices) if(box.isChecked()) {
+                    JSONObject step=(JSONObject)box.getTag();
+                    String command=step.optString("command");
+                    commands.put(command);
+                    plan.append(command).append("\n").append(step.optString("advice")).append("\n\n");
+                }
+                if(commands.length()<1 || commands.length()>6) app.toast("Select one to six current recovery actions.");
+                else confirm("Run plan",plan.toString(),() -> update(call("recover","commands",commands)));
+            }));
+            JSONArray after=state.optJSONArray("after");
+            if(after!=null) {
+                StringBuilder comparison=new StringBuilder();
+                for(int i=0;i<rows.length();i++) if(selected.optBoolean(i)) {
+                    comparison.append(text(sources.optString(i))).append("\n")
+                        .append(text("Before")).append(": ").append(rows.optString(i)).append("\n")
+                        .append(text("After")).append(": ").append(after.optString(i)).append("\n");
+                }
+                message(list,text("After recovery"),comparison.toString(),false);
+                if(comparison.length()>0) list.addView(button("Review with AI",false,() -> {
+                    diagnostics=false;
+                    update(call("draftPage","draft",fieldValue(state,"draft")+"\n"+comparison));
+                }));
             }
             list.addView(button("Refresh",false,() -> update(call("collect"))));
         }
@@ -608,7 +744,7 @@ final class MobileAssistant {
             message(list,text("You"),fieldValue(t,"question"),true);
             JSONObject progress=state.optJSONArray("progress").optJSONObject(i);
             if(progress!=null) new Progress(list,progress,false);
-            message(list,text("AI assistant"),fieldValue(t,"answer"),false);
+            reply(list,fieldValue(t,"answer"),t.optJSONArray("blocks"));
             if (!t.isNull("exit_code")) list.addView(app.label(text("Command exit code")+": "+t.optInt("exit_code"),13,MUTED));
         }
         JSONObject pending=state.optJSONObject("live");
@@ -616,27 +752,44 @@ final class MobileAssistant {
             message(list,text("You"),fieldValue(state,"question"),true);
             live=new Progress(list,pending,true);
         }
-        if (busy || id.isEmpty()) return;
-        if (!local) serverFiles(list);
-        if (!state.isNull("output")) {
-            String output=fieldValue(state,"output");
-            message(list,text("Command output for review"),output.trim().isEmpty()?text("No output"):output,false);
-            list.addView(button("Send result and continue",true,() -> send(true)));
-        } else if (!state.isNull("command")) {
-            String command = fieldValue(state,"command");
-            TextView code = app.label(command,14,GREEN_TEXT);
+        if (busy) return;
+        if (sftp || !local && terminal) serverFiles(list);
+        if (!terminal) return;
+        JSONArray steps=state.optJSONArray("steps");
+        for(int i=0;steps!=null && i<steps.length();i++) {
+            JSONObject step=steps.optJSONObject(i);
+            String stepId=step.optString("id"), command=step.optString("command");
+            LinearLayout block=card((i+1)+". "+step.optString("purpose"),SURFACE);
+            list.addView(block);
+            if(!step.optString("risk").isEmpty()) block.addView(app.label(step.optString("risk"),13,MUTED));
+            JSONObject output=step.optJSONObject("output");
+            TextView code=app.label(output==null ? command : output.optString("command"),14,GREEN_TEXT);
             code.setTypeface(Typeface.MONOSPACE);
             code.setTextIsSelectable(true);
-            list.addView(code);
-            if (!state.optBoolean("integrated")) {
-                list.addView(button("Enable shell integration",false,() ->
-                    confirm("Enable shell integration",text(local ? "Return to an empty Android shell prompt. Termian will track command results for this session." : "Return to an empty Bash, Zsh or Fish prompt. Termian will install command tracking for this session."),
-                        () -> update(call("integrate","draft",value(draft))))));
-            } else if (state.optBoolean("ready")) {
-                list.addView(button("Edit command",true,() -> input("Command",command,"Run this command",edited ->
-                    confirm("Run this command",edited,() -> update(call("run","original",command,"command",edited))))));
-            } else list.addView(app.label(text("Press Enter at an empty shell prompt."),13,MUTED));
+            block.addView(code);
+            if(output!=null) {
+                android.widget.CheckBox include=app.check(block,text("Include in command log")+" · "+text("Command exit code")+": "+output.optString("status","?"));
+                include.setChecked(output.optBoolean("checked"));
+                include.setOnClickListener(v -> update(call("include","step",stepId)));
+                TextView body=app.label(output.optString("text"),13,TEXT);
+                body.setTextIsSelectable(true);
+                block.addView(body);
+            } else if(step.optBoolean("skipped")) block.addView(app.label(text("Skipped"),13,MUTED));
+            else if(step.optBoolean("next")) {
+                block.addView(button("Skip",false,() -> update(call("skip","step",stepId))));
+                boolean channel=!local && state.optBoolean("commands");
+                if(step.optLong("remaining")==0) block.addView(app.label(text("Command expired."),13,MUTED));
+                else if(!channel && !state.optBoolean("integrated")) {
+                    block.addView(button("Enable shell integration",false,() ->
+                        confirm("Enable shell integration",text(local ? "Return to an empty Android shell prompt. Termian will track command results for this session." : "Return to an empty Bash, Zsh or Fish prompt. Termian will install command tracking for this session."),
+                            () -> update(call("integrate")))));
+                } else if(channel || state.optBoolean("ready")) {
+                    block.addView(button("Review command",true,() -> input("Command",command,"Run this command",edited ->
+                        confirm("Run this command",edited,() -> update(call("run","step",stepId,"original",command,"command",edited))))));
+                } else block.addView(app.label(text("Press Enter at an empty shell prompt."),13,MUTED));
+            }
         }
+        if(!state.isNull("output")) list.addView(button("Send result and continue",true,() -> send(true)));
     }
 
     private void render() {
@@ -688,7 +841,7 @@ final class MobileAssistant {
                 modelRow();
                 LinearLayout composer=new LinearLayout(app);
                 composer.setGravity(Gravity.BOTTOM);
-                if(!id.isEmpty()) composer.addView(app.style.iconAction("plus",text("Add to message"),this::addContext));
+                composer.addView(app.style.iconAction("plus",text("Add to message"),this::addContext));
                 draft=new EditText(app);
                 draft.setTextSize(14);
                 draft.setHint(text("Message"));
@@ -711,6 +864,11 @@ final class MobileAssistant {
                     public void afterTextChanged(android.text.Editable e) {
                         if (app.currentAssistant(MobileAssistant.this)) saveDraft();
                     }
+                });
+                draft.setOnKeyListener((v,keyCode,event) -> {
+                    if(keyCode!=android.view.KeyEvent.KEYCODE_ENTER || event.isShiftPressed()) return false;
+                    if(event.getAction()==android.view.KeyEvent.ACTION_DOWN && event.getRepeatCount()==0) send(false);
+                    return true;
                 });
                 composer.addView(draft,new LinearLayout.LayoutParams(0,-2,1));
                 View send=app.style.iconAction("arrow_right",text("Review request"),ON_ACCENT,48,18,() -> send(false));

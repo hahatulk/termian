@@ -21,18 +21,26 @@ final class TermianStyle {
     static boolean light, compact;
     private static ColorStateList FEEDBACK;
 
-    static void configure(boolean useLight, boolean dense) {
+    private static int[] previous=DARK, current=DARK;
+
+    static int defaultColor(int index) {
+        return (light?LIGHT:DARK)[index];
+    }
+
+    static boolean configure(boolean useLight, boolean dense,MobileAppearance appearance) {
         light=useLight;
         compact=dense;
-        int[] p=light ? LIGHT : DARK;
+        previous=current;
+        int[] p=appearance.palette(light ? LIGHT : DARK);
+        current=p;
         BAR=SIDEBAR=p[0]; BG=p[1]; SURFACE=p[2]; ACTIVE=p[3]; TILE=INPUT=p[4]; TEXT=p[5]; MUTED=p[6];
-        GREEN=GREEN_TEXT=CONNECTING_TEXT=p[7]; CONNECTING=p[8]; ERROR=p[9]; ON_ACCENT=BAR;
+        GREEN=GREEN_TEXT=CONNECTING_TEXT=p[7]; CONNECTING=p[8]; ERROR=p[9]; ON_ACCENT=BAR | 0xff000000;
         FEEDBACK=ColorStateList.valueOf(light ? 0x16000000 : 0x0dffffff);
+        return !java.util.Arrays.equals(previous,current);
     }
 
     private static int recolor(int color) {
-        int[] from=light ? DARK : LIGHT;
-        for(int i=0;i<from.length;i++) if(from[i]==color) return (light ? LIGHT : DARK)[i];
+        for(int i=0;i<previous.length;i++) if(previous[i]==color) return current[i];
         return color;
     }
 
@@ -57,7 +65,11 @@ final class TermianStyle {
             text.setHintTextColor(recolor(text.getCurrentHintTextColor()));
         } else if(view instanceof ImageView) {
             ImageView image=(ImageView)view;
-            if(image.getTag() instanceof Integer) image.setColorFilter(recolor((Integer)image.getTag()));
+            if(image.getTag() instanceof Integer) {
+                int color=recolor((Integer)image.getTag());
+                image.setColorFilter(color);
+                image.setTag(color);
+            }
         } else if(view instanceof android.view.ViewGroup) {
             android.view.ViewGroup group=(android.view.ViewGroup)view;
             for(int i=0;i<group.getChildCount();i++) refresh(group.getChildAt(i));
@@ -67,6 +79,10 @@ final class TermianStyle {
     private android.graphics.Bitmap flags;
 
     String hostIcon(org.json.JSONObject host) {
+        switch(host.optString("icon")) {
+            case "servers": case "linux": case "ubuntu": case "debian": case "terminal":
+            case "code": case "brand": case "tunnel": return host.optString("icon");
+        }
         switch(host.optString("protocol")) {
             case "RDP": return "rdp";
             case "VNC": return "vnc";
@@ -230,7 +246,34 @@ final class TermianStyle {
     }
 
     View connection(org.json.JSONObject host, String icon, String title, String detail, Runnable select, Runnable menu, boolean marked) {
-        return card(icon,TILE,title,detail,select,menu,marked,false,host.optInt("flag",-1),compact && host.has("protocol"));
+        LinearLayout row=(LinearLayout)card(icon,TILE,title,detail,select,menu,marked,false,host.optInt("flag",-1),compact && host.has("protocol"));
+        android.widget.FrameLayout tile=(android.widget.FrameLayout)row.getChildAt(0);
+        String image=host.optString("image");
+        if(!image.isEmpty() && image.length()<=524288) {
+            try {
+                byte[] bytes=android.util.Base64.decode(image,android.util.Base64.DEFAULT);
+                android.graphics.BitmapFactory.Options bounds=new android.graphics.BitmapFactory.Options();
+                bounds.inJustDecodeBounds=true;
+                android.graphics.BitmapFactory.decodeByteArray(bytes,0,bytes.length,bounds);
+                if(bounds.outWidth>0 && bounds.outWidth<=1024 && bounds.outHeight>0 && bounds.outHeight<=1024) {
+                    ImageView custom=new ImageView(context);
+                    custom.setImageBitmap(android.graphics.BitmapFactory.decodeByteArray(bytes,0,bytes.length));
+                    tile.removeViewAt(0);
+                    tile.addView(custom,0,new android.widget.FrameLayout.LayoutParams(-1,-1));
+                }
+            } catch(IllegalArgumentException ignored) {}
+        }
+        if(host.optBoolean("connected")) {
+            View dot=new View(context);
+            dot.setBackground(shape(GREEN,6));
+            tile.addView(dot,new android.widget.FrameLayout.LayoutParams(context.dp(10),context.dp(10),Gravity.RIGHT|Gravity.BOTTOM));
+        }
+        if(menu!=null && host.has("favorite")) {
+            boolean on=host.optBoolean("favorite");
+            row.addView(iconAction(on?"bookmark_filled":"bookmark",MainActivity.text("Favorites"),on?GREEN:MUTED,36,17,
+                () -> context.updateHosts(context.call("favorite","id",host.optString("id")))),2);
+        }
+        return row;
     }
 
     private View card(String icon, int tileColor, String title, String detail, Runnable select, Runnable menu, boolean marked, boolean hidden, int flag, boolean dense) {

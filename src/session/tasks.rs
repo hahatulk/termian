@@ -50,8 +50,6 @@ impl Channels {
         rx
     }
 
-    #[cfg(not(target_os = "android"))]
-
     pub fn direct(&self, endpoint: crate::sftp_queue::Endpoint, paths: Vec<(String, String)>) -> TaskResult<usize> {
         let (tx, rx) = oneshot::channel();
         self.spawn(Box::new(move|handle,_|Box::pin(async move{
@@ -74,13 +72,9 @@ impl Channels {
         rx
     }
 }
-#[cfg(not(target_os = "android"))]
-
 fn quote(value: &str) -> String {
     format!("'{}'", value.replace('\'', "'\\''"))
 }
-#[cfg(not(target_os = "android"))]
-
 fn direct_command(ssh: &str, src: &str, dst: &str) -> Result<String, String> {
     if [src, dst].iter().any(|p| !p.starts_with('/') || p.chars().any(char::is_control)) {
         return Err("Use absolute paths without control characters.".into());

@@ -81,7 +81,9 @@ impl App {
             "font":t.font_size, "minFont":ts::MIN_FONT_SIZE, "maxFont":ts::MAX_FONT_SIZE,
             "theme":t.theme().name, "emulation":t.emulation(), "emulations":ts::EMULATION_TYPES,
             "rightClickPaste":t.copy_on_select, "bellSound":t.bell_sound, "brightenBold":t.brighten_bold,
-            "keepAlive":t.keep_alive,
+            "keepAlive":t.keep_alive, "lineHeight":t.line_height,
+            "autoReconnect":t.autoreconnect,"autocomplete":t.autocomplete,"history":t.shell_history_import,"detectOs":t.detect_os,
+            "keywords":t.keyword_highlighting,
             "scrollback":t.scrollback_field(), "pqc":t.pqc_kex,
         })
     }
@@ -106,6 +108,12 @@ impl App {
             "rightClickPaste" => t.copy_on_select = boolean()?,
             "bellSound" => t.bell_sound = boolean()?,
             "brightenBold" => t.brighten_bold = boolean()?,
+            "autoReconnect" => t.autoreconnect = boolean()?,
+            "autocomplete" => t.autocomplete=boolean()?,
+            "history" => t.shell_history_import=boolean()?,
+            "detectOs" => t.detect_os=boolean()?,
+            "keywords" => t.keyword_highlighting=boolean()?,
+            "lineHeight" => t.line_height=number()?.clamp(100,220) as u16,
             "emulation" => {
                 let kind = text(args, "value");
                 if !ts::EMULATION_TYPES.contains(&kind) {

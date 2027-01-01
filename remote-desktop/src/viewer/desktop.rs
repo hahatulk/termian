@@ -1,3 +1,6 @@
+#[cfg(target_os = "android")]
+use crate::egui::ColorImage;
+#[cfg(not(target_os = "android"))]
 use eframe::{
     egui::{self, ColorImage, TextureHandle, TextureId, TextureOptions},
     glow::{self, HasContext},
@@ -17,6 +20,7 @@ pub(super) enum Frame {
     },
 }
 
+#[cfg(not(target_os = "android"))]
 pub(super) enum Texture {
     Image(TextureHandle),
     Desktop {
@@ -26,6 +30,7 @@ pub(super) enum Texture {
     },
 }
 
+#[cfg(not(target_os = "android"))]
 impl Texture {
     pub fn id(&self) -> TextureId {
         match self {
@@ -42,6 +47,7 @@ impl Texture {
     }
 }
 
+#[cfg(not(target_os = "android"))]
 impl Frame {
     pub fn upload(
         self,
@@ -84,6 +90,7 @@ impl Frame {
     }
 }
 
+#[cfg(not(target_os = "android"))]
 fn upload(
     gl: &glow::Context,
     name: glow::Texture,

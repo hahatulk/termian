@@ -1,4 +1,6 @@
+#[cfg(not(target_os = "android"))]
 use crate::{desktop_style::color, language::text as tr, theme};
+#[cfg(not(target_os = "android"))]
 use eframe::egui;
 use sha2::{Digest, Sha256};
 use std::time::SystemTime;
@@ -10,6 +12,7 @@ use x509_cert::{
 
 pub struct Prompt {
     pub fingerprint: [u8; 32],
+    #[cfg(not(target_os = "android"))]
     pub remember: bool,
     endpoint: String,
     subject: String,
@@ -30,7 +33,7 @@ fn self_signed(cert: &Certificate) -> Option<()> {
     let public_key = key.subject_public_key.as_bytes()?;
     let signature = cert.signature().as_bytes()?;
     let message = tbs.to_der().ok()?;
-    let provider = rustls::crypto::aws_lc_rs::default_provider();
+    let provider = crate::tls::provider();
     provider
         .signature_verification_algorithms
         .all
@@ -88,6 +91,7 @@ impl Prompt {
             fingerprint: Sha256::digest(der).into(),
             previous,
             self_signed: is_self_signed,
+            #[cfg(not(target_os = "android"))]
             remember: false,
         })
     }
@@ -96,6 +100,19 @@ impl Prompt {
         self.self_signed && self.previous == Some(self.fingerprint)
     }
 
+    #[cfg(target_os = "android")]
+    pub fn details(&self) -> serde_json::Value {
+        serde_json::json!({"endpoint": self.endpoint, "subject": self.subject,
+            "from": self.valid_from, "until": self.valid_until, "fingerprint":hex(&self.fingerprint),
+            "previous":self.previous.as_ref().map(hex), "selfSigned": self.self_signed})
+    }
+
+    #[cfg(target_os = "android")]
+    pub fn can_remember(&self) -> bool {
+        self.self_signed
+    }
+
+    #[cfg(not(target_os = "android"))]
     pub fn show(&mut self, ui: &mut egui::Ui) -> Option<bool> {
         if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
             return Some(false);
@@ -111,6 +128,7 @@ impl Prompt {
         .inner
     }
 
+    #[cfg(not(target_os = "android"))]
     fn contents(&mut self, ui: &mut egui::Ui) -> Option<bool> {
         ui.spacing_mut().item_spacing.y = 10.0;
         ui.label(tr("RDP certificate"));

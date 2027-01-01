@@ -1,5 +1,5 @@
 use super::{Callbacks, Ordering};
-use eframe::egui::{Color32, ColorImage, Rgba};
+use crate::egui::{Color32, ColorImage, Rgba};
 use std::collections::BTreeMap;
 
 const MAX_PIXELS: usize = 16_777_216;

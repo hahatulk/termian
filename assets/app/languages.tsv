@@ -1378,3 +1378,101 @@ Exit full screen	Выйти из полноэкранного режима	Vollb
 Select a tab with an active connection.	Выберите вкладку с активным подключением.	Wählen Sie einen Tab mit einer aktiven Verbindung.	Selecciona una pestaña con una conexión activa.	Sélectionnez un onglet avec une connexion active.	请选择已连接的标签页。
 Hide SFTP	Скрыть SFTP	SFTP ausblenden	Ocultar SFTP	Masquer SFTP	隐藏 SFTP
 Connect to a Linux server over SSH to collect a summary.	Для сводки подключитесь к серверу Linux по SSH.	Für die Zusammenfassung verbinden Sie sich per SSH mit einem Linux-Server.	Para obtener un resumen, conéctese a un servidor Linux por SSH.	Connectez-vous à un serveur Linux par SSH pour obtenir un résumé.	通过 SSH 连接 Linux 服务器即可收集摘要。
+After recovery	После восстановления	Nach der Wiederherstellung	Después de la recuperación	Après la restauration	恢复后
+Audio	Звук	Audio	Audio	Audio	音频
+Backspace: Ctrl+H	Backspace: Ctrl+H	Rücktaste: Ctrl+H	Retroceso: Ctrl+H	Retour arrière : Ctrl+H	退格键：Ctrl+H
+Bypass gateway for local addresses	Не использовать шлюз для локальных адресов	Gateway für lokale Adressen umgehen	Omitir la puerta de enlace para direcciones locales	Ignorer la passerelle pour les adresses locales	本地地址不使用网关
+CPU	Процессор	Prozessor	Procesador	Processeur	处理器
+Change image	Сменить изображение	Bild ändern	Cambiar imagen	Changer d'image	更换图片
+Choose a new jump host or clear the missing gateway.	Выберите другой промежуточный хост или удалите недоступный шлюз.	Wählen Sie einen anderen Sprunghost oder entfernen Sie das fehlende Gateway.	Elija otro servidor de salto o quite la puerta de enlace que falta.	Choisissez un autre hôte de rebond ou retirez la passerelle manquante.	请选择其他跳板机或移除缺失的网关。
+Choose image	Выбрать изображение	Bild auswählen	Elegir imagen	Choisir une image	选择图片
+Clear recording	Удалить запись	Aufzeichnung löschen	Borrar grabación	Effacer l'enregistrement	清除录制
+Clipboard	Буфер обмена	Zwischenablage	Portapapeles	Presse-papiers	剪贴板
+Clipboard is empty.	Буфер обмена пуст.	Die Zwischenablage ist leer.	El portapapeles está vacío.	Le presse-papiers est vide.	剪贴板为空。
+Clipboard is unavailable.	Буфер обмена недоступен.	Die Zwischenablage ist nicht verfügbar.	El portapapeles no está disponible.	Le presse-papiers est indisponible.	剪贴板不可用。
+Clipboard text is too long.	Слишком длинный текст в буфере обмена.	Der Text in der Zwischenablage ist zu lang.	El texto del portapapeles es demasiado largo.	Le texte du presse-papiers est trop long.	剪贴板文本过长。
+Close a terminal tab before opening another.	Закройте одну из вкладок терминала, чтобы открыть новую.	Schließen Sie einen Terminal-Tab, bevor Sie einen weiteren öffnen.	Cierre una pestaña de terminal antes de abrir otra.	Fermez un onglet de terminal avant d'en ouvrir un autre.	请先关闭一个终端标签页再打开新的标签页。
+Close an SFTP tab before opening another.	Закройте одну из вкладок SFTP, чтобы открыть новую.	Schließen Sie einen SFTP-Tab, bevor Sie einen weiteren öffnen.	Cierre una pestaña SFTP antes de abrir otra.	Fermez un onglet SFTP avant d'en ouvrir un autre.	请先关闭一个 SFTP 标签页再打开新的标签页。
+Close other tabs	Закрыть другие вкладки	Andere Tabs schließen	Cerrar otras pestañas	Fermer les autres onglets	关闭其他标签页
+Close other tabs?	Закрыть другие вкладки?	Andere Tabs schließen?	¿Cerrar las otras pestañas?	Fermer les autres onglets ?	关闭其他标签页？
+Code	Код	Code	Código	Code	代码
+Command expired.	Срок действия команды истёк.	Der Befehl ist abgelaufen.	La orden ha caducado.	La commande a expiré.	命令已过期。
+Could not open browser.	Не удалось открыть браузер.	Der Browser konnte nicht geöffnet werden.	No se pudo abrir el navegador.	Impossible d'ouvrir le navigateur.	无法打开浏览器。
+Could not save the selected file.	Не удалось сохранить выбранный файл.	Die ausgewählte Datei konnte nicht gespeichert werden.	No se pudo guardar el archivo seleccionado.	Impossible d'enregistrer le fichier sélectionné.	无法保存所选文件。
+Could not remove the wallpaper.	Не удалось удалить обои.	Das Hintergrundbild konnte nicht entfernt werden.	No se pudo quitar el fondo.	Impossible de supprimer le fond d'écran.	无法移除壁纸。
+Country	Страна	Land	País	Pays	国家或地区
+Direct	Прямой ввод	Direkt	Directo	Direct	直接输入
+Disconnected	Отключено	Getrennt	Desconectado	Déconnecté	已断开连接
+Enter a host and port.	Укажите хост и порт.	Geben Sie Host und Port ein.	Indique un host y un puerto.	Indiquez un hôte et un port.	请输入主机和端口。
+Enter a name.	Введите имя.	Geben Sie einen Namen ein.	Escriba un nombre.	Saisissez un nom.	请输入名称。
+Entra client ID	Идентификатор клиента Entra	Entra-Client-ID	Id. de cliente de Entra	ID client Entra	Entra 客户端 ID
+Environment	Окружение	Umgebung	Entorno	Environnement	环境
+Export RDP file	Экспорт файла RDP	RDP-Datei exportieren	Exportar archivo RDP	Exporter le fichier RDP	导出 RDP 文件
+Fit to window	По размеру окна	An Fenster anpassen	Ajustar a la ventana	Adapter à la fenêtre	适应窗口
+Host not found.	Хост не найден.	Host nicht gefunden.	No se encontró el host.	Hôte introuvable.	找不到主机。
+Icon	Значок	Symbol	Icono	Icône	图标
+Import RDP file	Импорт файла RDP	RDP-Datei importieren	Importar archivo RDP	Importer un fichier RDP	导入 RDP 文件
+Import SSH config	Импорт конфигурации SSH	SSH-Konfiguration importieren	Importar configuración SSH	Importer une configuration SSH	导入 SSH 配置
+Include in command log	Добавить в журнал команд	In das Befehlsprotokoll aufnehmen	Incluir en el registro de órdenes	Inclure dans le journal des commandes	加入命令日志
+Invalid VNC transport.	Недопустимый режим защиты VNC.	Ungültiger VNC-Transport.	Transporte VNC no válido.	Transport VNC incorrect.	VNC 传输方式无效。
+Invalid path.	Неверный путь.	Ungültiger Pfad.	Ruta no válida.	Chemin incorrect.	路径无效。
+Invalid slot.	Неверный номер ячейки.	Ungültiger Platz.	Posición no válida.	Emplacement incorrect.	位置无效。
+Invalid terminal macro.	Некорректный макрос терминала.	Ungültiges Terminalmakro.	Macro de terminal no válida.	Macro de terminal incorrecte.	终端宏无效。
+Jump Host	Промежуточный хост	Sprunghost	Servidor de salto	Hôte de rebond	跳板机
+Leave blank to keep the current password	Оставьте поле пустым, чтобы сохранить текущий пароль	Leer lassen, um das aktuelle Passwort zu behalten	Deje el campo vacío para conservar la contraseña actual	Laissez vide pour conserver le mot de passe actuel	留空以保留当前密码
+Line height (%)	Высота строки (%)	Zeilenhöhe (%)	Altura de línea (%)	Hauteur de ligne (%)	行高 (%)
+Link target	Куда ведёт ссылка	Linkziel	Destino del enlace	Cible du lien	链接目标
+Mouse	Мышь	Maus	Ratón	Souris	鼠标
+Move	Переместить	Verschieben	Mover	Déplacer	移动
+Move left	Сдвинуть влево	Nach links verschieben	Mover a la izquierda	Déplacer vers la gauche	向左移动
+Move right	Сдвинуть вправо	Nach rechts verschieben	Mover a la derecha	Déplacer vers la droite	向右移动
+Move to position	Переместить на позицию	An Position verschieben	Mover a la posición	Déplacer à la position	移动到指定位置
+No commands recorded.	Нет записанных команд.	Keine Befehle aufgezeichnet.	No hay órdenes grabadas.	Aucune commande enregistrée.	没有录制命令。
+Nothing to undo.	Нечего отменять.	Nichts rückgängig zu machen.	No hay nada que deshacer.	Aucune action à annuler.	没有可撤销的操作。
+Play on remote computer	Воспроизводить на удалённом компьютере	Auf dem Remotecomputer wiedergeben	Reproducir en el equipo remoto	Lire sur l'ordinateur distant	在远程计算机上播放
+Play on this device	Воспроизводить на этом устройстве	Auf diesem Gerät wiedergeben	Reproducir en este dispositivo	Lire sur cet appareil	在此设备上播放
+Ports must be between 1 and 65535.	Допустимые порты: от 1 до 65535.	Ports müssen zwischen 1 und 65535 liegen.	Los puertos deben estar entre 1 y 65535.	Les ports doivent être compris entre 1 et 65535.	端口范围为 1 到 65535。
+RAM	Оперативная память	Arbeitsspeicher	Memoria RAM	Mémoire vive	内存
+RD Gateway	Шлюз RDP	RD-Gateway	Puerta de enlace de Escritorio remoto	Passerelle Bureau à distance	远程桌面网关
+RD Gateway domain	Домен шлюза RDP	RD-Gateway-Domäne	Dominio de la puerta de enlace RDP	Domaine de la passerelle RDP	远程桌面网关域
+RD Gateway password	Пароль шлюза RDP	RD-Gateway-Passwort	Contraseña de la puerta de enlace RDP	Mot de passe de la passerelle RDP	远程桌面网关密码
+RD Gateway username	Имя пользователя шлюза RDP	RD-Gateway-Benutzername	Usuario de la puerta de enlace RDP	Nom d'utilisateur de la passerelle RDP	远程桌面网关用户名
+Reconnect	Переподключиться	Erneut verbinden	Volver a conectar	Se reconnecter	重新连接
+Record commands	Записать команды	Befehle aufzeichnen	Grabar órdenes	Enregistrer les commandes	录制命令
+Record desktop input	Записать ввод на рабочем столе	Desktop-Eingaben aufzeichnen	Grabar entradas del escritorio	Enregistrer les saisies du bureau	录制桌面输入
+Recording	Идёт запись	Aufzeichnung läuft	Grabando	Enregistrement en cours	正在录制
+Relative mouse	Относительное движение мыши	Relative Mausbewegung	Movimiento relativo del ratón	Déplacement relatif de la souris	相对鼠标移动
+RemoteApp program	Программа RemoteApp	RemoteApp-Programm	Programa RemoteApp	Programme RemoteApp	RemoteApp 程序
+Remove image	Удалить изображение	Bild entfernen	Quitar imagen	Supprimer l'image	移除图片
+Replay commands	Повторить команды	Befehle wiederholen	Repetir órdenes	Rejouer les commandes	重放命令
+Replay desktop input	Повторить ввод на рабочем столе	Desktop-Eingaben wiedergeben	Repetir entradas del escritorio	Rejouer les saisies du bureau	重放桌面输入
+Restore the recorded desktop size to replay this macro.	Для повтора макроса верните размер рабочего стола, при котором шла запись.	Stellen Sie für dieses Makro die ursprüngliche Desktopgröße wieder her.	Restaure el tamaño del escritorio de la grabación para repetir la macro.	Rétablissez la taille du bureau lors de l'enregistrement pour rejouer la macro.	请恢复录制时的桌面尺寸以重放此宏。
+Return to an empty shell prompt before enabling command tracking.	Перед включением отслеживания команд вернитесь к пустой командной строке.	Wechseln Sie vor der Befehlsverfolgung zu einer leeren Eingabeaufforderung.	Vuelva a una línea de órdenes vacía antes de activar el seguimiento.	Revenez à une invite vide avant d'activer le suivi des commandes.	启用命令跟踪前，请返回空白命令提示符。
+Rotate split	Изменить направление разделения	Teilung drehen	Girar la división	Changer le sens de la séparation	切换分屏方向
+Run plan	Выполнить план	Plan ausführen	Ejecutar plan	Exécuter le plan	执行计划
+SFTP tabs	Вкладки SFTP	SFTP-Tabs	Pestañas SFTP	Onglets SFTP	SFTP 标签页
+SSH config exceeds 1 MiB.	Размер конфигурации SSH превышает 1 МиБ.	Die SSH-Konfiguration überschreitet 1 MiB.	La configuración SSH supera 1 MiB.	La configuration SSH dépasse 1 Mio.	SSH 配置超过 1 MiB。
+Save folder copy	Сохранить копию папки	Ordnerkopie speichern	Guardar copia de la carpeta	Enregistrer la copie du dossier	保存文件夹副本
+Select RDP or VNC.	Выберите RDP или VNC.	Wählen Sie RDP oder VNC.	Elija RDP o VNC.	Sélectionnez RDP ou VNC.	请选择 RDP 或 VNC。
+Select a directly accessible SSH jump host.	Выберите промежуточный SSH-хост с прямым доступом.	Wählen Sie einen direkt erreichbaren SSH-Sprunghost.	Elija un servidor de salto SSH accesible directamente.	Sélectionnez un hôte de rebond SSH accessible directement.	请选择可直接访问的 SSH 跳板机。
+Select a folder.	Выберите папку.	Wählen Sie einen Ordner.	Seleccione una carpeta.	Sélectionnez un dossier.	请选择文件夹。
+Select a regular file	Выберите обычный файл	Reguläre Datei auswählen	Seleccione un archivo normal	Sélectionnez un fichier ordinaire	选择普通文件
+Select a terminal.	Выберите терминал.	Wählen Sie ein Terminal.	Seleccione una terminal.	Sélectionnez un terminal.	请选择终端。
+Select a unicast address.	Укажите адрес одного узла.	Wählen Sie eine Unicast-Adresse.	Elija una dirección de unidifusión.	Sélectionnez une adresse unicast.	请选择单播地址。
+Select logical monitors for Android.	Для Android выберите логические мониторы.	Wählen Sie für Android logische Monitore.	Elija monitores lógicos para Android.	Choisissez des écrans logiques pour Android.	请为 Android 选择逻辑显示器。
+Select one to six current recovery actions.	Выберите от одного до шести доступных действий восстановления.	Wählen Sie eine bis sechs aktuelle Wiederherstellungsaktionen.	Elija entre una y seis acciones de recuperación vigentes.	Choisissez une à six actions de restauration disponibles.	请选择一到六项有效的恢复操作。
+Send the copied file to the remote desktop?	Отправить скопированный файл на удалённый рабочий стол?	Kopierte Datei an den Remotedesktop senden?	¿Enviar el archivo copiado al escritorio remoto?	Envoyer le fichier copié au bureau distant ?	将复制的文件发送到远程桌面？
+Share a folder copy	Открыть доступ к копии папки	Ordnerkopie freigeben	Compartir una copia de la carpeta	Partager une copie du dossier	共享文件夹副本
+Snippet not found.	Сниппет не найден.	Schnipsel nicht gefunden.	No se encontró el fragmento.	Extrait introuvable.	找不到代码片段。
+Stop input replay	Остановить повтор ввода	Eingabewiedergabe stoppen	Detener la repetición de entradas	Arrêter la lecture des saisies	停止重放输入
+Stop recording	Остановить запись	Aufzeichnung beenden	Detener grabación	Arrêter l'enregistrement	停止录制
+System keyboard	Системная клавиатура	Systemtastatur	Teclado del sistema	Clavier système	系统键盘
+TCP port	Порт TCP	TCP-Port	Puerto TCP	Port TCP	TCP 端口
+Terminal tab not found.	Вкладка терминала не найдена.	Terminal-Tab nicht gefunden.	No se encontró la pestaña de terminal.	Onglet de terminal introuvable.	找不到终端标签页。
+The source server needs SSH key access to the destination and must trust its host key.	Серверу-источнику нужен доступ к получателю по SSH-ключу. Ключ хоста получателя должен быть доверенным на источнике.	Der Quellserver braucht SSH-Schlüsselzugriff auf das Ziel und muss dessen Hostschlüssel vertrauen.	El servidor de origen necesita acceso por clave SSH al destino y debe confiar en su clave de host.	Le serveur source doit accéder à la destination par clé SSH et accepter sa clé d'hôte.	源服务器需要通过 SSH 密钥访问目标服务器，且必须信任目标主机密钥。
+Touch	Сенсорный ввод	Touch-Eingabe	Entrada táctil	Saisie tactile	触控
+Tunnel	Туннель	Tunnel	Túnel	Tunnel	隧道
+Unknown desktop action.	Неизвестное действие с удалённым рабочим столом.	Unbekannte Desktop-Aktion.	Acción de escritorio desconocida.	Action de bureau inconnue.	未知的桌面操作。
+Unknown tab action.	Неизвестное действие с вкладкой.	Unbekannte Tab-Aktion.	Acción de pestaña desconocida.	Action d'onglet inconnue.	未知的标签页操作。
+Local attachments are read-only.	Локальные вложения доступны только для чтения.	Lokale Anhänge sind schreibgeschützt.	Los archivos adjuntos locales son de solo lectura.	Les pièces jointes locales sont en lecture seule.	本地附件为只读。
+Select a UTF-8 text file of at most 1 MiB.	Выберите текстовый файл UTF-8 размером до 1 МиБ.	Wähle eine UTF-8-Textdatei mit höchstens 1 MiB aus.	Selecciona un archivo de texto UTF-8 de hasta 1 MiB.	Choisissez un fichier texte UTF-8 de 1 Mio maximum.	请选择不超过 1 MiB 的 UTF-8 文本文件。

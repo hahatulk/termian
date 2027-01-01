@@ -4,7 +4,7 @@ use crate::{
     viewer::{Input, Output, PasteQueue},
 };
 use anyhow::{bail, ensure, Context, Result};
-use eframe::egui::{Color32, ColorImage};
+use crate::egui::{Color32, ColorImage};
 use std::{
     io,
     pin::Pin,
@@ -20,7 +20,7 @@ use tokio::{
 };
 use tokio_rustls::{
     client::TlsStream,
-    rustls::{pki_types::ServerName, ClientConfig, RootCertStore},
+    rustls::{pki_types::ServerName, ClientConfig},
     TlsConnector,
 };
 use vnc::{PixelFormat, VncClient, VncConnector, VncEncoding, VncEvent, X11Event};
@@ -80,16 +80,14 @@ async fn negotiate(
 async fn tls(stream: TcpStream, host: &str) -> Result<TlsStream<TcpStream>> {
     let name = ServerName::try_from(host.to_owned()).context("Invalid VNC certificate name.")?;
     let config = tokio::task::spawn_blocking(|| {
-        let certs = rustls_native_certs::load_native_certs();
-        let mut roots = RootCertStore::empty();
-        roots.add_parsable_certificates(certs.certs);
+        let roots = crate::tls::roots();
         ensure!(
             !roots.is_empty(),
             "No trusted certificates are available for VNC."
         );
         anyhow::Ok(
             ClientConfig::builder_with_provider(Arc::new(
-                tokio_rustls::rustls::crypto::aws_lc_rs::default_provider(),
+                crate::tls::provider(),
             ))
             .with_safe_default_protocol_versions()?
             .with_root_certificates(roots)

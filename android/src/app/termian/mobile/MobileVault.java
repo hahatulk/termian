@@ -37,7 +37,7 @@ final class MobileVault {
     private LinearLayout rows;
     private ScrollView cardScroll;
     private LinearLayout gridRow;
-    private boolean grid=true;
+    private boolean grid=true, favorites, connected;
     private int columns=1, used=0, sort=0;
     boolean forwarding;
 
@@ -98,7 +98,11 @@ final class MobileVault {
             new LinearLayout.LayoutParams(0,app.dp(48),1));
         actions.addView(app.style.tool("sftp","SFTP",TermianStyle.SURFACE,() -> app.page("sftp")),
             new LinearLayout.LayoutParams(0,app.dp(48),1));
+        actions.addView(app.style.tool("connect",text("Quick Connect"),TermianStyle.SURFACE,
+            () -> new DesktopConnect(app,this).quick(MainActivity.value(quick).trim())),new LinearLayout.LayoutParams(0,app.dp(48),1));
         content.addView(actions);
+        content.addView(app.style.tool("servers",text("Network Diagnostics"),TermianStyle.SURFACE,
+            () -> diagnostics(MainActivity.value(quick).trim())),new LinearLayout.LayoutParams(-1,app.dp(48)));
         LinearLayout results=app.column();
         content.addView(results);
         Runnable update=() -> {
@@ -139,6 +143,62 @@ final class MobileVault {
         watch(quick,update);
         update.run();
         container.addView(scroll,new LinearLayout.LayoutParams(-1,0,1));
+    }
+
+    private void diagnostics(String host) {
+        LinearLayout form=app.column();
+        EditText address=app.field(form,text("Address"),host,InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
+        Spinner mode=spinner(form,text("Check"),new String[]{"DNS",text("Ping"),"TCP"});
+        EditText port=app.field(form,text("TCP port"),"22",InputType.TYPE_CLASS_NUMBER);
+        TextView output=app.label("",14,TermianStyle.TEXT);
+        output.setTextIsSelectable(true);
+        form.addView(output);
+        AlertDialog dialog=new AlertDialog.Builder(app).setTitle(text("Network Diagnostics")).setView(app.scroll(form))
+            .setNegativeButton(text("Close"),null).setPositiveButton(text("Check"),null).show();
+        Button run=dialog.getButton(AlertDialog.BUTTON_POSITIVE);
+        run.setOnClickListener(v -> {
+            String name=MainActivity.value(address).trim();
+            int type=mode.getSelectedItemPosition();
+            if(name.isEmpty()) {address.setError(text("Enter a host address"));return;}
+            int number;
+            try {number=Integer.parseInt(MainActivity.value(port));} catch(NumberFormatException e) {number=0;}
+            if(type==2 && (number<1 || number>65535)) {port.setError(text("Ports must be between 1 and 65535."));return;}
+            final int destination=number;
+            app.allowNetwork(() -> {
+                if(!dialog.isShowing() || app.privacyLocked()) return;
+                output.setText(text("Loading…"));
+                run.setEnabled(false);
+                new Thread(() -> {
+                    String result;
+                    try {
+                        java.net.InetAddress[] addresses=java.net.InetAddress.getAllByName(name);
+                        java.net.InetAddress endpoint=addresses[0];
+                        if(type==0) {
+                            StringBuilder found=new StringBuilder();
+                            for(java.net.InetAddress a:addresses) found.append(a.getHostAddress()).append("\n");
+                            result=found.toString().trim();
+                        } else if(endpoint.isAnyLocalAddress() || endpoint.isMulticastAddress()) {
+                            result=text("Select a unicast address.");
+                        } else {
+                            long start=android.os.SystemClock.elapsedRealtime();
+                            boolean ok;
+                            if(type==1) ok=endpoint.isReachable(2000);
+                            else try(java.net.Socket socket=new java.net.Socket()) {
+                                socket.connect(new java.net.InetSocketAddress(endpoint,destination),2000);
+                                ok=true;
+                            }
+                            long elapsed=android.os.SystemClock.elapsedRealtime()-start;
+                            result=endpoint.getHostAddress()+"\n"+text(ok?"Host replied":"No reply")+" · "+elapsed+" ms";
+                        }
+                    } catch(java.net.UnknownHostException e) {result=text("Could not resolve host");}
+                    catch(java.io.IOException | SecurityException e) {result=e.getMessage();}
+                    String message=result;
+                    app.runOnUiThread(() -> {
+                        if(dialog.isShowing()) {run.setEnabled(true);output.setText(message);}
+                    });
+                }).start();
+            });
+        });
     }
 
     private LinearLayout launcherBlock(LinearLayout parent,String title) {
@@ -223,9 +283,9 @@ final class MobileVault {
     }
 
     void render(LinearLayout container) {
-        data=app.call("vault");
         grid=app.getPreferences(android.content.Context.MODE_PRIVATE).getBoolean("grid:"+section,!showingHosts());
         sort=app.getPreferences(android.content.Context.MODE_PRIVATE).getInt("sort:"+section,0);
+        data=app.call("vault","sort",sort);
         LinearLayout page=app.column();
         page.setFocusableInTouchMode(true);
         container.addView(page,new LinearLayout.LayoutParams(-1,-1));
@@ -248,6 +308,7 @@ final class MobileVault {
             slot.leftMargin=app.dp(12);
             searchRow.addView(button,slot);
         }
+        if(hosts && data.optBoolean("undo")) searchRow.addView(app.button(text("Undo"),() -> app.updateHosts(app.call("undo"))));
         toolbar(page);
         page.addView(searchRow);
         breadcrumbs=null;
@@ -311,14 +372,29 @@ final class MobileVault {
     }
 
     private void viewOptions() {
-        String[] options={text(grid ? "List view" : "Grid view"),text("Sort")};
+        ArrayList<String> filters=new ArrayList<>();
+        filters.add(text(grid ? "List view" : "Grid view"));
+        filters.add(text("Sort"));
+        if(showingHosts()) {
+            filters.add((favorites?"✓  ":"")+text("Favorites"));
+            filters.add((connected?"✓  ":"")+text("Connected"));
+        }
+        String[] options=filters.toArray(new String[0]);
         new AlertDialog.Builder(app).setTitle(text("Filter")).setItems(options,(dialog,index) -> {
             if(index==0) {
                 app.getPreferences(android.content.Context.MODE_PRIVATE).edit().putBoolean("grid:"+section,!grid).apply();
                 refresh();
                 return;
             }
-            String[] order={text("Newest to oldest"),text("Oldest to newest"),text("A to Z"),text("Z to A")};
+            if(index==2 || index==3) {
+                if(index==2) favorites=!favorites;
+                else connected=!connected;
+                refresh();
+                return;
+            }
+            String[] order={text("Newest to oldest"),text("Oldest to newest"),text("A to Z"),text("Z to A"),
+                text("Manual"),text("CPU"),text("RAM"),text("Disk"),text("Address")};
+            if(!showingHosts()) order=java.util.Arrays.copyOf(order,4);
             new AlertDialog.Builder(app).setTitle(text("Sort")).setSingleChoiceItems(order,sort,(d,w) -> {
                 app.getPreferences(android.content.Context.MODE_PRIVATE).edit().putInt("sort:"+section,w).apply();
                 d.dismiss();
@@ -394,8 +470,12 @@ final class MobileVault {
                 if(contains(value(g,"label"),query)) groups.add(value(g,"id"));
             }
         }
-        for(JSONObject h:sorted("hosts")) if(groups.contains(value(h,"groupId")) || contains(h.optString("label"),query) ||
-            contains(h.optString("address"),query) || contains(h.optString("protocol"),query) || contains(joinTags(h.optJSONArray("tags")),query)) matches.add(h);
+        for(JSONObject h:sorted("hosts")) {
+            if(favorites && !h.optBoolean("favorite") || connected && !h.optBoolean("connected")) continue;
+            if(groups.contains(value(h,"groupId")) || contains(h.optString("label"),query) || contains(h.optString("group"),query) ||
+                contains(h.optString("environment"),query) || contains(h.optString("address"),query) || contains(value(h,"user"),query) ||
+                contains(h.optString("protocol"),query) || contains(joinTags(h.optJSONArray("tags")),query)) matches.add(h);
+        }
         return matches;
     }
 
@@ -445,6 +525,7 @@ final class MobileVault {
             JSONObject row=array.optJSONObject(i);
             if(row!=null) records.add(row);
         }
+        if(sort>=4 && (kind.equals("hosts") || kind.equals("groups"))) return records;
         java.util.Comparator<JSONObject> compare;
         if(sort>=2) {
             compare=(left,right) -> value(left,"label").compareToIgnoreCase(value(right,"label"));
@@ -471,14 +552,14 @@ final class MobileVault {
             rows.addView(app.label(data.optString("error"),15,TermianStyle.TEXT));
             return;
         }
-        boolean searching=!filter.trim().isEmpty();
+        boolean searching=!filter.trim().isEmpty() || showingHosts() && (favorites || connected);
         if(breadcrumbs!=null) breadcrumbs.setVisibility(searching ? View.GONE : View.VISIBLE);
         switch(section) {
             case "Hosts":
                 ArrayList<JSONObject> groups=sorted("groups");
                 java.util.Map<String,ArrayList<JSONObject>> byGroup=new java.util.HashMap<>();
                 ArrayList<JSONObject> visible=matchingHosts(filter);
-                serverTitle.setText(text("Servers")+"  "+(searching ? visible.size()+"/" : "")+list("hosts").length());
+                serverTitle.setText(text(favorites?"Favorites":connected?"Connected":"Servers")+"  "+(searching ? visible.size()+"/" : "")+list("hosts").length());
                 for(JSONObject h:visible) {
                     String parent=value(h,"groupId");
                     byGroup.computeIfAbsent(parents.containsKey(parent) ? parent : "",k -> new ArrayList<>()).add(h);
@@ -603,29 +684,34 @@ final class MobileVault {
         detail+=":"+host.optInt("port",22);
         if(desktop) detail=protocol+"  ·  "+detail;
         if(!tag.isEmpty()) detail+="  ·  "+tag;
+        if(!host.optString("environment").isEmpty()) detail=host.optString("environment")+" · "+detail;
+        if(!host.optString("hardware").isEmpty()) detail+=" · "+host.optString("hardware");
         boolean last=app.wide() && list("recent").length()>0 && value(list("recent").optJSONObject(0),"id").equals(value(host,"id"));
         return app.style.connection(host,app.style.hostIcon(host),
             host.optString("label").trim().isEmpty() ? host.optString("address") : host.optString("label"),detail,() -> app.connect(host),menu ? () -> hostMenu(host) : null,last);
     }
 
     private void hostMenu(JSONObject host) {
-        String[] actions=host.optString("protocol").equals("SSH")
-            ? new String[]{text("Connect"),text("Connect with SFTP"),text("Ping"),text("Edit"),text("Duplicate")}
-            : new String[]{text("Ping"),text("Edit"),text("Duplicate")};
+        String[] actions={text("Connect"),text(host.optString("protocol").equals("SSH")?"Connect with SFTP":"Connection settings"),
+            text("Quick Connect"),text("Move"),text("Ping"),text("Edit"),text("Duplicate")};
         new AlertDialog.Builder(app).setTitle(host.optString("label")).setItems(actions,(d,i) -> {
             if (i==actions.length-1) app.updateHosts(app.call("duplicateHost","id",host.optString("id")));
             else if (i==actions.length-2) app.edit(host);
             else if (i==actions.length-3) app.pingHost(host);
             else if (i==0) app.connect(host);
-            else app.openFiles(host);
+            else if(i==2) new DesktopConnect(app,this).quick(host.optString("address"));
+            else if(i==3) move(host,false);
+            else if(host.optString("protocol").equals("SSH")) app.openFiles(host);
+            else new DesktopConnect(app,this).show(host,host.optString("protocol"),"");
         }).show();
     }
 
     private void addRecord() {
         switch(section) {
-            case "Hosts": new AlertDialog.Builder(app).setTitle(text("New")).setItems(new String[]{text("Host"),text("Group")},(d,i) -> {
+            case "Hosts": new AlertDialog.Builder(app).setTitle(text("New")).setItems(new String[]{text("Host"),text("Group"),text("Import SSH config")},(d,i) -> {
                 if (i==0) app.edit(null);
-                else groupEditor(null);
+                else if(i==1) groupEditor(null);
+                else app.importSsh();
             }).show(); break;
             case "Keychain": new AlertDialog.Builder(app).setTitle(text("New")).setItems(new String[]{text("Key"),text("Identity")},(d,i) -> {
                 if (i==0) keyEditor(null);
@@ -767,11 +853,41 @@ final class MobileVault {
         });
     }
 
+    private void move(JSONObject row,boolean folder) {
+        LinearLayout form=app.column();
+        String id=value(row,"id");
+        Spinner parent=pick(form,text("Parent group"),list("groups"),value(row,folder?"parent":"groupId"));
+        LinearLayout positions=app.column();
+        form.addView(positions);
+        Spinner[] order={null};
+        Runnable update=() -> {
+            positions.removeAllViews();
+            JSONArray siblings=new JSONArray();
+            JSONArray all=list(folder?"groups":"hosts");
+            for(int i=0;i<all.length();i++) {
+                JSONObject other=all.optJSONObject(i);
+                if(!id.equals(value(other,"id")) && choice(parent).equals(value(other,folder?"parent":"groupId"))) siblings.put(other);
+            }
+            order[0]=pick(positions,text("Move to position"),siblings,"");
+        };
+        update.run();
+        parent.setOnItemSelectedListener(new android.widget.AdapterView.OnItemSelectedListener() {
+            public void onItemSelected(android.widget.AdapterView<?> p,View v,int i,long item) { update.run(); }
+            public void onNothingSelected(android.widget.AdapterView<?> p) {}
+        });
+        editor(text("Move"),form,null,"",() -> {
+            JSONObject result=app.call("moveItem","id",id,"folder",folder,"parent",choice(parent),"target",choice(order[0]));
+            if(!result.has("error")) app.getPreferences(android.content.Context.MODE_PRIVATE).edit().putInt("sort:Hosts",4).apply();
+            return result;
+        });
+    }
+
     private void groupEditor(JSONObject row) {
         LinearLayout form=app.column();
         EditText label=field(form,text("Label"),value(row,"label"),false);
         Spinner parent=pick(form,text("Parent group"),list("groups"),row==null?group:value(row,"parent"));
         String id=value(row,"id");
+        if(row!=null) form.addView(app.button(text("Move"),() -> move(row,true)));
         editor(text("Group"),form,"deleteGroup",id,() -> app.call("saveGroup","id",id,"label",MainActivity.value(label),"parent",choice(parent)));
     }
 

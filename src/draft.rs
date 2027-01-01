@@ -106,7 +106,7 @@ impl Draft {
         );
         let backup = self.folder.join(format!("backup-{}", uuid::Uuid::new_v4()));
         std::fs::copy(&original, &backup)?;
-        std::fs::File::open(&backup)?.sync_all()?;
+        std::fs::OpenOptions::new().write(true).open(&backup)?.sync_all()?;
         if let Err(e) = save(&mut file, snapshot.path()).await {
             save(&mut file, &backup).await.map_err(|restore| {
                 anyhow::anyhow!("Upload failed: {e}. Restore failed: {restore}. Local backup retained.")

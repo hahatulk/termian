@@ -1,3 +1,5 @@
+#[cfg(target_os = "android")]
+use rand10 as rand;
 use std::{
     fmt, io,
     net::{IpAddr, Ipv4Addr},
@@ -346,6 +348,7 @@ impl EntraDirectConfig {
 }
 
 pub(crate) async fn sign_in(
+    #[cfg(target_os = "android")] out: &crate::viewer::Output,
     client_id: &str,
     host: &str,
     port: u16,
@@ -382,7 +385,10 @@ pub(crate) async fn sign_in(
     target
         .validate_authorization_url(&url, &state)
         .map_err(|_| anyhow!("Invalid Entra authorization URL"))?;
+    #[cfg(not(target_os = "android"))]
     open::that(url.as_str())?;
+    #[cfg(target_os = "android")]
+    out.open_browser(url.into());
     let (_cancel, rx) = oneshot::channel();
     let code = listener
         .wait(&state, Instant::now() + Duration::from_secs(300), rx)
