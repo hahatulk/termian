@@ -8,8 +8,9 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use chrono::Local;
+use crate::ui::appearance::rgb;
 use gpui::{
-    div, prelude::*, px, rgb, size, App, Bounds, Context, FocusHandle, FontWeight, KeyDownEvent, Window, WindowBounds,
+    div, prelude::*, px, size, App, Bounds, Context, FocusHandle, FontWeight, KeyDownEvent, Window, WindowBounds,
     WindowHandle, WindowOptions, TitlebarOptions,
 };
 use termian_native::file_access::{self, Folder, Status};
@@ -93,7 +94,7 @@ impl Render for FileAccessWindow {
                 .gap(px(10.))
                 .px(px(12.))
                 .py(px(10.))
-                .rounded(px(8.))
+                .rounded(px(16.))
                 .border_1()
                 .border_color(rgb(theme::INPUT))
                 .bg(rgb(theme::SURFACE))
@@ -120,9 +121,9 @@ impl Render for FileAccessWindow {
             .overflow_y_scroll()
             .bg(rgb(theme::BACKGROUND))
             .text_color(rgb(theme::TEXT))
-            .px(px(24.))
+            .px(px(16.))
             .pt(px(if cfg!(target_os = "macos") { 40. } else { 22. }))
-            .pb(px(22.))
+            .pb(px(12.))
             .child(div().text_size(px(17.)).font_weight(FontWeight::SEMIBOLD).child(tr("Доступ к файлам")))
             .child(div().mt(px(6.)).mb(px(14.)).text_size(px(12.)).line_height(px(18.)).text_color(rgb(MUTED)).child(
                 "Панель Local в SFTP работает с файлами этого Mac. macOS один раз спрашивает разрешение на Рабочий стол, Документы и Загрузки. Если доступ был отклонён, включите termian в Системные настройки → Конфиденциальность и безопасность → Файлы и папки. Статус ниже обновляется автоматически.",

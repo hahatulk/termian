@@ -1,16 +1,9 @@
 mod devin;
 mod login;
 
-use super::{json, request, response, response_bytes, send, stream_reply, tr, Provider, Value};
+use super::{early, invalid, json, request, response, response_bytes, send, stream_reply, tr, Delta, Efforts, ModelList, Provider, Reasoning, Value};
 pub use login::{Account, Login};
 use uuid::Uuid;
-
-fn invalid() -> String {
-    tr("Invalid model response").into()
-}
-fn early() -> String {
-    tr("The response ended early. Send the message again.").into()
-}
 
 fn post(url: &str, key: &str) -> Result<reqwest::RequestBuilder, String> {
     request(Provider::Compatible, url, key, reqwest::Method::POST, &[])
@@ -114,10 +107,11 @@ fn claude(
     .header("anthropic-beta", "oauth-2025-04-20"))
 }
 
-pub(super) async fn models(provider: Provider, key: &str) -> Result<Vec<String>, String> {
+pub(super) async fn models(provider: Provider, key: &str) -> Result<ModelList, String> {
     if key.is_empty() {
         return Err(tr("Log in").into());
     }
+    let mut efforts = Efforts::default();
     let mut ids: Vec<String> = match provider {
         Provider::Codex | Provider::Claude => {
             let req = if provider == Provider::Codex {
@@ -131,8 +125,11 @@ pub(super) async fn models(provider: Provider, key: &str) -> Result<Vec<String>,
                 .and_then(Value::as_array)
                 .ok_or_else(invalid)?
                 .iter()
-                .filter_map(|m| m["slug"].as_str().or_else(|| m["id"].as_str()))
-                .map(str::to_owned)
+                .filter_map(|m| {
+                    let id = m["slug"].as_str().or_else(|| m["id"].as_str())?;
+                    efforts.record(provider, id, m);
+                    Some(id.to_owned())
+                })
                 .collect()
         }
         Provider::Antigravity => {
@@ -168,7 +165,7 @@ pub(super) async fn models(provider: Provider, key: &str) -> Result<Vec<String>,
     ids.retain(|id| provider.accepts_model(id));
     ids.sort_unstable();
     ids.dedup();
-    Ok(ids)
+    Ok(ModelList { ids, efforts })
 }
 
 pub(super) async fn ask(
@@ -176,14 +173,15 @@ pub(super) async fn ask(
     key: &str,
     model: &str,
     messages: &[Value],
-    on_text: impl FnMut(&str),
+    reasoning: Reasoning,
+    on_delta: impl FnMut(Delta),
 ) -> Result<String, String> {
     if key.trim().is_empty() {
         return Err(tr("Log in").into());
     }
     let system = &messages[0]["content"];
     let history = &messages[1..];
-    let (req, body) = match provider {
+    let (req, mut body) = match provider {
         Provider::Codex => {
             let session = Uuid::new_v4().to_string();
             let req = codex(key, reqwest::Method::POST, "responses")?
@@ -197,11 +195,7 @@ pub(super) async fn ask(
         }
         Provider::Claude => {
             let req = claude(key, reqwest::Method::POST, "messages")?.query(&[("beta", "true")]);
-            let body = json!({"model":model,"system":system,"messages":history,"max_tokens":8192});
-            return super::provider_text(
-                Provider::Anthropic,
-                &response(send(req.json(&body)).await?).await?,
-            );
+            (req, json!({"model":model,"stream":true,"system":system,"messages":history,"max_tokens":8192}))
         }
         Provider::Ultra => {
             let input: Vec<_> = history
@@ -237,70 +231,14 @@ pub(super) async fn ask(
             "systemInstruction":{"role":"user","parts":[{"text":system}]},"generationConfig":{"maxOutputTokens":8192}}}),
             )
         }
-        Provider::Devin => return devin::ask(key, model, messages).await,
+        Provider::Devin => return devin::ask(key, model, messages, on_delta).await,
         _ => return Err(invalid()),
     };
+    reasoning.apply(provider, model, &mut body);
     stream_reply(
         provider,
         send(req.header("accept", "text/event-stream").json(&body)).await?,
-        on_text,
+        on_delta,
     )
     .await
-}
-
-pub(super) fn event(provider: Provider, event: &Value, text: &mut String) -> Result<bool, String> {
-    if !event["error"].is_null() {
-        return Err(invalid());
-    }
-    match provider {
-        Provider::Codex => match event["type"].as_str() {
-            Some("response.output_text.delta") => {
-                text.push_str(event["delta"].as_str().ok_or_else(invalid)?)
-            }
-            Some("response.completed")
-                if event["response"].is_object()
-                    && event["response"]["error"].is_null()
-                    && (event["response"]["status"].is_null()
-                        || event["response"]["status"] == "completed") =>
-            {
-                return Ok(true)
-            }
-            Some("response.completed" | "response.failed" | "response.incomplete" | "error") => {
-                return Err(early())
-            }
-            _ => {}
-        },
-        Provider::Ultra => match event["event_type"].as_str() {
-            Some("step.delta") if event["delta"]["type"] == "text" => {
-                text.push_str(event["delta"]["text"].as_str().ok_or_else(invalid)?)
-            }
-            Some("interaction.completed") if event["interaction"]["status"] == "completed" => {
-                return Ok(true)
-            }
-            Some("interaction.completed" | "error") => return Err(early()),
-            _ => {}
-        },
-        Provider::Antigravity => {
-            let response = event.get("response").unwrap_or(event);
-            let candidate = &response["candidates"][0];
-            if let Some(parts) = candidate["content"]["parts"].as_array() {
-                for part in parts {
-                    if part["thought"] != true {
-                        if let Some(delta) = part["text"].as_str() {
-                            text.push_str(delta)
-                        }
-                    }
-                }
-            }
-            if let Some(reason) = candidate["finishReason"].as_str() {
-                return if reason == "STOP" {
-                    Ok(true)
-                } else {
-                    Err(early())
-                };
-            }
-        }
-        _ => return Err(invalid()),
-    }
-    Ok(false)
 }

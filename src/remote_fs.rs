@@ -19,7 +19,7 @@ use tokio::sync::Mutex;
 
 use crate::files::{join, parse_owner, Entry};
 use crate::login::{Answer, LoginEvent, Stage};
-use crate::session::{connect_with_username, EventPrompter, Prompter, SshTarget};
+use crate::session::{ EventPrompter, Prompter, SshTarget};
 use crate::transfer::{self, Control, Direction, Fs, Job, TransferEvent};
 
 pub type TransferId = u64;
@@ -59,12 +59,13 @@ impl Attachment {
             Command::Work(item) => Some(item),
             Command::Answer(_) => None,
         }));
-        let result = serve(handle, String::new(), work, self.events.clone(), None).await;
+        let result = serve(handle,Arc::default(), String::new(), work, self.events.clone(), None).await;
         let _ = self.events.unbounded_send(RemoteEvent::Closed(result.err()));
     }
 }
 
 enum Work {
+    Channel(crate::session::ChannelTask),
     Explorer(explorer::Task, std::path::PathBuf),
     Editor { path: String, req: crate::editor_file::Request, reply: futures::channel::oneshot::Sender<crate::editor_file::Reply> },
     List(String),
@@ -88,6 +89,12 @@ pub struct RemoteFs {
 }
 
 impl RemoteFs {
+    pub fn channels(&self) -> crate::session::Channels {
+        let commands = self.commands.clone();
+        crate::session::Channels::new(move |task| {
+            let _ = commands.unbounded_send(Command::Work(Work::Channel(task)));
+        })
+    }
     pub(crate) fn attached() -> (Self, Attachment) {
         let (commands, rx) = unbounded();
         let (tx, events) = unbounded();
@@ -224,12 +231,14 @@ async fn run(
         answers,
         picked: None,
     }));
-    let (handle, username) = connect_with_username(&target, prompter.clone()).await?;
-    serve(Arc::new(handle), username, work, events, Some(prompter)).await
+    let state = Arc::default();
+    let (handle, username) = crate::session::open(&target, prompter.clone(), None, Arc::clone(&state)).await?;
+    serve(Arc::new(handle), state, username, work, events, Some(prompter)).await
 }
 
 async fn serve(
     handle: Arc<russh::client::Handle<crate::session::Verifier>>,
+    state: Arc<crate::session::ServerState>,
     username: String,
     mut work: impl futures::Stream<Item = Work> + Unpin,
     events: UnboundedSender<RemoteEvent>,
@@ -243,8 +252,16 @@ async fn serve(
     if let Some(prompter) = prompter { prompter.lock().await.event(LoginEvent::Stage(Stage::Ready)); }
     let _ = events.unbounded_send(RemoteEvent::Connected { home, username });
 
-    while let Some(item) = work.next().await {
+    let mut timer = tokio::time::interval(std::time::Duration::from_secs(2));
+    loop {
+        let item = tokio::select! {
+            item=work.next()=>match item{Some(item)=>item,None=>break},
+            _=timer.tick()=>{if handle.is_closed(){return Err("SFTP connection closed".into())}continue}
+        };
         match item {
+            Work::Channel(task) => {
+                tokio::spawn(task(handle.clone(), state.clone()));
+            }
             Work::Explorer(task, temp) => {
                 let handle = handle.clone();
                 tokio::spawn(async move { task.run(&handle, &temp).await });
@@ -366,6 +383,7 @@ async fn directory_entries(sftp: &SftpSession, path: &str, include_special: bool
             meta.is_dir()
         };
         entries.push(Entry {
+            link_target: if is_link { sftp.read_link(join(path, &name)).await.ok() } else { None },
             name,
             is_dir,
             is_link,

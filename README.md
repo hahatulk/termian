@@ -17,23 +17,65 @@ Linux needs a running Secret Service provider to open the Vault. If FUSE is unav
 
 ## Connect to your first host
 
-1. Open **Vaults > Hosts** and add an SSH host.
-2. Enter the server address, username and password or SSH key. Save the host.
-3. Select the host to connect. Before trusting a new host key, compare its fingerprint with the one from your server administrator.
+1. Open **Servers** and select **New Host**. On Android, tap **+** and choose **Host**.
+2. Enter the server address, username and password or SSH key. The desktop editor saves changes automatically. On Android, tap **Save**.
+3. In the desktop list, double-click the host or select it and click **SSH** in the details panel. In grid view, in narrow windows and on Android, select the host once. Before trusting a new host key, compare its fingerprint with the one from your server administrator.
 4. Run `pwd` to check the remote working directory.
 
-On desktop, **Import SSH Config** imports named `Host` entries. Review the imported settings before connecting. The importer rejects `Include`, `Match` and `ProxyCommand`.
+Use the path above the host cards to return to a parent group or **All hosts**. On Android, search by name, address or group. Tap the filter beside the search field to sort servers or switch views. Tap a group to open its subgroups or fold its server list. Long-press a group or server for actions.
+
+On desktop, use `Tab` and `Shift+Tab` to move between controls. A thin outline shows which control has keyboard focus.
+
+On desktop, click the dot at the bottom right of a host icon to check reachability. Green means the host replied or its local SSH port accepted a connection. Red means the check failed. The flag at the bottom left comes from a local IP database. On Android, choose **Ping** from the host menu to resolve a hostname. A flag can appear even if the host blocks ping. Private addresses have no flag.
+
+On desktop, **Import** in the Servers toolbar reads named `Host` entries from an SSH config file. Review the imported settings before connecting. The importer rejects `Include`, `Match` and `ProxyCommand`.
+
+### Organize hosts
+
+On desktop, click the bookmark on a card to add a favorite. **Favorites** and **Connected** can be combined with a group name or tags. Drag a host onto a folder to move it. Drop it on another host to set the order. Drag a folder onto another folder to nest it, or onto its handle to reorder it. Press Ctrl+Z within 12 seconds to undo a move, rename, tag change or deletion after closing the editor.
+
+Host Details lets you set the environment, hardware, icon and country. Select a saved **Jump Host** to use that server's SSH credentials. Enable **Resume via tmux** before connecting if the server has tmux and you want to return to a running task after a network interruption.
+
+Right-click a host to choose a protocol and port for one connection. Telnet and Raw TCP send unencrypted traffic. RDP and VNC open in tabs. Choose **Separate window** to combine multiple RDP sessions in a grid or record input.
+
+In an RDP tab, open **File transfer** to upload a file or share a folder with read/write access. Select **USB devices** to connect or disconnect a device. These controls appear above the remote desktop when the session starts.
+
+RDP tabs start in **Direct** mode. Windows receives key presses, repeats and releases and uses its own keyboard layout. Select **Mac** on macOS or **Local** on other systems to type with your local layout. Switch modes on the toolbar or, in a narrow tab, under **Keyboard**.
+
+In RDP or VNC, click the target field and select **Paste text** on the toolbar. In a narrow tab, use the clipboard icon or open **Keyboard** and select **Paste text**. Termian types up to 64 KiB from your local clipboard, even when clipboard sharing is off. Each line break presses Enter. Wait for Termian to finish typing before you press another key. The on-screen keyboard opens below the desktop, which shrinks to fit.
+
+Click **Full screen** at the right of the toolbar or press Ctrl+Alt+Enter. The toolbar stays above the remote desktop in full screen. Click the remote desktop to send Ctrl+C, Ctrl+V or Alt+Tab. On macOS, Command+C and Command+V work too. Turn on **Share clipboard** to copy between computers. If the local system intercepts Alt+Tab, click **Alt+Tab** on the toolbar. **Keyboard** also has buttons for these shortcuts and Ctrl+Alt+Del.
+
+### Use the terminal
+
+Right-click a tab to pin it. Drag a tab onto another tab to reorder it, or onto a terminal pane to split the workspace. Middle-click closes a tab. Select **Restore SSH** within three seconds to reopen a live SSH tab.
+
+On desktop, select **Output** below the terminal to open the side panel, **Snippets** for saved scripts or **Commands** for shell history. The session header has controls for splitting the terminal, switching to full screen and opening the tab menu. Click the three dots at the top left to open the application menu.
+
+On desktop, click a command suggestion to complete the line, then press Enter to run it. Tab goes to the shell even when suggestions are visible.
+
+Drag the left edge of the terminal side panel to resize it. Click the **×** at the top right of any panel tab to close the panel and return keyboard focus to the terminal. In **Output**, check bytes sent and received, adjust line height or switch autocomplete on or off. With shell integration enabled, choose **1**, **3**, **5** or **10** under **Copy output** to copy the output of that many recent commands. In **Snippets**, right-click a snippet and choose a quick action slot. Right-click the slot in **Output** to clear it.
+
+Use Ctrl or Command with `+`, `-` and `0` to zoom or reset the current terminal. Check the preview before pasting multiple lines.
+
+Open **Settings > Terminal** to change line height or appearance. Select a light or dark interface, edit HEX colors, set brightness, saturation and panel transparency, or choose separate PNG or JPEG wallpapers for the interface and terminal. You can adjust wallpaper intensity and blur, use compact rows and disable animations. Android also has a system theme.
 
 ### Work with remote files
 
-Open **SSH Explorer** from the terminal toolbar. Select **Follow terminal directory** to track folder changes when shell integration is active.
+Select **SFTP** in the desktop SSH session toolbar or **SSH Explorer** in the Android terminal toolbar. On desktop, drag the panel edge to resize it, switch sides or open **Local files**. On Android at 720 dp or wider, SSH Explorer opens beside the terminal. Select **Follow terminal directory** to track folder changes when shell integration is active.
 
 - On desktop, double-click a file to edit it. Right-click for actions. Hold Ctrl or Command to select several items. Drag files or folders onto the panel to upload them.
 - On Android, tap a file to preview it. Long-press to start a selection, tap more items, then open the three-dot menu. Choose **Edit** or **Edit in another app**. After editing a local copy, return to Termian, review the text and tap **Save** to upload it.
 
 The editor accepts UTF-8 files up to 1 MiB. The file menu lets you copy or move items within the connection, change permissions, create hard links, search folders, check disk usage and save local backups. Archive operations use temporary local storage. You can create ZIP and TAR.GZ archives and extract ZIP, TAR, TAR.GZ, TAR.XZ and TAR.BZ2 files into new folders.
 
-For a separate two-panel transfer view on desktop, open **SFTP**. For other protocols, open **New Tab > File Clients**. Install OpenSSH `scp` for SCP, `rclone` for FTP, FTPS, SMB and S3, or `nfs-ls` and `nfs-cp` for NFS.
+Open **SFTP** in the desktop sidebar and use **+ SFTP** for independent tabs. You can create files and symbolic links, inspect link targets, and copy or cut files to paste in another directory on the same connection. Check the upload warning for folders and files that might contain credentials.
+
+For **Direct SSH copy**, connect both panels to servers and select regular files. The source must already have SSH key access to the destination and trust its host key. File data goes directly between the servers. Copying stops at an existing target or a checksum mismatch. The ordinary copy action uses local temporary storage.
+
+Opening a remote file in an external desktop editor keeps a local draft beside the Vault in `file-drafts`. Open the same file again to resume. Termian checks write access and compares the remote file with the original before uploading. It saves a local backup and verifies the uploaded bytes. Drafts and backups are ordinary files outside the encrypted Vault.
+
+For other protocols, open **New Tab > File Clients**. Install OpenSSH `scp` for SCP, `rclone` for FTP, FTPS, SMB and S3, or `nfs-ls` and `nfs-cp` for NFS.
 
 ### Configure Vault sync
 
@@ -41,29 +83,61 @@ For a separate two-panel transfer view on desktop, open **SFTP**. For other prot
 2. In **Settings > Account**, enter its URL, access token and encryption password. Use the same values on each device.
 3. To pause sync for every Vault on this device, turn off **Enable server sync**. Turn it back on to reuse the saved credentials and hourly sync preference.
 
-The Sync action appears only when the server is configured and sync is enabled. On Android, open the navigation drawer and tap the current Vault name to choose a local or remote Vault.
+On desktop, the Sync action appears when the server is configured and sync is enabled. On an Android phone, tap **Sync** below the server list to set up a server, resume sync or check changes. To switch Vaults, select the current Vault name in the desktop Servers toolbar or open the menu at the top left on Android and select the Vault name.
+
+### Ask the AI assistant
+
+On desktop, select a live terminal, SFTP, RDP or VNC session, then click **Assistant** in the top bar. The button is disabled on tabs without an active connection. The chat opens on the right. Drag its left edge to resize it. Enable the assistant for the session. Use the sliders icon to choose a provider and sign in or enter an API key. Click the model name below the message field to search the provider's list or enter a model ID. Use the arrow keys and Enter to select a model. Esc closes the menu.
+
+Termian remembers the last provider, model and Effort level for each Vault on this device. Enter API keys again in a new session. Each terminal pane has its own chats and drafts.
+
+Use **+** beside the message to attach files, add terminal output or open server tools. Press Enter or click the up arrow to send the message immediately. Shift+Enter starts a new line. While a reply streams, you can type the next message or click the stop button. If you scroll up, the down arrow returns to the latest reply. Use the compose icon in the header to start another chat.
+
+Termian saves completed conversations in encrypted files on this device, including sent attachments and shared command output. After restarting, reconnect to the host, enable the assistant and select **Continue chat**. Click the chat title to search the history for this connection, switch chats or turn off **Autosave this chat**. **Clear chat** clears the open conversation. Use the trash icon in the history to delete a saved chat.
+
+On Android, open the menu at the top left and select **AI assistant**. Enable the assistant for this session and choose **API** to set the provider and model. On Android, you can ask a question without opening a connection.
+
+For models that support **Effort**, select a level next to the model name or leave it on **Auto**. You can check the level before sending. The reply appears as it arrives. If the provider sends a reasoning summary, tap the timer to expand it. Termian keeps the summary out of saved chats and subsequent requests.
+
+In an SSH session, **Collect summary** reads Linux metrics, container and service counts, error counts and project types. Choose what to include. Check your message and attachments for secrets before sending. On Android, **Review request** shows the masked conversation and attachments before you select **Send message**.
+
+On desktop, the assistant formats Markdown when a reply finishes. Scroll wide tables sideways. Use the copy icon on a code block to copy the code, or the one below a reply to copy the full answer.
+
+In a desktop terminal, each reply can propose up to five commands in an ordered checklist. Use the pencil to edit the next command, then choose **Run** or **Skip**. Proposals expire after five minutes. **Run** needs an empty prompt with shell integration. In **Commands** mode over SSH, choose **Review command** and then **Run**. Each command in this mode runs in a separate SSH channel.
+
+Expand **Output** to check the exit code and masked output. Termian keeps the first 16 KiB per command from the current shell. Separate SSH channels report stdout and stderr. Each result starts checked, even if the command failed. Uncheck any results you want to exclude. After the last step, **Send log** sends the checked results in order as one message. Your draft and attachments stay in the composer. If the request fails or you cancel it, you can retry with the same log.
+
+In **Diagnostics**, check the risk and rollback instructions before selecting up to six recovery steps. Review the plan before running it. Termian rechecks each target and stops on failure. Compare the summaries before and after recovery. On desktop, **Review with AI** puts the results in the message field. Edit the text before sending.
+
+On desktop, **MCP** lets you copy the selected summary or share it for 15 minutes. To read it from a local MCP client, configure the desktop executable as a stdio server with the argument `--mcp-server`. Its only tool is `termian_snapshot`. **Revoke access** deletes the shared file.
 
 ### Other tools
 
-- On desktop, split terminal tabs, set up port forwarding, record command macros or open **New Tab > Network Diagnostics**.
-- For RDP or VNC, choose the protocol in the host editor. Android can edit these hosts. Connect from the desktop viewer. Check an unfamiliar RDP certificate fingerprint with the administrator before accepting it.
-- To use the optional AI assistant, open **AI** in a terminal and select a provider and model. Review the masked message and attachments for secrets before sending. Check suggested commands before running them on the connected host.
+- On desktop, open **Tunnels** to set up port forwarding over a matching open SSH or SFTP connection. The terminal panel can start Chrome or Edge with a temporary profile through SOCKS5. Remote Firefox needs Linux, Xpra HTML5 and SSH socket forwarding. Open **New Tab > Network Diagnostics** to check connectivity. You can split terminal tabs and record command macros. The terminal status bar has shortcuts to **Snippets** and **Shell history**.
+- For RDP or VNC, choose the protocol in the host editor. Android can edit these hosts. Check an unfamiliar RDP certificate fingerprint with the administrator before accepting it.
 
 See the [project specification](spec.md) for protocol limits, storage formats and security settings.
 
 ## Screenshots
 
+The hosts, files and command output are fictional. The RDP tab shows a simulated Windows desktop. Select a screenshot to view it at full size.
+
 <table>
   <tr>
-    <td align="center"><a href="https://github.com/user-attachments/assets/4d2edd91-a4ea-47c8-a944-ab96992bca8e"><img src="https://github.com/user-attachments/assets/4d2edd91-a4ea-47c8-a944-ab96992bca8e" alt="Terminal" width="400"></a><br>Terminal</td>
-    <td align="center"><a href="https://github.com/user-attachments/assets/bf0001af-9abf-4fce-95f3-3d3bd9c47117"><img src="https://github.com/user-attachments/assets/bf0001af-9abf-4fce-95f3-3d3bd9c47117" alt="Vault and host editor" width="400"></a><br>Vault and host editor</td>
+    <td align="center"><a href="assets/screenshots/servers.webp"><img src="assets/screenshots/servers.webp" alt="Production and staging hosts in the Vault" width="420"></a><br>Servers</td>
+    <td align="center"><a href="assets/screenshots/host-editor.webp"><img src="assets/screenshots/host-editor.webp" alt="SSH host settings with address, port and credentials" width="420"></a><br>Host Details</td>
   </tr>
   <tr>
-    <td align="center"><a href="https://github.com/user-attachments/assets/c30cb794-2966-485e-a2a1-67dbfa10b30c"><img src="https://github.com/user-attachments/assets/c30cb794-2966-485e-a2a1-67dbfa10b30c" alt="Sync settings" width="400"></a><br>Sync settings</td>
-    <td align="center"><a href="https://github.com/user-attachments/assets/835bfa61-1e41-4c76-b017-0724b1a12ee9"><img src="https://github.com/user-attachments/assets/835bfa61-1e41-4c76-b017-0724b1a12ee9" alt="Server panel" width="300"></a><br>Server panel</td>
+    <td align="center"><a href="assets/screenshots/terminal.webp"><img src="assets/screenshots/terminal.webp" alt="Two SSH sessions side by side" width="420"></a><br>Split terminal</td>
+    <td align="center"><a href="assets/screenshots/panel.webp"><img src="assets/screenshots/panel.webp" alt="Terminal output with search and quick actions" width="420"></a><br>Terminal side panel</td>
   </tr>
   <tr>
-    <td align="center" colspan="2"><a href="https://github.com/user-attachments/assets/de8ee1d1-95ec-4f90-a13a-d6150da6936f"><img src="https://github.com/user-attachments/assets/de8ee1d1-95ec-4f90-a13a-d6150da6936f" alt="Update channels" width="400"></a><br>Update channels</td>
+    <td align="center"><a href="assets/screenshots/rdp.webp"><img src="assets/screenshots/rdp.webp" alt="RDP tab with the keyboard controls above a simulated Windows desktop" width="420"></a><br>RDP</td>
+    <td align="center"><a href="assets/screenshots/sftp.webp"><img src="assets/screenshots/sftp.webp" alt="Local files on the left and remote files with permissions on the right" width="420"></a><br>SFTP</td>
+  </tr>
+  <tr>
+    <td align="center"><a href="assets/screenshots/sync.webp"><img src="assets/screenshots/sync.webp" alt="Server sync and session log settings" width="420"></a><br>Sync settings</td>
+    <td align="center"><a href="assets/screenshots/updates.webp"><img src="assets/screenshots/updates.webp" alt="Release channel and automatic update settings" width="420"></a><br>Update channels</td>
   </tr>
 </table>
 
@@ -115,3 +189,5 @@ Search [GitHub Issues](https://github.com/hahatulk/termian/issues) or open an is
 ## License
 
 [MIT](LICENSE)
+
+The country flags use [flag-icons](assets/country/FlagIcons-LICENSE.txt). The IP ranges come from [ip-location-db](https://github.com/sapics/ip-location-db) (`server-country`, PDDL).

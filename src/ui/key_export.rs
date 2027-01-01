@@ -8,7 +8,8 @@ use termian_native::language::text as tr;
 use std::time::Duration;
 
 use futures::StreamExt;
-use gpui::{div, prelude::*, px, rgb, svg, AnyElement, Context, Div, FontWeight, KeyDownEvent, SharedString, Window};
+use crate::ui::appearance::rgb;
+use gpui::{div, prelude::*, px, svg, AnyElement, Context, Div, FontWeight, KeyDownEvent, SharedString, Window};
 use termian_native::key_export::{self, ExportEvent, KeyExport};
 use termian_native::login::{Answer, HostKeyDecision, LoginEvent, LoginState};
 use termian_native::session::{SshOptions, SshTarget};
@@ -75,7 +76,7 @@ impl Shell {
         let script = key_export::prepare(&form.script, &form.location, &form.filename, &key.label, &public_key);
         let mut target = SshTarget::for_host(host, &self.vault);
         target.known_hosts = self.store.known_hosts_path();
-        target.options = SshOptions { route: target.options.route, ..SshOptions::from_vault(&self.vault) };
+        target.options = SshOptions { gateway:target.options.gateway, route: target.options.route, ..SshOptions::from_vault(&self.vault) };
         let mut export = KeyExport::start(target, script);
         form.generation += 1;
         let generation = form.generation;
@@ -229,18 +230,19 @@ impl Shell {
             .flex()
             .items_center()
             .gap_3()
-            .rounded_lg()
+            .rounded(px(18.))
             .bg(rgb(theme::SURFACE))
-            .child(svg().path(icon("keychain")).size(px(20.)).text_color(rgb(theme::TEXT_MUTED)))
+            .child(super::hosts::colored_icon("keychain", 20.))
             .child(div().flex().flex_col().child(div().text_sm().text_color(rgb(theme::TEXT)).child(key.label.clone())).child(div().text_xs().text_color(rgb(theme::TEXT_MUTED)).child(termian_native::ui_format!("Type {}", "Тип {}", key.kind))));
 
         let body = match &public_key {
-            Err(error) => div().flex().flex_col().gap(px(10.)).p(px(15.)).rounded_lg().border_1().border_color(rgb(theme::ERROR)).child(div().text_sm().text_color(rgb(theme::ERROR)).child(error.clone())).child(key_row),
+            Err(error) => div().flex().flex_col().gap(px(10.)).p(px(12.)).rounded(px(18.)).border_1().border_color(rgb(theme::ERROR)).child(div().text_sm().text_color(rgb(theme::ERROR)).child(error.clone())).child(key_row),
             Ok(_) => {
                 let picker = field_box(form.hosts_open)
                     .id("export-host")
                     .surface_feedback(theme::INPUT)
                     .border_dashed()
+                    .children(host.map(|h| self.host_tile_sized(h, 24., 14.)))
                     .child(div().flex_1().text_color(rgb(if host.is_some() { theme::TEXT } else { theme::TEXT_MUTED })).child(host.map(|h| h.display_label().to_owned()).unwrap_or_default()))
                     .child(div().text_xs().text_color(rgb(theme::ACCENT)).child(tr("Select Host")))
                     .on_click(cx.listener(|shell, _, _, cx| {
@@ -250,10 +252,10 @@ impl Shell {
                         cx.notify();
                     }));
                 let hosts = form.hosts_open.then(|| {
-                    let mut list = div().id("export-host-list").max_h(px(240.)).overflow_y_scroll().p_1().rounded_md().bg(rgb(theme::INPUT));
+                    let mut list = div().id("export-host-list").max_h(px(240.)).overflow_y_scroll().p_1().rounded(px(12.)).bg(rgb(theme::INPUT));
                     for host in self.vault.hosts.iter().filter(|h| h.settings.desktop.is_none()) {
                         let id = host.id;
-                        list = list.child(menu_row(format!("export-host-{id}"), host.display_label(), false, false).on_click(cx.listener(move |shell, _, _, cx| {
+                        list = list.child(menu_row(format!("export-host-{id}"), host.display_label(), false, false).child(self.host_tile_sized(host, 24., 14.)).on_click(cx.listener(move |shell, _, _, cx| {
                             if let Some(form) = &mut shell.key_export {
                                 form.host = Some(id);
                                 form.hosts_open = false;
@@ -264,11 +266,11 @@ impl Shell {
                     list
                 });
                 let fields = div()
-                    .p(px(15.))
+                    .p(px(12.))
                     .flex()
                     .flex_col()
                     .gap(px(10.))
-                    .rounded_lg()
+                    .rounded(px(18.))
                     .bg(rgb(theme::SURFACE))
                     .child(div().flex().flex_col().gap_1().child(div().text_xs().text_color(rgb(theme::TEXT_MUTED)).child(tr("Export to *"))).child(picker).children(hosts))
                     .child(self.export_input(Field::Location, tr("Location – $1 *"), window, cx))
@@ -286,7 +288,7 @@ impl Shell {
                     );
                 let advanced = div()
                     .id("export-advanced")
-                    .rounded_sm().icon_feedback()
+                    .px_1().rounded_sm().icon_feedback()
                     .flex()
                     .items_center()
                     .gap_1()
@@ -304,7 +306,7 @@ impl Shell {
                 div()
                     .flex()
                     .flex_col()
-                    .gap(px(15.))
+                    .gap(px(10.))
                     .child(key_row)
                     .child(fields)
                     .child(advanced)
@@ -312,7 +314,7 @@ impl Shell {
             }
         };
         let valid = public_key.is_ok() && host.is_some() && !form.location.trim().is_empty() && !form.filename.trim().is_empty() && !form.script.trim().is_empty();
-        let footer = div().flex_none().p(px(15.)).border_t_1().border_color(rgb(theme::TITLE_BAR)).flex().justify_end().child(
+        let footer = div().flex_none().p(px(12.)).border_t_1().border_color(rgb(theme::TITLE_BAR)).flex().justify_end().child(
             dialog::button("export-start", tr("Export and Attach"), Kind::Accent, !valid).when(valid, |b| b.on_click(cx.listener(|shell, _, window, cx| shell.start_key_export(window, cx)))),
         );
 
@@ -334,6 +336,7 @@ impl Shell {
                     label: host.map(|h| h.display_label()).unwrap_or(""),
                     subtitle: format!("SSH {}", host.map(|h| h.destination()).unwrap_or_default()),
                     os: host.and_then(|h| h.os.as_deref()),
+                    flag: host.and_then(|h| self.countries.get(&h.address)),
                     identities: &[],
                 };
                 let actions = LoginActions {
@@ -379,7 +382,7 @@ impl Shell {
                 };
                 div().id("export-login").flex_1().overflow_y_scroll().child(login_view::render(target, login, &self.forward_focus, window, &actions, cx)).into_any_element()
             }
-            None => div().id("export-body").flex_1().overflow_y_scroll().p(px(15.)).child(body).into_any_element(),
+            None => div().id("export-body").flex_1().overflow_y_scroll().p(px(12.)).child(body).into_any_element(),
         };
         let slider = div()
             .id("key-export")
@@ -393,7 +396,8 @@ impl Shell {
             .occlude()
             .flex()
             .flex_col()
-            .bg(rgb(theme::BACKGROUND))
+            .rounded_l(px(24.)).overflow_hidden()
+            .bg(rgb(theme::SIDEBAR))
             .border_l_1()
             .border_color(rgb(theme::TITLE_BAR))
             .shadow_lg()

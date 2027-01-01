@@ -39,7 +39,7 @@ fn ref_field(key: &str) -> Option<&'static str> {
         "ssh_config" => "sshConfigs",
         "telnet_config" => "telnetConfigs",
         "package" => "snippetPackages",
-        "host" => "hosts",
+        "host" | "termian_jump" => "hosts",
         _ => return None,
     })
 }
@@ -203,7 +203,8 @@ pub fn new_sync_id() -> String {
 pub type Ids = BTreeMap<String, BTreeMap<String, Value>>;
 
 const LABELED: [&str; 9] = ["groups", "hosts", "identities", "sshKeys", "snippets", "snippetPackages", "proxies", "portForwardingRules", "workspaceTemplates"];
-const STRUCTURE: [(&str, &str, &str); 14] = [
+const STRUCTURE: [(&str, &str, &str); 15] = [
+    ("hosts", "termian_jump", "hosts"),
     ("hosts", "ssh_config", "sshConfigs"), ("hosts", "telnet_config", "telnetConfigs"),
     ("groups", "ssh_config", "sshConfigs"), ("groups", "telnet_config", "telnetConfigs"),
     ("groups", "parent_group", "groups"), ("hosts", "group", "groups"),

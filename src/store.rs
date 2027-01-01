@@ -549,7 +549,7 @@ mod tests {
         let before = server.lock().unwrap().clone();
         assert_eq!(
             crate::self_cloud::sync(&mut loaded, &backups).unwrap(),
-            "Данные уже синхронизированы"
+            "Data is already in sync"
         );
         assert_eq!(*server.lock().unwrap(), before);
         reopened.save(&loaded).unwrap();

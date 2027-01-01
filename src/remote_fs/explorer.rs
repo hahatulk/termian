@@ -13,6 +13,7 @@ use std::{path::Path, sync::Arc};
 mod archive;
 
 pub enum Action {
+    Symlink(String, String),
     Change(Vec<Operation>),
     Create(String),
     Hardlink(String, String),
@@ -55,6 +56,10 @@ fn err(error: impl std::fmt::Display) -> String {
 async fn run(handle: &Handle, action: Action, events: &Events, temp: &Path) -> Result<(), String> {
     let sftp = Arc::new(open_sftp(handle).await?);
     match action {
+        Action::Symlink(from,to)=> {
+            if sftp.symlink_metadata(&to).await.is_ok(){return Err("Destination exists.".into())}
+            sftp.symlink(from,to).await.map_err(err)
+        }
         Action::Create(path) => {
             use tokio::io::AsyncWriteExt;
             let mut file = sftp

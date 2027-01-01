@@ -2,7 +2,8 @@
 //! (for encrypted keys), Private key, Public key and "Import from key file".
 //! A key is saved once its private key reads correctly.
 
-use gpui::{div, prelude::*, px, rgb, AnyElement, Context, Div, FontWeight, KeyDownEvent, PathPromptOptions, SharedString, Stateful, Window};
+use crate::ui::appearance::rgb;
+use gpui::{div, prelude::*, px, AnyElement, Context, Div, FontWeight, KeyDownEvent, PathPromptOptions, SharedString, Stateful, Window};
 use termian_native::keys::{self, KeyCheck};
 use termian_native::theme;
 use termian_native::vault::SshKey;
@@ -279,7 +280,7 @@ impl Shell {
         let input = div().id(SharedString::from(format!("key-input-{label}")))
             .min_h(px(40.))
             .when(multiline, |d| d.min_h(px(120.)).max_h(px(260.)).overflow_y_scroll())
-            .px_3().py_2().rounded_md().bg(rgb(theme::INPUT)).border_1()
+            .px_3().py_2().rounded(px(12.)).bg(rgb(theme::INPUT)).border_1()
             .border_color(rgb(if focused { theme::ACCENT } else { theme::INPUT }))
             .when(multiline, |d| d.font_family("Menlo").text_xs())
             .child(text_input::text(key, value, "", focused, mode, cx));
@@ -297,7 +298,7 @@ impl Shell {
     fn render_key_generation(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let editor = self.key_editor.as_ref().unwrap();
         let options = editor.generation.as_ref().unwrap();
-        let mut form = div().flex().flex_col().gap(px(15.))
+        let mut form = div().flex().flex_col().gap(px(10.))
             .child(self.key_field(Field::Label, "Label", &editor.key.label, false, window, cx))
             .child(div().text_xs().text_color(rgb(theme::TEXT_MUTED)).child("Key type"));
         let mut types = div().flex().gap_2();
@@ -341,7 +342,7 @@ impl Shell {
             .child(div().h(px(64.)).px(px(15.)).flex().items_center().gap_2().border_b_1().border_color(rgb(theme::TITLE_BAR))
                 .child(div().flex_1().text_lg().text_color(rgb(theme::TEXT)).child("Generate Key"))
                 .child(dialog::collapse_button("keygen-close").on_click(cx.listener(|shell, _, _, cx| { shell.key_editor = None; cx.notify(); }))))
-            .child(div().id("keygen-body").flex_1().overflow_y_scroll().p(px(15.)).child(content))
+            .child(div().id("keygen-body").flex_1().overflow_y_scroll().p(px(12.)).child(content))
             .into_any_element()
     }
 
@@ -370,12 +371,11 @@ impl Shell {
             })));
 
         let mut form = div()
-            .p(px(15.))
-            .pb(px(20.))
+            .p(px(12.))
             .flex()
             .flex_col()
             .gap(px(10.))
-            .rounded_lg()
+            .rounded(px(18.))
             .bg(rgb(theme::SURFACE))
             .child(self.key_field(Field::Label, "Label", &key.label, false, window, cx));
         if show_passphrase {
@@ -401,12 +401,12 @@ impl Shell {
                     .flex_col()
                     .gap_1()
                     .child(div().text_xs().text_color(rgb(theme::TEXT_MUTED)).child("Public key"))
-                    .child(div().px_3().py_2().rounded_md().bg(rgb(theme::INPUT)).font_family("Menlo").text_xs().text_color(rgb(theme::TEXT)).child(public_key.clone())),
+                    .child(div().px_3().py_2().rounded(px(12.)).bg(rgb(theme::INPUT)).font_family("Menlo").text_xs().text_color(rgb(theme::TEXT)).child(public_key.clone())),
             );
         }
 
         let import = editor.created_here.then(|| {
-            div().p(px(15.)).rounded_lg().bg(rgb(theme::SURFACE)).flex().flex_col().gap_2().child(
+            div().p(px(12.)).rounded(px(18.)).bg(rgb(theme::SURFACE)).flex().flex_col().gap_2().child(
                 dialog::button("key-import", "Import from key file", Kind::Accent, false)
                     .w_full()
                     .on_click(cx.listener(|shell, _, window, cx| shell.import_key_file(window, cx))),
@@ -418,7 +418,7 @@ impl Shell {
         // "Export to host", as in the legacy key form; a saved key only.
         let export = (!editor.is_new && self.vault.key(key.id).is_some()).then(|| {
             let id = key.id;
-            div().p(px(15.)).rounded_lg().bg(rgb(theme::SURFACE)).child(
+            div().p(px(12.)).rounded(px(18.)).bg(rgb(theme::SURFACE)).child(
                 dialog::button("key-export", "Export to host", Kind::Accent, false).w_full().on_click(cx.listener(move |shell, _, window, cx| shell.export_key(id, window, cx))),
             )
         });
@@ -464,13 +464,14 @@ impl Shell {
             .occlude()
             .flex()
             .flex_col()
-            .bg(rgb(theme::BACKGROUND))
+            .rounded_l(px(24.)).overflow_hidden()
+            .bg(rgb(theme::SIDEBAR))
             .border_l_1()
             .border_color(rgb(theme::TITLE_BAR))
             .shadow_lg()
             .child(header)
-            .child(div().id("key-body").flex_1().overflow_y_scroll().p(px(15.)).flex().flex_col().gap(px(15.)).child(form).children(import).children(export))
-            .children(remove.map(|button| div().flex_none().p(px(15.)).border_t_1().border_color(rgb(theme::TITLE_BAR)).flex().justify_end().child(button)));
+            .child(div().id("key-body").flex_1().overflow_y_scroll().p(px(12.)).flex().flex_col().gap(px(10.)).child(form).children(import).children(export))
+            .children(remove.map(|button| div().flex_none().p(px(12.)).border_t_1().border_color(rgb(theme::TITLE_BAR)).flex().justify_end().child(button)));
         Some(match confirm {
             Some(confirm) => div().absolute().inset_0().child(slider).child(confirm).into_any_element(),
             None => slider.into_any_element(),

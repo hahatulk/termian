@@ -129,13 +129,18 @@ final class MobileFiles {
         if(hosts!=null) for(int i=0;i<hosts.length();i++) {
             JSONObject host=hosts.optJSONObject(i);
             if (host.optString("protocol").equals("SSH"))
-                add(items,app.style.card("new_host",TermianStyle.TILE,host.optString("label"),host.optString("address"),() -> open(host),null));
+                add(items,app.style.connection(host,app.style.hostIcon(host),host.optString("label"),host.optString("address"),() -> open(host),null,false));
         }
         remote.addView(scroll,new LinearLayout.LayoutParams(-1,0,1));
     }
 
+    boolean forTerminal(String id) {
+        return polling && attached && id.equals(terminalId);
+    }
+
+
     void openTerminal(String id,String title) {
-        if (polling && ready && id.equals(terminalId)) { app.page("sftp"); return; }
+        if (polling && ready && id.equals(terminalId)) { app.showFiles(); return; }
         open(MainActivity.obj("id",id,"label",title,"terminal",true));
     }
 
@@ -165,6 +170,8 @@ final class MobileFiles {
             LinearLayout header=new LinearLayout(app);
             header.setGravity(android.view.Gravity.CENTER_VERTICAL);
             header.setBackgroundColor(TermianStyle.SIDEBAR);
+            int flag=host.optInt("flag",-1);
+            if(flag>=0) header.addView(app.style.flag(flag),new LinearLayout.LayoutParams(app.dp(20),app.dp(15)));
             TextView name=app.label(host.optString("label"),16,TermianStyle.TEXT);
             name.setMaxLines(1);
             header.addView(name,new LinearLayout.LayoutParams(0,-2,1));
@@ -211,7 +218,7 @@ final class MobileFiles {
             rows.setPadding(app.dp(12),app.dp(8),app.dp(12),app.dp(8));
             scroll.addView(rows);
             remote.addView(scroll,new LinearLayout.LayoutParams(-1,0,1));
-            app.page("sftp");
+            app.showFiles();
         });
     }
 
@@ -221,7 +228,10 @@ final class MobileFiles {
         app.call("filesClose");
         polling=false;
         ready=false;
+        attached=false;
+        terminalId=null;
         refreshChooser();
+        app.filesClosed();
     }
 
     private void add(LinearLayout into,android.view.View view) {
@@ -270,13 +280,13 @@ final class MobileFiles {
         JSONObject response = app.call("filesPreview", "name", name, "offset", 0);
         if (error(response)) return;
         reader = new MobileFileReader(app, name, response.optString("request"), this::closePreview);
-        arrange(app.wide());
+        arrange(app.wide() && !app.filesDocked());
     }
 
     boolean closePreview() {
         if (reader == null) return false;
         reader = null;
-        arrange(app.wide());
+        arrange(app.wide() && !app.filesDocked());
         return true;
     }
 

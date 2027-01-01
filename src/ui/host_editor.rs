@@ -4,8 +4,9 @@
 //! right-click menu and the "Remove a host" confirmation.
 
 use termian_native::language::text as tr;
+use crate::ui::appearance::rgb;
 use gpui::{
-    div, prelude::*, px, rgb, svg, AnyElement, Context, Div, FontWeight, KeyDownEvent, MouseButton, MouseDownEvent, Pixels, Point,
+    div, prelude::*, px, svg, AnyElement, Context, Div, FontWeight, KeyDownEvent, MouseButton, MouseDownEvent, Pixels, Point,
     SharedString, Stateful, Window,
 };
 use termian_native::theme;
@@ -16,12 +17,11 @@ use super::desktop_settings::{DesktopField, SessionSettings};
 use termian_native::desktop_host::{Desktop, VncTransport};
 use super::dialog::{self, Key, Kind};
 use super::host_settings::{CredentialsMenu, Picker};
-use super::hosts::host_tile;
 use super::pointer::PointerFeedback;
 use super::text_input::{self, Mode};
 use crate::Shell;
 
-const WIDTH: f32 = 420.;
+const WIDTH: f32 = 528.;
 const MENU_WIDTH: f32 = 220.;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -34,6 +34,7 @@ pub enum Field {
     Domain,
     Desktop(DesktopField),
     Password,
+    Cpu, Ram, Disk, Country,
     JumpHosts,
     SshProxy,
     IdentityFile,
@@ -67,6 +68,7 @@ pub struct HostEditor {
     tag: String,
     pub(super) port: String,
     pub(super) identity_files: String,
+    gateway_open: bool,
     groups_open: bool,
     vaults_open: bool,
     move_host: Option<MoveHost>,
@@ -101,7 +103,7 @@ pub(super) fn field_box(focused: bool) -> Div {
         .flex()
         .items_center()
         .gap_2()
-        .rounded_md()
+        .rounded(px(14.))
         .bg(rgb(theme::INPUT))
         .border_1()
         .border_color(rgb(if focused { theme::ACCENT } else { theme::INPUT }))
@@ -109,12 +111,11 @@ pub(super) fn field_box(focused: bool) -> Div {
 
 pub(super) fn card(title: &str) -> Div {
     div()
-        .p(px(15.))
-        .pb(px(20.))
+        .p(px(12.))
         .flex()
         .flex_col()
         .gap(px(10.))
-        .rounded_lg()
+        .rounded(px(20.))
         .bg(rgb(theme::SURFACE))
         .child(div().font_weight(FontWeight::MEDIUM).text_color(rgb(theme::TEXT)).child(title.to_owned()))
 }
@@ -142,7 +143,7 @@ pub(super) fn menu_panel(id: &str) -> Stateful<Div> {
         .id(SharedString::from(id.to_owned()))
         .w(px(MENU_WIDTH))
         .p_1()
-        .rounded_md()
+        .rounded(px(12.))
         .bg(rgb(theme::SURFACE))
         .border_1()
         .border_color(rgb(theme::SURFACE_ACTIVE))
@@ -151,13 +152,13 @@ pub(super) fn menu_panel(id: &str) -> Stateful<Div> {
 }
 
 /// "Remove a host" as in the legacy confirmation: the host and a red Remove.
-fn remove_card(host: &Host, close: Stateful<Div>, remove: Stateful<Div>) -> Div {
+fn remove_card(shell: &Shell, host: &Host, close: Stateful<Div>, remove: Stateful<Div>) -> Div {
     let row = div()
         .flex()
         .items_center()
         .gap_3()
         .py(px(14.))
-        .child(host_tile(host))
+        .child(shell.host_tile(host))
         .child(
             div()
                 .flex()
@@ -211,6 +212,7 @@ impl Shell {
             tag: String::new(),
             port,
             identity_files,
+            gateway_open: false,
             groups_open: false,
             vaults_open: false,
             move_host: None,
@@ -241,7 +243,13 @@ impl Shell {
             return;
         }
         editor.is_new = false;
-        self.vault.save_host(editor.host.clone());
+        let host = editor.host.clone();
+        let node = termian_native::address_book::Node::Host(host.id);
+        if editor.created_here {
+            self.vault.save_host(host);
+        } else {
+            self.tree_undo.change(&mut self.vault, node, true, |v| v.save_host(host));
+        }
         self.save_vault();
     }
 
@@ -280,7 +288,9 @@ impl Shell {
     }
 
     pub fn remove_host(&mut self, id: HostId, cx: &mut Context<Self>) {
-        self.vault.remove_host(id);
+        self.tree_undo.remove(&mut self.vault, |v| {
+            v.remove_host(id);
+        });
         self.save_vault();
         if self.host_editor.as_ref().is_some_and(|e| e.host.id == id) {
             self.host_editor = None;
@@ -359,7 +369,7 @@ impl Shell {
         }
         let mods = stroke.modifiers;
         if stroke.key == "tab" && !mods.control && !mods.alt && !mods.platform {
-            const ORDER: [Field; 13] = [Field::Address, Field::Label, Field::Tags, Field::Port, Field::Desktop(DesktopField::Width), Field::Desktop(DesktopField::Height), Field::Username, Field::Domain, Field::Password, Field::JumpHosts, Field::SshProxy, Field::IdentityFile, Field::StartupCommand];
+            const ORDER: [Field; 17] = [Field::Label, Field::Address, Field::Port, Field::Tags, Field::Cpu, Field::Ram, Field::Disk, Field::Country, Field::Desktop(DesktopField::Width), Field::Desktop(DesktopField::Height), Field::Username, Field::Domain, Field::Password, Field::JumpHosts, Field::SshProxy, Field::IdentityFile, Field::StartupCommand];
             let using_identity = self.vault.host_identity(&editor.host).is_some();
             let order = ORDER.into_iter().filter(|field| match field {
                 Field::Desktop(DesktopField::Width | DesktopField::Height) => editor.desktop.editing_resolution(),
@@ -389,6 +399,10 @@ impl Shell {
         }
         let mut startup = String::new();
         let value = match editor.field {
+            Field::Cpu => &mut editor.host.settings.card.cpu,
+            Field::Ram => &mut editor.host.settings.card.ram,
+            Field::Disk => &mut editor.host.settings.card.disk,
+            Field::Country => &mut editor.host.settings.card.country,
             Field::Address => &mut editor.host.address,
             Field::Label => &mut editor.host.label,
             Field::Tags => &mut editor.tag,
@@ -440,6 +454,26 @@ impl Shell {
                         editor.desktop.destination_changed();
                         true
                     }
+                    Field::Country => {
+                        let c = &mut editor.host.settings.card;
+                        c.country.retain(|b| b.is_ascii_alphabetic());
+                        c.country.truncate(2);
+                        c.country.make_ascii_uppercase();
+                        c.manual_country = true;
+                        true
+                    }
+                    Field::Cpu => {
+                        editor.host.settings.card.cpu.retain(|b|b.is_ascii_digit());
+                        true
+                    }
+                    Field::Ram | Field::Disk => {
+                        let c = &mut editor.host.settings.card;
+                        let field = if editor.field == Field::Ram { &mut c.ram } else { &mut c.disk };
+                        *field = field.replace(',', ".");
+                        let mut dot = false;
+                        field.retain(|b| b.is_ascii_digit() || (b == '.' && !std::mem::replace(&mut dot, true)));
+                        true
+                    }
                     Field::Tags => false,
                     Field::Port => {
                         let changed = before.as_ref() != Some(&editor.port);
@@ -471,7 +505,18 @@ impl Shell {
                 }
                 // Enter in the connection fields connects, as in the legacy form.
                 Field::Address | Field::Port | Field::Username | Field::Domain | Field::Password => self.connect_from_editor(window, cx),
-                Field::Desktop(_) | Field::Label | Field::JumpHosts | Field::SshProxy | Field::IdentityFile | Field::StartupCommand | Field::EnvName(_) | Field::EnvValue(_) => {}
+                Field::Cpu
+                | Field::Ram
+                | Field::Disk
+                | Field::Country
+                | Field::Desktop(_)
+                | Field::Label
+                | Field::JumpHosts
+                | Field::SshProxy
+                | Field::IdentityFile
+                | Field::StartupCommand
+                | Field::EnvName(_)
+                | Field::EnvValue(_) => {}
             },
             // Escape leaves a sub-panel first, then the form.
             Key::Escape if editor.panel.is_some() => editor.panel = None,
@@ -510,7 +555,6 @@ impl Shell {
         }, cx)
     }
 
-    /// The slider over the right side of the Hosts screen.
     fn cancel_move_host(&mut self, cx: &mut Context<Self>) {
         if let Some(editor) = &mut self.host_editor {
             editor.move_host = None;
@@ -549,7 +593,7 @@ impl Shell {
         let enabled = !editor.is_new && !editor.host.address.trim().is_empty() && self.vaults.entries().len() > 1;
         let field = field_box(editor.vaults_open)
             .id("editor-vault")
-            .child(svg().path(icon("vaults")).size(px(14.)).text_color(rgb(theme::TEXT_MUTED)))
+            .child(super::hosts::colored_icon("vaults", 14.))
             .child(div().text_color(rgb(theme::TEXT_MUTED)).child(tr("Vault")))
             .child(div().flex_1().min_w_0().truncate().text_color(rgb(theme::TEXT)).child(self.vaults.selected_name().to_owned()))
             .when(enabled, |d| d.surface_feedback(theme::INPUT)
@@ -582,7 +626,7 @@ impl Shell {
                     }))
             });
             let list = div().id("editor-vault-list").occlude().max_h(px(220.)).overflow_y_scroll()
-                .p_1().rounded_md().bg(rgb(theme::INPUT)).shadow_lg().children(rows);
+                .p_1().rounded(px(12.)).bg(rgb(theme::INPUT)).shadow_lg().children(rows);
             gpui::deferred(div().absolute().top_full().left_0().right_0().mt_1().child(list))
         });
         div().relative().child(field).children(choices)
@@ -606,6 +650,63 @@ impl Shell {
         )))
     }
 
+    fn card_options(&self,editor:&HostEditor,window:&Window,cx:&mut Context<Self>)->Div{
+        let h=&editor.host;
+        let c=&h.settings.card;
+        let mut panel=div().flex_none().flex().flex_col().gap_2().text_sm()
+            .child(div().flex().gap_2().children([(Field::Cpu,"CPU cores",&c.cpu),(Field::Ram,"RAM (GiB)",&c.ram),(Field::Disk,"Disk (GiB)",&c.disk)].map(|(f,k,v)|
+                div().flex_1().min_w_0().flex().flex_col().gap_1().child(tr(k)).child(self.input(f,k,v,window,cx)))))
+            .child(div().flex().items_center().gap_2().child(self.host_tile(h)).child(div().flex_1().child(self.input(Field::Country,tr("Country code"),&c.country,window,cx)))
+                .children([("Hide flag",c.hide_flag),("Auto country",!c.manual_country)].map(|(label,on)|dialog::button(label,tr(label),if on{Kind::Accent}else{Kind::Regular},false)
+                    .on_click(cx.listener(move|sh,_,_,cx|{
+                        if let Some(e)=&mut sh.host_editor{let c=&mut e.host.settings.card;if label=="Hide flag"{c.hide_flag=!on}else{c.manual_country=on;if !on{c.country.clear()}}}
+                        sh.autosave();cx.notify();
+                    })))))
+            .child(div().flex().gap_1().flex_wrap().children(["PROD","STAGE","DEV"].map(|env|dialog::button(env,env,if c.environment==env{Kind::Accent}else{Kind::Regular},false)
+                .on_click(cx.listener(move|sh,_,_,cx|{if let Some(e)=&mut sh.host_editor{let val=&mut e.host.settings.card.environment;*val=if val==env{String::new()}else{env.into()}}
+                    sh.autosave();cx.notify();
+                }))))
+                .child(dialog::button("custom-host-image",tr("Image…"),Kind::Regular,false).on_click(cx.listener(|sh,_,_,cx|{
+                    use base64::Engine;
+                    let Some(p)=rfd::FileDialog::new().add_filter("Image",&["png","jpg","jpeg"]).pick_file() else{return};
+                    let image=image::ImageReader::open(p).ok().and_then(|r|r.decode().ok()).and_then(|img|{
+                        let mut buf=std::io::Cursor::new(Vec::new());
+                        img.thumbnail(96,96).write_to(&mut buf,image::ImageFormat::Png).ok()?;
+                        Some(base64::engine::general_purpose::STANDARD.encode(buf.into_inner()))
+                    });
+                    if let Some(e)=&mut sh.host_editor{if let Some(img)=image{e.host.settings.card.image=img}else{e.desktop.message=tr("Cannot open image").into()}}
+                    sh.autosave();cx.notify();
+                }))))
+            .child(div().flex().items_center().gap_2().children(["","servers","linux","ubuntu","debian","terminal","code","brand","tunnel"].map(|icon|{
+                div().id(SharedString::from(format!("icon-{icon}"))).size(px(32.)).rounded_md().flex().items_center().justify_center().icon_feedback()
+                    .child(super::hosts::colored_icon(if icon.is_empty(){"close"}else{icon},16.)).on_click(cx.listener(move|sh,_,_,cx|{
+                        if let Some(e)=&mut sh.host_editor{e.host.settings.card.icon=icon.into();e.host.settings.card.image.clear()}
+                        sh.autosave();cx.notify();
+                    }))
+            })));
+        if h.settings.desktop.is_none(){
+            let gateway=h.settings.gateway.and_then(|id|self.vault.host(id)).map(|h|h.display_label()).unwrap_or(if c.gateway_missing{tr("Missing gateway")}else{tr("None")});
+            panel=panel.child(div().flex().gap_2()
+                .child(dialog::button("saved-jump",&format!("Jump Host: {gateway}"),Kind::Regular,false).flex_1().min_w_0().overflow_hidden().on_click(cx.listener(|sh,_,_,cx|{
+                    if let Some(e)=&mut sh.host_editor{e.gateway_open=!e.gateway_open}cx.notify()
+                })))
+                .child(dialog::button("tmux",tr("Resume via tmux"),if c.tmux{Kind::Accent}else{Kind::Regular},false).on_click(cx.listener(|sh,_,_,cx|{
+                    if let Some(e)=&mut sh.host_editor{let c=&mut e.host.settings.card;c.tmux=!c.tmux}sh.autosave();cx.notify()
+                }))));
+            if editor.gateway_open{
+                let choices=std::iter::once((None,tr("None").to_owned())).chain(self.vault.hosts.iter()
+                    .filter(|g|g.id!=h.id && g.settings.desktop.is_none() && g.settings.gateway.is_none() && !g.settings.card.gateway_missing && g.settings.route.jumps.trim().is_empty())
+                    .map(|g|(Some(g.id),format!("{} · {}",g.display_label(),g.destination()))));
+                panel=panel.child(div().id("saved-jump-list").max_h(px(180.)).overflow_y_scroll().children(choices.map(|(id,label)|{
+                    menu_row(format!("jump-{id:?}"),&label,false,false).on_click(cx.listener(move|sh,_,_,cx|{
+                        if let Some(e)=&mut sh.host_editor{e.host.settings.gateway=id;e.host.settings.card.gateway_missing=false;e.gateway_open=false}
+                        sh.autosave();cx.notify()
+                    }))
+                })));
+            }
+        }
+        panel
+    }
     pub fn render_host_editor(&self, window: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         let editor = self.host_editor.as_ref()?;
         let host = &editor.host;
@@ -617,8 +718,7 @@ impl Shell {
             .flex()
             .items_center()
             .gap_2()
-            .border_b_1()
-            .border_color(rgb(theme::TITLE_BAR))
+            .child(self.host_tile_sized(host, 38., 20.))
             .child(div().flex_1().min_w_0().flex().flex_col().child(div().text_lg().font_weight(FontWeight::SEMIBOLD).text_color(rgb(theme::TEXT)).child(title)).child(div().truncate().text_sm().text_color(rgb(theme::TEXT_MUTED)).child(self.vaults.selected_name().to_owned())))
             .when(!editor.is_new, |d| {
                 d.child(svg().path(icon("check")).size(px(12.)).text_color(rgb(theme::TEXT)))
@@ -630,8 +730,8 @@ impl Shell {
                     .flex()
                     .items_center()
                     .justify_center()
-                    .rounded_md()
-                    .hover(|s| s.bg(rgb(theme::SURFACE_ACTIVE)))
+                    .rounded(px(12.))
+                    .hover(super::pointer::hover)
                     .child(svg().path(icon("dots")).w(px(16.)).h(px(4.)).text_color(rgb(theme::TEXT)))
                     .on_click(cx.listener(|shell, _, _, cx| {
                         if let Some(editor) = &mut shell.host_editor {
@@ -640,19 +740,21 @@ impl Shell {
                         cx.notify();
                     })),
             )
-            .child(dialog::collapse_button("editor-close").on_click(cx.listener(|shell, _, _, cx| shell.close_editor(cx))));
+            .child(dialog::close_button("editor-close").on_click(cx.listener(|shell, _, _, cx| shell.close_editor(cx))));
 
         let protocol = host.settings.desktop.as_ref().map_or("SSH", Desktop::name);
-        let address = card(tr("Address")).child(
-            div().flex().rounded_md().p(px(3.)).gap(px(3.)).bg(rgb(theme::BACKGROUND)).children(["SSH", "RDP", "VNC"].map(|name| {
+        let protocols = div().flex().gap(px(3.)).children(["SSH", "RDP", "VNC"].map(|name| {
                 let active = protocol == name;
-                div().id(name).flex_1().h(px(32.)).flex().items_center().justify_center().gap_2().rounded_md()
-                    .text_color(rgb(if active { theme::TEXT } else { theme::TEXT_MUTED }))
-                    .when(active, |d| d.bg(rgb(theme::INPUT)))
-                    .child(svg().path(icon(match name { "RDP" => "rdp", "VNC" => "vnc", _ => "terminal" })).size(px(14.))
-                        .text_color(rgb(if active { theme::TEXT } else { theme::TEXT_MUTED })))
+                let image = match name { "RDP" => "rdp", "VNC" => "vnc", _ => "terminal" };
+                div().id(name).flex_1().h(px(40.)).flex().items_center().justify_center().gap_2()
+                    .bg(rgb(theme::INPUT)).rounded(px(6.))
+                    .when(name == "SSH", |d| d.rounded_l(px(20.)))
+                    .when(name == "VNC", |d| d.rounded_r(px(20.)))
+                    .text_color(rgb(if active { theme::ACCENT } else { theme::TEXT_MUTED }))
+                    .when(active, |d| d.bg(rgb(theme::SURFACE_ACTIVE)).rounded_full())
+                    .child(super::hosts::colored_icon(image, 16.))
                     .child(name)
-                    .when(!active, |button| button.icon_feedback().on_click(cx.listener(move |shell, _, window, cx| {
+                    .when(!active, |button| button.surface_feedback(theme::INPUT).on_click(cx.listener(move |shell, _, window, cx| {
                         let Some(editor) = &mut shell.host_editor else { return };
                         let default_port = editor.host.settings.desktop.as_ref().map_or(22, Desktop::port);
                         if editor.host.port == Some(default_port) {
@@ -674,22 +776,21 @@ impl Shell {
                         shell.autosave();
                         cx.notify();
                     })))
-            })),
-        ).child(
-            div()
-                .flex()
-                .items_center()
-                .gap_3()
-                .child(host_tile(host).size(px(36.)).rounded_lg())
-                .child(self.input(Field::Address, tr("IP or Hostname"), &host.address, window, cx).flex_1()),
-        );
+            }));
 
         let group_label = host.group.and_then(|g| self.vault.group(g)).map(|g| g.label.clone());
         let group_picker = field_box(editor.groups_open)
             .id("editor-group")
             .surface_feedback(theme::INPUT)
-            .child(svg().path(icon("group")).size(px(14.)).text_color(rgb(theme::TEXT_MUTED)))
-            .child(div().flex_1().text_color(rgb(if group_label.is_some() { theme::TEXT } else { theme::TEXT_MUTED })).child(group_label.clone().unwrap_or_else(|| tr("Parent Group").into())))
+            .child(super::hosts::colored_icon("open_folder", 14.))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .text_color(rgb(if group_label.is_some() { theme::TEXT } else { theme::TEXT_MUTED }))
+                    .child(group_label.clone().unwrap_or_else(|| tr("Parent Group").into())),
+            )
             .child(svg().path(icon("caret_down")).size(px(10.)).text_color(rgb(theme::TEXT_MUTED)))
             .on_click(cx.listener(|shell, _, _, cx| {
                 if let Some(editor) = &mut shell.host_editor {
@@ -709,7 +810,7 @@ impl Shell {
                     cx.notify();
                 }))
             };
-            let mut list = div().id("editor-group-list").occlude().max_h(px(220.)).overflow_y_scroll().p_1().rounded_md().bg(rgb(theme::INPUT)).shadow_lg().child(choice(None, tr("No group").into(), cx));
+            let mut list = div().id("editor-group-list").occlude().max_h(px(220.)).overflow_y_scroll().p_1().rounded(px(12.)).bg(rgb(theme::INPUT)).shadow_lg().child(choice(None, tr("No group").into(), cx));
             for group in &self.vault.groups {
                 // Nested groups read as a path: work / Cenix.
                 let path = self.vault.breadcrumbs(Some(group.id)).iter().map(|g| g.label.as_str()).collect::<Vec<_>>().join(" / ");
@@ -725,7 +826,7 @@ impl Shell {
             .min_h(px(40.))
             .py_1()
             .flex_wrap()
-            .child(svg().path(icon("tag")).size(px(14.)).text_color(rgb(theme::TEXT_MUTED)))
+            .child(super::hosts::colored_icon("tag", 14.))
             .children(host.tags.iter().enumerate().map(|(i, tag)| {
                 div()
                     .id(SharedString::from(format!("editor-tag-{i}")))
@@ -767,7 +868,7 @@ impl Shell {
         };
         // Drawn over the fields below, like the legacy select's menu, so nothing jumps.
         let suggestions = (!suggestions.is_empty()).then(|| {
-            div().absolute().top_full().left_0().right_0().mt_1().p_2().rounded_md().bg(rgb(theme::INPUT)).shadow_lg().flex().flex_wrap().gap_1().children(suggestions.into_iter().map(|tag| {
+            div().absolute().top_full().left_0().right_0().mt_1().p_2().rounded(px(12.)).bg(rgb(theme::INPUT)).shadow_lg().flex().flex_wrap().gap_1().children(suggestions.into_iter().map(|tag| {
                 div()
                     .id(SharedString::from(format!("editor-suggest-{tag}")))
                     .px_2()
@@ -790,20 +891,26 @@ impl Shell {
             }))
         });
 
-        let general = card(tr("General"))
-            .child(self.input(Field::Label, tr("Label"), &host.label, window, cx))
-            .child(self.host_vault_field(editor, cx))
-            // Lists open over the form, like the legacy autocomplete menus.
-            .child(div().relative().child(group_picker).children(groups.map(|list| gpui::deferred(div().absolute().top_full().left_0().right_0().mt_1().child(list)))))
-            .child(div().relative().child(tags).children(suggestions.map(gpui::deferred)))
-            .when(host.settings.desktop.is_none(), |d| d.child(self.render_backspace_row(cx)));
+        let field = |name| div().flex_1().min_w_0().flex().flex_col().gap_1()
+            .child(div().text_size(px(13.)).font_weight(FontWeight::SEMIBOLD).child(tr(name)));
+        let port = host.settings.desktop.as_ref().map_or(22, Desktop::port);
+        let general = div().flex().flex_col().gap_3()
+            .child(protocols)
+            .child(div().flex().gap_3()
+                .child(field("Name").child(self.input(Field::Label, tr("Label"), &host.label, window, cx)))
+                .child(field("Group").relative().child(group_picker)
+                    .children(groups.map(|list| gpui::deferred(div().absolute().top_full().left_0().right_0().mt_1().child(list))))))
+            .child(div().flex().gap_3()
+                .child(field("Address").child(self.input(Field::Address, tr("IP or Hostname"), &host.address, window, cx)))
+                .child(field("Port").max_w(px(108.)).child(self.input(Field::Port, &port.to_string(), &editor.port, window, cx))))
+            .child(div().flex().gap_3()
+                .child(div().flex_1().min_w_0().child(self.host_vault_field(editor, cx)))
+                .child(div().flex_1().min_w_0().relative().child(tags).children(suggestions.map(gpui::deferred))));
 
-        // Legacy: «SSH on [22] port», then «Credentials», then the other settings.
         let divider = || div().h(px(1.)).bg(rgb(theme::SURFACE_ACTIVE));
+        let fields = div().flex().flex_col().gap_3().text_color(rgb(theme::TEXT));
         let connection = if let Some(desktop) = &host.settings.desktop {
-            let mut fields = card(protocol).text_color(rgb(theme::TEXT))
-                .child(div().flex().items_center().justify_between().gap_2().child(tr("Port"))
-                    .child(self.input(Field::Port, &desktop.port().to_string(), &editor.port, window, cx).w(px(90.))));
+            let mut fields = fields;
             fields = match desktop {
                 Desktop::Rdp { .. } => fields.children(self.rdp_resolution(editor, window, cx)),
                 Desktop::Vnc(transport) => fields.child(self.vnc_security(*transport, cx)),
@@ -820,41 +927,23 @@ impl Shell {
             }
             self.desktop_options(fields, editor, window, cx)
         } else {
-            div()
-                .p(px(15.))
-                .pb(px(20.))
-                .flex()
-                .flex_col()
-                .gap(px(10.))
-                .rounded_lg()
-                .bg(rgb(theme::SURFACE))
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap_2()
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(rgb(theme::TEXT))
-                        .child(tr("SSH on"))
-                        .child(self.input(Field::Port, "22", &editor.port, window, cx).w(px(90.)))
-                        .child("port"),
-                )
-                .child(divider())
-                .child(div().font_weight(FontWeight::MEDIUM).text_color(rgb(theme::TEXT)).child(tr("Credentials")))
+            fields.child(div().font_weight(FontWeight::SEMIBOLD).text_size(px(13.)).child(tr("Credentials")))
                 .children(self.render_credentials(window, cx))
                 .child(divider())
+                .child(self.render_backspace_row(cx))
                 .children(self.render_ssh_settings(window, cx))
         };
 
         let can_connect = !editor.is_new && !host.address.trim().is_empty();
-        let footer = div().flex_none().p(px(15.)).border_t_1().border_color(rgb(theme::TITLE_BAR))
+        let footer = div().flex_none().p(px(14.))
             .when(!editor.desktop.message.is_empty(), |d| d.child(div().id("desktop-message").max_h(px(100.)).overflow_y_scroll()
                 .text_sm().mb_2().text_color(rgb(theme::TEXT)).child(editor.desktop.message.clone())))
-            .child(
-            dialog::button("editor-connect", tr("Connect"), Kind::Accent, !can_connect)
-                .w_full()
-                .when(can_connect, |d| d.on_click(cx.listener(|shell, _, window, cx| shell.connect_from_editor(window, cx)))),
-        );
+            .child(div().flex().justify_end().gap_3()
+                .child(dialog::button("editor-done", tr("Close"), Kind::Text, false)
+                    .on_click(cx.listener(|shell, _, _, cx| shell.close_editor(cx))))
+                .child(dialog::button("editor-connect", tr("Connect"), Kind::Accent, !can_connect)
+                    .min_w(px(160.))
+                    .when(can_connect, |d| d.on_click(cx.listener(|shell, _, window, cx| shell.connect_from_editor(window, cx))))));
 
         let menu = editor.menu_open.then(|| {
             let id = host.id;
@@ -889,7 +978,7 @@ impl Shell {
             }));
             let remove = dialog::button("remove-confirm", tr("Remove"), Kind::Error, false)
                 .on_click(cx.listener(move |shell, _, _, cx| shell.remove_host(id, cx)));
-            dialog::backdrop(remove_card(host, close, remove))
+            dialog::backdrop(remove_card(self, host, close, remove))
         });
         // Legacy «Do you want to discard changes?» for an unfinished new host.
         let confirm = confirm.or_else(|| {
@@ -921,30 +1010,39 @@ impl Shell {
                 .track_focus(&self.editor_focus)
                 .tab_group()
                 .on_key_down(cx.listener(Self::on_editor_key))
-                .absolute()
-                .top_0()
-                .right(self.editor_inset())
-                .bottom_0()
-                .w(px(WIDTH))
+                .relative()
+                .w(px(WIDTH)).max_w_full().h_full().max_h(px(740.)).rounded(px(30.)).overflow_hidden()
                 .occlude()
                 .flex()
                 .flex_col()
-                .bg(rgb(theme::BACKGROUND))
-                .border_l_1()
-                .border_color(rgb(theme::TITLE_BAR))
+                .bg(rgb(theme::SURFACE))
+                .border_1()
+                .border_color(rgb(theme::HOVER))
                 .shadow_lg()
                 .child(header)
                 .map(|d| match editor.panel {
                     // A sub-panel takes the form's place, as the legacy nested sliders do.
                     Some(panel) => d.child(div().flex_1().min_h_0().child(self.render_host_panel(panel, window, cx))),
-                    None => d.child(div().id("editor-body").flex_1().overflow_y_scroll().p(px(15.)).flex().flex_col().gap(px(15.)).child(address).child(general).child(connection)),
+                    None => d.child(
+                        div()
+                            .id("editor-body")
+                            .flex_1()
+                            .overflow_y_scroll()
+                            .px_3()
+                            .py_2()
+                            .flex()
+                            .flex_col()
+                            .gap_3()
+                            .child(general.flex_none())
+                            .child(self.card_options(editor, window, cx))
+                            .child(connection.flex_none()),
+                    ),
                 })
                 .child(footer)
                 .children(menu),
         )
-        // The confirmation covers the whole window, above the slider; one
-        // wrapper either way so opening it does not replay the slide.
-        .map(|slider| div().absolute().inset_0().child(slider).children(confirm).into_any_element())
+        .map(|editor| div().absolute().inset_0().occlude().p_4().flex().items_center().justify_center()
+            .child(super::motion::scrim(0x080f1788)).child(super::motion::modal(editor)).children(confirm).into_any_element())
     }
 
     pub fn open_host_menu(&mut self, host: HostId, event: &MouseDownEvent, cx: &mut Context<Self>) {
@@ -964,13 +1062,36 @@ impl Shell {
             }));
             let remove =
                 dialog::button("remove-confirm", tr("Remove"), Kind::Error, false).on_click(cx.listener(move |shell, _, _, cx| shell.remove_host(id, cx)));
-            return Some(dialog::backdrop(remove_card(host, close, remove)).into_any_element());
+            return Some(dialog::backdrop(remove_card(self, host, close, remove)).into_any_element());
         }
         let viewport = window.viewport_size();
         let left = menu.position.x.min(viewport.width - px(MENU_WIDTH + 8.));
-        let rows = 5 + self.workspace_tabs().len();
-        let top = menu.position.y.min(viewport.height - px(rows as f32 * 32. + 16.));
+        let rows = 12 + self.workspace_tabs().len();
+        let top = menu.position.y.min(viewport.height - px(rows as f32 * 32. + 16.)).max(px(0.));
         let items = menu_panel("host-menu")
+            .max_h(viewport.height)
+            .overflow_y_scroll()
+            .children(self.move_rows(termian_native::address_book::Node::Host(id), cx))
+            .children([("SSH", 22), ("Telnet", 23), ("Raw TCP", 0), ("RDP", 3389), ("VNC", 5900)].map(|(name, default)| {
+                let port = if default == 0 {
+                    host.port.map(|p| p.to_string()).unwrap_or_default()
+                } else if host.settings.desktop.as_ref().map_or("SSH", Desktop::name) == name {
+                    host.port.unwrap_or(default).to_string()
+                } else {
+                    default.to_string()
+                };
+                menu_row(format!("quick-{name}"), &format!("{} · {name}", tr("Connect")), false, false).on_click(cx.listener(
+                    move |sh, _, w, cx| {
+                        sh.host_menu = None;
+                        text_input::reset(cx);
+                        sh.protocol = Some((id, name, port.clone()));
+                        w.focus(&sh.protocol_focus);
+                        cx.notify()
+                    },
+                ))
+            }))
+            .when(host.settings.desktop.is_some(),|d|d.child(menu_row("external-desktop".into(),tr("Separate window"),false,false)
+                .on_click(cx.listener(move|sh,_,w,cx|{sh.host_menu=None;sh.open_external_desktop(id,w,cx)}))))
             .child(menu_row("host-menu-quick".into(), tr("Quick Connect"), false, false).on_click(cx.listener(move |shell, _, window, cx| {
                 shell.host_menu = None;
                 shell.connect_host(id, window, cx);
@@ -1015,5 +1136,84 @@ impl Shell {
                 .child(div().absolute().left(left).top(top).child(super::motion::popover(items, "host-menu-enter")))
                 .into_any_element(),
         )
+    }
+}
+
+
+impl Shell {
+    pub(crate) fn protocol_dialog(&self, window: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let (id, protocol, port) = self.protocol.as_ref()?;
+        let host = self.vault.host(*id)?;
+        let plain = matches!(*protocol, "Telnet" | "Raw TCP");
+        let body = div()
+            .flex()
+            .flex_col()
+            .gap_3()
+            .child(format!("{protocol} · {}", host.address))
+            .child(tr(if plain {
+                "Unencrypted connection. Anyone on the network path can read passwords and commands."
+            } else if *protocol == "VNC" && !matches!(host.settings.desktop, Some(Desktop::Vnc(VncTransport::Tls | VncTransport::VeNCrypt)))
+            {
+                "VNC is unencrypted. This connection uses the saved password."
+            } else {
+                "Use this host's saved credentials for this connection?"
+            }))
+            .child(dialog::field(tr("Port"), port, None, &self.protocol_focus, self.protocol_focus.is_focused(window), cx));
+        let valid = port.parse::<u16>().is_ok_and(|p| p > 0);
+        let close = dialog::close_button("protocol-close").on_click(cx.listener(|sh, _, _, cx| {
+            sh.protocol = None;
+            cx.notify()
+        }));
+        let connect = dialog::button("protocol-go", tr("Connect"), Kind::Accent, !valid)
+            .when(valid, |d| d.on_click(cx.listener(|sh, _, w, cx| sh.connect_once(w, cx))));
+        Some(
+            dialog::backdrop(dialog::card(tr("Quick Connect"), plain, close, body, vec![connect.into_any_element()]))
+                .track_focus(&self.protocol_focus)
+                .on_key_down(cx.listener(|sh, e: &KeyDownEvent, _, cx| {
+                    if let Some((_, _, port)) = &mut sh.protocol {
+                        if matches!(text_input::edit("dialog-input", Some(port), &e.keystroke, Mode::Line, cx), Key::Escape) {
+                            sh.protocol = None
+                        }
+                        cx.stop_propagation();
+                        cx.notify()
+                    }
+                }))
+                .into_any_element(),
+        )
+    }
+    fn connect_once(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((id, name, port)) = self.protocol.take() else { return };
+        let Ok(port) = port.parse::<u16>() else { return };
+        let Some(mut host) = self.vault.host(id).cloned() else { return };
+        host.port = Some(port);
+        let label = format!("{} · {name}", host.display_label());
+        match name {
+            "Telnet" | "Raw TCP" => {
+                let session = termian_native::session::tcp(host.address.trim().trim_matches(['[', ']']).into(), port, name == "Telnet");
+                let (history, log) = self.record_session(Some(id), &label, name.into(), host.os.clone());
+                let view = cx.new(|cx| super::terminal_view::TerminalView::plain(session, &self.vault.terminal, window, cx).with_log(log));
+                self.add_terminal(label, view, Some(history), super::workspace::Origin::Plain(id), cx);
+            }
+            _ => {
+                if host.settings.desktop.as_ref().map_or("SSH", Desktop::name) != name {
+                    let (username, password, _) = self.vault.credentials(&host);
+                    host.username = username;
+                    host.password = password;
+                    host.identity = None;
+                    host.settings.desktop = match name {
+                        "RDP" => Some(Desktop::Rdp { domain: String::new(), resolution: None }),
+                        "VNC" => Some(Desktop::Vnc(VncTransport::Unencrypted)),
+                        _ => None,
+                    }
+                }
+                if host.settings.desktop.is_some() {
+                    self.open_desktop_tab(host, window, cx)
+                } else {
+                    let target = termian_native::session::SshTarget::for_host(&host, &self.vault);
+                    self.open_ssh_for(Some(id), label, host.os, target, None, window, cx);
+                }
+            }
+        }
+        cx.notify();
     }
 }

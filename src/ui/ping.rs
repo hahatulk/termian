@@ -2,8 +2,9 @@ use termian_native::language::text as tr;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::time::{Duration, Instant};
 
+use crate::ui::appearance::rgb;
 use gpui::{
-    div, percentage, prelude::*, px, rgb, rgba, svg, Animation, AnimationExt, AnyElement, Context,
+    div, percentage, prelude::*, px, svg, Animation, AnimationExt, AnyElement, Context,
     Div, SharedString, Stateful, Transformation,
 };
 use termian_native::ping::{self, Reply};
@@ -18,6 +19,8 @@ use crate::Shell;
 
 const CONCURRENT: usize = 8;
 const SCAN: u32 = 0x66dcff;
+const REACHABLE: u32 = 0x22c55e;
+const UNREACHABLE: u32 = 0xef4444;
 
 #[derive(Clone, Copy)]
 enum Status {
@@ -190,7 +193,7 @@ impl Shell {
             let work = cx.background_spawn(async move { ping::check(&address, port) });
             cx.spawn(async move |this, cx| {
                 let start = Instant::now();
-                let reply = work.await;
+                let (reply, resolved) = work.await;
                 if motion::enabled() {
                     let remaining = Duration::from_millis(450).saturating_sub(start.elapsed());
                     if !remaining.is_zero() {
@@ -206,6 +209,9 @@ impl Shell {
                     if let Some(entry) = shell.host_pings.entry(&request) {
                         if current {
                             entry.status = Status::Done(reply);
+                            if let Some(ip) = resolved {
+                                shell.countries.resolved(&request.address, ip);
+                            }
                         } else {
                             shell.host_pings.entries.remove(&request.id);
                         }
@@ -217,6 +223,7 @@ impl Shell {
         }
         if self.host_pings.pending() == 0 {
             self.host_pings.batch = false;
+            self.countries.save(&self.vault.hosts);
         }
         cx.notify();
     }
@@ -253,12 +260,7 @@ impl Shell {
                         .flex()
                         .items_center()
                         .justify_center()
-                        .child(
-                            svg()
-                                .path(icon("ping"))
-                                .size(px(15.))
-                                .text_color(rgb(theme::TEXT)),
-                        ),
+                        .child(super::hosts::colored_icon("ping", 15.)),
                 )
             })
             .when(self.cards_width.get() >= 450., |d| {
@@ -280,30 +282,32 @@ impl Shell {
             Some(Status::Queued) => (0xffbb73, tr("Waiting to ping").to_owned()),
             Some(Status::Running) => (SCAN, tr("Pinging host").to_owned()),
             Some(Status::Done(Reply::Echo(ms))) => (
-                theme::ACCENT,
+                REACHABLE,
                 ms.map_or_else(
                     || "Ping replied. Click to ping again".to_owned(),
                     |ms| termian_native::ui_format!("Ping: {ms:.1} ms. Click to ping again", "Пинг: {ms:.1} мс. Нажмите для повторной проверки", ms = ms),
                 ),
             ),
-            Some(Status::Done(Reply::SshPort(ms))) => (theme::ACCENT, termian_native::ui_format!("SSH port reached in {ms:.1} ms. No ICMP reply", "Порт SSH доступен за {ms:.1} мс. Нет ответа ICMP", ms = ms)),
+            Some(Status::Done(Reply::SshPort(ms))) => (REACHABLE, termian_native::ui_format!("SSH port reached in {ms:.1} ms. No ICMP reply", "Порт SSH доступен за {ms:.1} мс. Нет ответа ICMP", ms = ms)),
             Some(Status::Done(Reply::NoReply)) => {
-                (theme::ERROR, tr("No ping reply. Click to try again").to_owned())
+                (UNREACHABLE, tr("No ping reply. Click to try again").to_owned())
             }
             Some(Status::Done(Reply::Unresolved)) => (
-                theme::ERROR,
+                UNREACHABLE,
                 tr("Address could not be resolved. Click to try again").to_owned(),
             ),
             Some(Status::Done(Reply::Unavailable)) => (
-                theme::ERROR,
+                UNREACHABLE,
                 tr("Ping unavailable. Click to try again").to_owned(),
             ),
         };
         div()
             .id(SharedString::from(format!("host-ping-{id}")))
+            .absolute()
+            .bottom(px(-8.))
+            .right(px(-8.))
             .size(px(24.))
-            .flex_none()
-            .rounded_md()
+            .rounded_full()
             .flex()
             .items_center()
             .justify_center()
@@ -314,15 +318,11 @@ impl Shell {
             .when(!matches!(status, Some(Status::Running)), |d| {
                 d.child(
                     div()
-                        .size(px(7.))
+                        .size(px(14.))
                         .rounded_full()
-                        .bg(rgb(color))
-                        .shadow(vec![gpui::BoxShadow {
-                            color: rgba((color << 8) | 0x44).into(),
-                            blur_radius: px(4.),
-                            offset: gpui::point(px(0.), px(0.)),
-                            spread_radius: px(0.),
-                        }]),
+                        .border_2()
+                        .border_color(rgb(theme::SURFACE))
+                        .bg(rgb(color)),
                 )
             })
             .tooltip(move |_, cx| cx.new(|_| Tooltip(text.clone())).into())

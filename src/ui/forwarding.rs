@@ -7,7 +7,8 @@ use termian_native::language::text as tr;
 use std::collections::HashMap;
 
 use futures::StreamExt;
-use gpui::{div, img, prelude::*, px, rgb, svg, AnyElement, Context, Div, FontWeight, KeyDownEvent, MouseButton, SharedString, Stateful, Window};
+use crate::ui::appearance::rgb;
+use gpui::{div, img, prelude::*, px, svg, AnyElement, Context, Div, FontWeight, KeyDownEvent, MouseButton, SharedString, Stateful, Window};
 use termian_native::forwarding::{ForwardEvent, Forwarding, Spec};
 use termian_native::forwarding_wizard::{self as wizard, Step};
 use termian_native::login::{Answer, HostKeyDecision, LoginEvent, LoginState};
@@ -188,7 +189,11 @@ impl Shell {
         }
         let mut target = SshTarget::for_host(host, &self.vault);
         target.known_hosts = self.store.known_hosts_path();
-        target.options = termian_native::session::SshOptions { route: target.options.route, ..termian_native::session::SshOptions::from_vault(&self.vault) };
+        target.options = termian_native::session::SshOptions {
+            gateway: target.options.gateway,
+            route: target.options.route,
+            ..termian_native::session::SshOptions::from_vault(&self.vault)
+        };
         let spec = Spec {
             kind: rule.kind,
             bind_address: if rule.bind_address.trim().is_empty() { "127.0.0.1".into() } else { rule.bind_address.clone() },
@@ -196,7 +201,14 @@ impl Shell {
             destination: rule.destination.clone(),
             destination_port: rule.destination_port.unwrap_or(0),
         };
-        let mut forwarding = Forwarding::start(target, spec);
+        let attached=self.workspaces.values().flat_map(|w|w.panes.values()).find_map(|p|{
+            if !matches!(p.origin,super::workspace::Origin::Host(id) if id==host.id){return None}
+            p.view.read(cx).channels_for(&target)
+        }).or_else(||std::iter::once(&self.sftp).chain(self.transfer_tabs.values()).find_map(|t|t.channels_for(host,&target)));
+        let mut forwarding = match attached{
+            Some(channels)=>Forwarding::attached(&channels,spec),
+            None=>Forwarding::start(target,spec),
+        };
         self.rules.generation += 1;
         let generation = self.rules.generation;
         if let Some(mut events) = forwarding.take_events() {
@@ -213,6 +225,14 @@ impl Shell {
                         break;
                     }
                 }
+                let _ = this.update_in(cx, |shell, window, cx| {
+                    if shell.rules.running.get(&id).map(|(_, g)| *g) == Some(generation)
+                        && matches!(shell.rules.status.get(&id), Some(RuleStatus::Active { .. } | RuleStatus::Connecting(_)))
+                    {
+                        shell.on_forward_event(id, ForwardEvent::Closed(None), window);
+                        cx.notify();
+                    }
+                });
             })
             .detach();
         }
@@ -391,10 +411,10 @@ impl Shell {
         }
         for host in hosts {
             let id = host.id;
-            list = list.child(menu_row(format!("rule-host-{id}"), host.display_label(), false, false)
+            list = list.child(menu_row(format!("rule-host-{id}"), host.display_label(), false, false).child(self.host_tile_sized(host, 24., 14.))
                 .on_click(cx.listener(move |shell, _, window, cx| shell.select_rule_host(id, window, cx))));
         }
-        div().occlude().p_1().rounded_md().bg(rgb(theme::INPUT)).child(search).child(list)
+        div().occlude().p_1().rounded(px(12.)).bg(rgb(theme::INPUT)).child(search).child(list)
     }
 
     fn host_field(&self, label: &str, window: &Window, cx: &mut Context<Self>) -> Div {
@@ -454,9 +474,9 @@ impl Shell {
             (Step::Destination, _) => tr("The destination address and port where the traffic will be forwarded."),
             (Step::Label, _) => "",
         };
-        let mut header = div().flex().flex_col().gap(px(20.)).child(div().font_weight(FontWeight::SEMIBOLD).child(question));
+        let mut header = div().flex().flex_col().gap(px(12.)).child(div().font_weight(FontWeight::SEMIBOLD).child(question));
         if step == Step::Kind {
-            header = header.child(div().flex().p_1().gap_1().rounded_md().bg(rgb(theme::INPUT)).children([RuleKind::Local, RuleKind::Remote, RuleKind::Dynamic].map(|k| {
+            header = header.child(div().flex().p_1().gap_1().rounded_full().bg(rgb(theme::INPUT)).children([RuleKind::Local, RuleKind::Remote, RuleKind::Dynamic].map(|k| {
                 div()
                     .id(SharedString::from(format!("wizard-kind-{}", kind_name(k))))
                     .flex_1()
@@ -477,7 +497,7 @@ impl Shell {
             RuleKind::Remote => "pf_remote",
             RuleKind::Dynamic => "pf_dynamic",
         };
-        let mut content = div().flex().flex_col().gap(px(20.)).when(!explanation.is_empty(), |d| d.child(div().text_sm().child(explanation)));
+        let mut content = div().flex().flex_col().gap(px(12.)).when(!explanation.is_empty(), |d| d.child(div().text_sm().child(explanation)));
         content = match step {
             Step::Kind => content.child(continue_button(tr("Continue"), cx)).child(dialog::button("wizard-skip", tr("Skip wizard"), Kind::Regular, false).w_full().on_click(cx.listener(|shell, _, window, cx| {
                 if let Some(editor) = &mut shell.rules.editor {
@@ -515,7 +535,7 @@ impl Shell {
         div()
             .flex()
             .flex_col()
-            .gap(px(20.))
+            .gap(px(12.))
             .text_color(rgb(theme::TEXT))
             .children(back)
             .child(header)
@@ -548,7 +568,7 @@ impl Shell {
 
         // Local / Remote / Dynamic, only while adding a rule, as in the legacy form.
         let kinds = editor.created_here.then(|| {
-            div().flex().p_1().gap_1().rounded_md().bg(rgb(theme::INPUT)).children([RuleKind::Local, RuleKind::Remote, RuleKind::Dynamic].map(|kind| {
+            div().flex().p_1().gap_1().rounded_full().bg(rgb(theme::INPUT)).children([RuleKind::Local, RuleKind::Remote, RuleKind::Dynamic].map(|kind| {
                 let selected = rule.kind == kind;
                 div()
                     .id(SharedString::from(format!("rule-kind-{}", kind_name(kind))))
@@ -573,7 +593,7 @@ impl Shell {
         };
         let mut form = card(&format!("{} Port Forwarding", kind_name(rule.kind)))
             .children(kinds)
-            .child(div().py(px(20.)).flex().justify_center().child(img(icon(diagram)).w(px(250.)).h(px(150.))))
+            .child(div().py(px(12.)).flex().justify_center().child(img(icon(diagram)).w(px(250.)).h(px(150.))))
             .child(self.rule_input(Field::Label, tr("Label"), rule.label.clone(), window, cx));
         let destination = |form: Div, cx: &mut Context<Self>| {
             form.child(self.rule_input(Field::Destination, tr("Destination address *"), rule.destination.clone(), window, cx))
@@ -604,7 +624,7 @@ impl Shell {
         let form = if editor.created_here {
             form.child(
                 div()
-                    .mt(px(20.))
+                    .mt(px(12.))
                     .flex()
                     .flex_col()
                     .items_center()
@@ -625,7 +645,7 @@ impl Shell {
         };
         let id = rule.id;
         let footer = (editor.wizard.is_none() && (!editor.created_here || self.vault.rule(id).is_some())).then(|| {
-            div().flex_none().p(px(15.)).border_t_1().border_color(rgb(theme::TITLE_BAR)).flex().justify_end().child(
+            div().flex_none().p(px(12.)).border_t_1().border_color(rgb(theme::TITLE_BAR)).flex().justify_end().child(
                 dialog::button("rule-remove", tr("Remove"), Kind::Error, false).on_click(cx.listener(|shell, _, _, cx| {
                     if let Some(editor) = &mut shell.rules.editor {
                         editor.confirm_remove = true;
@@ -646,12 +666,13 @@ impl Shell {
             .occlude()
             .flex()
             .flex_col()
-            .bg(rgb(theme::BACKGROUND))
+            .rounded_l(px(24.)).overflow_hidden()
+            .bg(rgb(theme::SIDEBAR))
             .border_l_1()
             .border_color(rgb(theme::TITLE_BAR))
             .shadow_lg()
             .child(header)
-            .child(div().id("rule-body").flex_1().overflow_y_scroll().p(px(15.)).child(match editor.wizard {
+            .child(div().id("rule-body").flex_1().overflow_y_scroll().p(px(12.)).child(match editor.wizard {
                 Some(step) => self.render_wizard_step(step, window, cx),
                 None => form,
             }))
@@ -681,9 +702,9 @@ impl Shell {
         let status = self.rules.status.get(&id);
         // The tile turns green while the rule runs; the subtitle says what is going on.
         let (tile_color, subtitle) = match status {
-            Some(RuleStatus::Active { port }) => (theme::ACCENT, format!("Active on {}:{port}", rule.bind_address)),
+            Some(RuleStatus::Active { port }) => (0x207869, format!("Active on {}:{port}", rule.bind_address)),
             Some(RuleStatus::Connecting(_)) => (theme::TILE_BLUE, "Connecting…".to_owned()),
-            Some(RuleStatus::Failed(reason)) => (theme::ERROR, reason.clone()),
+            Some(RuleStatus::Failed(reason)) => (0x994541, reason.clone()),
             None => (theme::TILE_BLUE, if rule.is_valid() { rule.rule_text(&self.vault) } else { String::new() }),
         };
         let group = SharedString::from(format!("rule-card-{id}"));
@@ -694,16 +715,17 @@ impl Shell {
             .flex()
             .items_center()
             .justify_center()
-            .rounded_md()
+            .rounded(px(12.))
             .invisible()
             .group_hover(group.clone(), |s| s.visible())
-            .hover(|s| s.bg(rgb(theme::INPUT)))
-            .child(svg().path(icon("edit")).size(px(12.)).text_color(rgb(theme::TEXT)))
+            .hover(super::pointer::hover)
+            .child(super::hosts::colored_icon("edit", 12.))
             .on_click(cx.listener(move |shell, _, window, cx| {
                 cx.stop_propagation();
                 shell.edit_rule(id, window, cx);
             }));
-        entity_card(format!("rule-{id}").into(), tile("port_forwarding", tile_color), rule.title(&self.vault), subtitle)
+        let flag = rule.host.and_then(|id| self.vault.host(id)).and_then(|h| self.countries.get(&h.address));
+        entity_card(format!("rule-{id}").into(), super::hosts::flag_tile(tile("port_forwarding", tile_color), flag, 40.), rule.title(&self.vault), subtitle)
             .group(group)
             .child(edit)
             .on_click(cx.listener(move |shell, _, window, cx| shell.toggle_rule(id, window, cx)))
@@ -749,6 +771,7 @@ impl Shell {
                     label: host.map(|h| h.display_label()).unwrap_or(""),
                     subtitle: format!("SSH {}", host.map(|h| h.destination()).unwrap_or_default()),
                     os: host.and_then(|h| h.os.as_deref()),
+                    flag: host.and_then(|h| self.countries.get(&h.address)),
                     identities: &[],
                 };
                 let actions = LoginActions {

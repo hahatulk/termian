@@ -1,7 +1,17 @@
 use crate::theme;
 use eframe::egui::{self, Color32, FontData, FontDefinitions, FontFamily, Stroke};
 
+type Palette = (bool, Vec<(u32, u32)>);
+
+static PALETTE: std::sync::LazyLock<Palette> = std::sync::LazyLock::new(|| {
+    std::env::var("TERMIAN_WINDOW_PALETTE").ok()
+        .and_then(|v| serde_json::from_str(&v).ok()).unwrap_or_default()
+});
+
+
 pub fn color(value: u32) -> Color32 {
+
+    let value = PALETTE.1.iter().find(|(k, _)| *k == value).map_or(value, |(_, color)| *color);
     Color32::from_rgb((value >> 16) as u8, (value >> 8) as u8, value as u8)
 }
 
@@ -9,7 +19,7 @@ pub fn apply(ctx: &egui::Context) {
     let mut fonts = FontDefinitions::default();
     fonts.font_data.insert(
         theme::UI_FONT.into(),
-        FontData::from_static(include_bytes!("../assets/fonts/CircularXX-Book.ttf")),
+        FontData::from_static(include_bytes!("../assets/fonts/Manrope-650.ttf")),
     );
     fonts
         .families
@@ -18,8 +28,10 @@ pub fn apply(ctx: &egui::Context) {
         .insert(0, theme::UI_FONT.into());
     ctx.set_fonts(fonts);
 
-    ctx.set_theme(egui::Theme::Dark);
-    let mut v = egui::Visuals::dark();
+    ctx.set_theme(if PALETTE.0 { egui::Theme::Light } else { egui::Theme::Dark });
+    let mut v = if PALETTE.0 { egui::Visuals::light() } else { egui::Visuals::dark() };
+    v.window_rounding = egui::Rounding::same(22.);
+    v.menu_rounding = egui::Rounding::same(16.);
     v.panel_fill = color(theme::BACKGROUND);
     v.window_fill = color(theme::SURFACE);
     v.faint_bg_color = color(theme::SIDEBAR);
@@ -33,44 +45,46 @@ pub fn apply(ctx: &egui::Context) {
     for (state, background, border, text) in [
         (
             &mut v.widgets.noninteractive,
-            theme::SIDEBAR,
+            color(theme::SIDEBAR),
             theme::SURFACE_ACTIVE,
             theme::TEXT,
         ),
         (
             &mut v.widgets.inactive,
-            theme::SURFACE,
+            color(theme::SURFACE),
             theme::SURFACE,
             theme::TEXT,
         ),
         (
             &mut v.widgets.hovered,
-            theme::SURFACE_ACTIVE,
+            Color32::from_white_alpha(theme::HOVER_ALPHA),
             theme::INPUT,
             theme::TEXT,
         ),
         (
             &mut v.widgets.active,
-            theme::INPUT,
+            Color32::from_white_alpha(theme::PRESS_ALPHA),
             theme::ACCENT,
             theme::TEXT,
         ),
         (
             &mut v.widgets.open,
-            theme::SURFACE_ACTIVE,
+            color(theme::SURFACE_ACTIVE),
             theme::INPUT,
             theme::TEXT,
         ),
     ] {
-        state.bg_fill = color(background);
-        state.weak_bg_fill = color(background);
+        state.bg_fill = background;
+        state.weak_bg_fill = background;
         state.bg_stroke = Stroke::new(1.0_f32, color(border));
         state.fg_stroke = Stroke::new(1.0_f32, color(text));
-        state.rounding = egui::Rounding::same(5.0);
+        state.rounding = egui::Rounding::same(10.0);
     }
     ctx.set_visuals(v);
     ctx.style_mut(|s| {
+        s.spacing.window_margin = egui::Margin::same(12.0);
+        s.spacing.menu_margin = egui::Margin::same(6.0);
         s.spacing.item_spacing = egui::vec2(8.0, 6.0);
-        s.spacing.button_padding = egui::vec2(9.0, 5.0);
+        s.spacing.button_padding = egui::vec2(11.0, 6.0);
     });
 }

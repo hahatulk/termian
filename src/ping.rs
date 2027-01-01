@@ -12,22 +12,23 @@ pub enum Reply {
     Unavailable,
 }
 
-pub fn check(address: &str, ssh_port: u16) -> Reply {
+pub fn check(address: &str, ssh_port: u16) -> (Reply, Option<IpAddr>) {
     let address = address.trim();
     let address = address
         .strip_prefix('[')
         .and_then(|s| s.strip_suffix(']'))
         .unwrap_or(address);
     if address.is_empty() || address.starts_with('-') || address.chars().any(char::is_whitespace) {
-        return Reply::Unresolved;
+        return (Reply::Unresolved, None);
     }
 
     let addresses = match (address, 0).to_socket_addrs() {
         Ok(addresses) => addresses,
-        Err(_) => return Reply::Unresolved,
+        Err(_) => return (Reply::Unresolved, None),
     };
     let mut tried = [false; 2];
     let mut result = Reply::Unresolved;
+    let mut resolved = None;
     for addr in addresses {
         let ip = addr.ip();
         if ip.is_unspecified()
@@ -40,18 +41,19 @@ pub fn check(address: &str, ssh_port: u16) -> Reply {
         if std::mem::replace(&mut tried[family], true) {
             continue;
         }
+        resolved.get_or_insert(ip);
         match probe(addr, ssh_port, send, |endpoint| {
             let start = Instant::now();
             TcpStream::connect_timeout(&endpoint, TIMEOUT)
                 .ok().map(|_| start.elapsed().as_secs_f64() * 1000.)
         }) {
-            reply @ (Reply::Echo(_) | Reply::SshPort(_)) => return reply,
+            reply @ (Reply::Echo(_) | Reply::SshPort(_)) => return (reply, Some(ip)),
             Reply::NoReply => result = Reply::NoReply,
             other if result != Reply::NoReply => result = other,
             _ => {}
         }
     }
-    result
+    (result, resolved)
 }
 
 pub fn echo_addr(addr: SocketAddr) -> Reply {

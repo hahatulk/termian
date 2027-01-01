@@ -865,6 +865,37 @@ async fn copy_parts<E: Fn(TransferEvent)>(run: &mut Run<'_, E>, stage: &str, fro
             }
         }
         if !part.is_dir {
+            #[cfg(windows)]
+            if let (Fs::Remote(sftp, _), Fs::Local) = (&run.source, &run.target) {
+                if let Ok(attrs) = sftp.metadata(&from).await {
+                    let meta = serde_json::json!({
+                        "uid": attrs.uid, "gid": attrs.gid, "mode": attrs.permissions,
+                        "mtime": attrs.mtime, "atime": attrs.atime
+                    });
+                    if let Err(e) = tokio::fs::write(format!("{to}:termian.unix"), meta.to_string()).await {
+                        if !matches!(e.raw_os_error(), Some(1 | 50 | 123)) {
+                            return TransferEvent::CommitFailed { error: at(&to, e) };
+                        }
+                    }
+                }
+            }
+            #[cfg(windows)]
+            if let (Fs::Local, Fs::Remote(sftp, _)) = (&run.source, &run.target) {
+                if let Ok(json) = tokio::fs::read(format!("{from}:termian.unix")).await {
+                    if let Ok(meta) = serde_json::from_slice::<serde_json::Value>(&json) {
+                        let attr = |k: &str| meta[k].as_u64().and_then(|n| u32::try_from(n).ok());
+                        let attrs = Metadata {
+                            permissions: attr("mode").map(|m| m & 0o777),
+                            atime: attr("atime"),
+                            mtime: attr("mtime"),
+                            ..Default::default()
+                        };
+                        if let Err(e) = sftp.set_metadata(&to, attrs).await {
+                            return TransferEvent::CommitFailed { error: at(&to, e) };
+                        }
+                    }
+                }
+            }
             run.progress.files_done += 1;
             run.report(true);
         }

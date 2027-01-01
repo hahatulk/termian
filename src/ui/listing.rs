@@ -5,7 +5,8 @@
 use termian_native::language::text as tr;
 use std::{cell::Cell, rc::Rc};
 
-use gpui::{anchored, div, prelude::*, px, rgb, svg, AnyElement, Context, Corner, Div, FocusHandle, KeyDownEvent, MouseButton, Point, Pixels, SharedString, Stateful, Window};
+use crate::ui::appearance::rgb;
+use gpui::{anchored, div, prelude::*, px, svg, AnyElement, Context, Corner, Div, FocusHandle, KeyDownEvent, MouseButton, Point, Pixels, SharedString, Stateful, Window};
 use termian_native::listing::{self, Listing, SortOrder, ViewMode};
 use termian_native::theme;
 use termian_native::vault::RuleKind;
@@ -28,6 +29,8 @@ pub enum MenuKind {
 /// Toolbar state shared by the Vaults sections.
 #[derive(Default)]
 pub struct ListingState {
+    pub favorites: bool,
+    pub connected: bool,
     pub menu: Option<(MenuKind, Point<Pixels>)>,
     menu_invoker: Option<FocusHandle>,
     /// The search field opened by the magnifier, per section.
@@ -61,7 +64,7 @@ fn row(id: String, leading: impl IntoElement, label: &str, checked: bool) -> Sta
         .flex()
         .items_center()
         .gap_3()
-        .rounded_md()
+        .rounded(px(12.))
         .text_color(rgb(theme::TEXT))
         .menu_feedback(false)
         .child(leading)
@@ -71,7 +74,11 @@ fn row(id: String, leading: impl IntoElement, label: &str, checked: bool) -> Sta
 
 impl Shell {
     pub(crate) fn listing(&self, key: &str) -> Listing {
-        self.vault.listing.get(key).copied().unwrap_or_default()
+        self.vault
+            .listing
+            .get(key)
+            .copied()
+            .unwrap_or_else(|| Listing { view: if key == "hosts" { ViewMode::List } else { ViewMode::Grid }, ..Listing::default() })
     }
 
     fn set_listing(&mut self, key: &str, change: impl FnOnce(&mut Listing), window: &mut Window, cx: &mut Context<Self>) {
@@ -88,14 +95,13 @@ impl Shell {
     /// Cards laid out as the section's view: as many columns as fit (legacy
     /// cards are at least about 220 px wide), or one.
     pub(crate) fn cards(&self, key: &str) -> Div {
-        const MIN_CARD: f32 = 220.;
         const GAP: f32 = 12.;
-        let max_columns = if key == "hosts" { 4 } else { 8 };
+        let (min_card, max_columns) = if key == "hosts" { (264., 4) } else { (220., 8) };
         let columns = match self.listing(key).view {
-            ViewMode::Grid => (((self.cards_width.get() + GAP) / (MIN_CARD + GAP)).floor() as u16).clamp(1, max_columns),
+            ViewMode::Grid => (((self.cards_width.get() + GAP) / (min_card + GAP)).floor() as u16).clamp(1, max_columns),
             ViewMode::List => 1,
         };
-        div().grid().grid_cols(columns).gap_3()
+        div().grid().grid_cols(columns).gap(px(if columns == 1 { 3. } else { GAP }))
     }
 
     /// Items in the section's order, without those the search leaves out.
@@ -178,14 +184,14 @@ impl Shell {
         let color = if active { theme::ACCENT } else { theme::TEXT };
         let button = div()
             .id(SharedString::from(id))
-            .h(px(28.))
-            .px_1()
+            .h(px(42.))
+            .px_3().bg(rgb(theme::INPUT))
             .flex()
             .items_center()
             .gap(px(4.))
-            .rounded_md()
+            .rounded(px(18.))
             .when(open, |d| d.bg(rgb(theme::SURFACE_ACTIVE)).surface_feedback(theme::SURFACE_ACTIVE))
-            .when(!open, |d| d.icon_feedback())
+            .when(!open, |d| d.surface_feedback(theme::INPUT))
             .child(leading)
             .child(svg().path(icon("caret_down")).size(px(10.)).text_color(rgb(color)).when(open, |s| s.with_transformation(gpui::Transformation::rotate(gpui::radians(std::f32::consts::PI)))));
         self.list_menu_button(kind, None, button, cx).into_any_element()
@@ -205,12 +211,12 @@ impl Shell {
                         .track_focus(&self.list_focus)
                         .on_key_down(cx.listener(Self::on_list_search_key))
                         .w(px(220.))
-                        .h(px(30.))
-                        .px_2()
+                        .h(px(42.))
+                        .px_3()
                         .flex()
                         .items_center()
                         .gap_2()
-                        .rounded_md()
+                        .rounded_full()
                         .bg(rgb(theme::INPUT))
                         .border_1()
                         .border_color(rgb(if focused { theme::ACCENT } else { theme::INPUT }))
@@ -221,11 +227,11 @@ impl Shell {
                 }
                 None => div()
                     .id("section-search-open")
-                    .size(px(28.))
+                    .size(px(42.)).bg(rgb(theme::INPUT))
                     .flex()
                     .items_center()
                     .justify_center()
-                    .rounded_md()
+                    .rounded_full()
                     .icon_feedback()
                     .child(svg().path(icon("search")).size(px(18.)).text_color(rgb(theme::TEXT)))
                     .on_click(cx.listener(move |shell, _, window, cx| {
@@ -240,15 +246,21 @@ impl Shell {
             ViewMode::Grid => "grid",
             ViewMode::List => "list",
         };
-        out.push(self.dropdown(format!("{key}-view"), MenuKind::View(key), svg().path(icon(view_icon)).size(px(16.)).text_color(rgb(theme::TEXT)).into_any_element(), false, cx));
+        out.push(self.dropdown(
+            format!("{key}-view"),
+            MenuKind::View(key),
+            super::hosts::colored_icon(view_icon, 16.).into_any_element(),
+            false,
+            cx,
+        ));
         if tags {
             let active = !self.list.tags.is_empty();
-            out.push(self.dropdown("hosts-tags".into(), MenuKind::Tags, svg().path(icon("tag")).size(px(16.)).text_color(rgb(if active { theme::ACCENT } else { theme::TEXT })).into_any_element(), active, cx));
+            out.push(self.dropdown("hosts-tags".into(), MenuKind::Tags, super::hosts::colored_icon("tag", 16.).into_any_element(), active, cx));
         }
         let sort_icon = match listing.sort {
             SortOrder::AZ => badge("Az").into_any_element(),
             SortOrder::ZA => badge("Za").into_any_element(),
-            _ => svg().path(icon("calendar")).size(px(14.)).text_color(rgb(theme::TEXT)).into_any_element(),
+            _ => super::hosts::colored_icon("calendar", 14.).into_any_element(),
         };
         out.push(self.dropdown(format!("{key}-sort"), MenuKind::Sort(key), sort_icon, false, cx));
         out
@@ -290,24 +302,27 @@ impl Shell {
                 let view = self.listing(key).view;
                 for (mode, name, label) in [(ViewMode::Grid, "grid", tr("Grid")), (ViewMode::List, "list", tr("List"))] {
                     panel = panel.child(
-                        row(format!("view-{label}"), svg().path(icon(name)).size(px(16.)).text_color(rgb(theme::TEXT_MUTED)), label, view == mode)
+                        row(format!("view-{label}"), super::hosts::colored_icon(name, 16.), label, view == mode)
                             .on_click(cx.listener(move |shell, _, window, cx| shell.set_listing(key, |l| l.view = mode, window, cx))),
                     );
                 }
             }
             MenuKind::Sort(key) => {
+                panel = panel.max_h(window.viewport_size().height).overflow_y_scroll();
                 let sort = self.listing(key).sort;
-                for (i, order) in SortOrder::ALL.into_iter().enumerate() {
+                let extra = [SortOrder::Manual, SortOrder::Cpu, SortOrder::Ram, SortOrder::Disk, SortOrder::Address];
+                for (i, order) in SortOrder::ALL.into_iter().chain(extra.into_iter().filter(|_| key == "hosts")).enumerate() {
                     if i == 2 {
                         panel = panel.child(div().my_2().mx_2().h(px(1.)).bg(rgb(theme::SURFACE_ACTIVE)));
                     }
                     let leading = match order {
                         SortOrder::AZ => badge("Az").into_any_element(),
                         SortOrder::ZA => badge("Za").into_any_element(),
-                        _ => svg().path(icon("calendar")).size(px(14.)).text_color(rgb(theme::TEXT_MUTED)).into_any_element(),
+                        _ => super::hosts::colored_icon("calendar", 14.).into_any_element(),
                     };
                     panel = panel.child(
-                        row(format!("sort-{i}"), leading, order.label(), sort == order).on_click(cx.listener(move |shell, _, window, cx| shell.set_listing(key, |l| l.sort = order, window, cx))),
+                        row(format!("sort-{i}"), leading, tr(order.label()), sort == order)
+                            .on_click(cx.listener(move |shell, _, window, cx| shell.set_listing(key, |l| l.sort = order, window, cx))),
                     );
                 }
             }
@@ -324,7 +339,7 @@ impl Shell {
                         .flex()
                         .items_center()
                         .gap_2()
-                        .rounded_md()
+                        .rounded(px(12.))
                         .bg(rgb(theme::TITLE_BAR))
                         .border_1()
                         .border_color(rgb(if focused { theme::ACCENT } else { theme::SURFACE_ACTIVE }))

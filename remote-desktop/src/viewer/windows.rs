@@ -5,7 +5,7 @@ use crate::{
     gateway_credentials,
     language::text as tr,
     monitors,
-    profile::{DesktopEvent, DesktopRequest, GatewayMode, Profile, Protocol},
+    profile::{DesktopEvent, DesktopRequest, DesktopShortcut, GatewayMode, Profile, Protocol, TabControls, TabInput, TabOutput},
     theme,
 };
 use eframe::egui::{self, Context, Event, Key, ViewportCommand, ViewportId};
@@ -59,14 +59,9 @@ fn toggle_fullscreen(ctx: &Context) -> bool {
 
 impl Desktop {
     fn open(id: u64, request: DesktopRequest, ctx: &Context) -> anyhow::Result<Self> {
-        let mut profile = request.profile;
+        let profile = request.profile;
         let password = Zeroizing::new(request.password);
         let gateway_secret = Zeroizing::new(request.gateway_password);
-        if profile.dynamic_resolution() {
-            if let Some(size) = desktop_size(ctx.screen_rect().size(), ctx.pixels_per_point()) {
-                (profile.width, profile.height) = size;
-            }
-        }
         profile.validate_connection()?;
         let rdp = if profile.protocol == Protocol::Rdp {
             let layout = monitors::layout(&profile)?;
@@ -347,7 +342,12 @@ impl eframe::App for Viewer {
         if ctx.input(|i| i.viewport().close_requested()) {
             ctx.send_viewport_cmd(ViewportCommand::CancelClose);
         }
-        for (id, request) in self.requests.try_iter() {
+        for (id, mut request) in self.requests.try_iter() {
+            if request.profile.dynamic_resolution() {
+                if let Some(size) = desktop_size(ctx.screen_rect().size(), ctx.pixels_per_point()) {
+                    (request.profile.width, request.profile.height) = size;
+                }
+            }
             match Desktop::open(id, request, ctx) {
                 Ok(desktop) => self.desktops.push(desktop),
                 Err(error) => report(id, DesktopEvent::Closed(Some(error.to_string()))),
@@ -441,4 +441,281 @@ impl eframe::App for Viewer {
             self.change_view(next, ctx);
         }
     }
+}
+
+impl Session {
+    fn tab_shortcut(&mut self, shortcut: DesktopShortcut) {
+        match shortcut {
+            DesktopShortcut::Copy => self.shortcut(46, b'c'.into()),
+            DesktopShortcut::Cut => self.shortcut(45, b'x'.into()),
+            DesktopShortcut::Paste if self.rdp_clipboard => self.paste(None),
+            DesktopShortcut::Paste => self.shortcut(47, b'v'.into()),
+            DesktopShortcut::AltTab => {
+                self.release();
+                self.key(56, 0xffe9, true);
+                self.key(15, 0xff09, true);
+                self.key(15, 0xff09, false);
+                self.key(56, 0xffe9, false);
+            }
+            DesktopShortcut::CtrlAltDel => {
+                self.release();
+                self.key(29, 0xffe3, true);
+                self.key(56, 0xffe9, true);
+                self.key(0x153, 0xffff, true);
+                self.key(0x153, 0xffff, false);
+                self.key(56, 0xffe9, false);
+                self.key(29, 0xffe3, false);
+            }
+        }
+    }
+
+    fn tab_input(&mut self, event: TabInput) {
+        use super::Input;
+        match event {
+            TabInput::Pointer(x, y, button, down, wheel) => {
+                self.last = (x, y);
+                if down {
+                    self.buttons |= button;
+                } else {
+                    self.buttons &= !button;
+                }
+                self.send(Input::Pointer {
+                    x,
+                    y,
+                    button,
+                    down,
+                    wheel,
+                });
+            }
+            TabInput::Active(active) => {
+                if !active {
+                    self.release();
+                }
+                let mut display = self.output.display.lock().unwrap();
+                display.clipboard_active = active && self.rdp_clipboard;
+                if !active {
+                    display.clipboard = None;
+                }
+            }
+            TabInput::Key {
+                name,
+                physical,
+                text,
+                down,
+                ctrl,
+                shift,
+                alt,
+                platform,
+            } => {
+                let mods = egui::Modifiers {
+                    ctrl,
+                    shift,
+                    alt,
+                    mac_cmd: platform,
+                    command: down && (ctrl || platform),
+                };
+                self.tab_key(&name, physical.as_deref(), text, down, mods);
+            }
+            TabInput::Modifiers(ctrl, shift, alt) => {
+                self.modifiers(egui::Modifiers {
+                    ctrl,
+                    shift,
+                    alt,
+                    command: ctrl,
+                    ..Default::default()
+                });
+            }
+            TabInput::Shortcut(shortcut) => self.tab_shortcut(shortcut),
+            TabInput::Resize(w, h) => {
+                if crate::profile::Profile::valid_desktop_size(w, h, 1) && (w, h) != self.requested_size {
+                    self.pending_size = Some((
+                        (w, h),
+                        std::time::Instant::now() + std::time::Duration::from_millis(200),
+                    ));
+                } else {
+                    self.pending_size = None;
+                }
+            }
+            TabInput::Upload(path) => {
+                self.release();
+                if path.is_some() {
+                    self.output.transfer(super::Transfer::Waiting);
+                }
+                self.send(Input::Upload(path));
+            }
+            TabInput::PasteText => self.paste_text(),
+            TabInput::PasteFile => {
+                self.release();
+                self.send(Input::PasteFile);
+            }
+            TabInput::ShareFolder(path) => {
+                self.release();
+                self.output.display.lock().unwrap().folder_pending = true;
+                self.send(Input::ShareFolder(path));
+            }
+            TabInput::Usb(request) => {
+                self.release();
+                self.request_usb(request);
+            }
+            TabInput::Direct(direct) => {
+                self.release();
+                self.direct = direct;
+            }
+            TabInput::Keyboard(show) => {
+                self.release();
+                self.show_keyboard = show;
+            }
+            TabInput::Tap(scan) if self.show_keyboard => self.tap_scan(scan),
+            TabInput::Tap(_) | TabInput::Trust(_) => {}
+        }
+    }
+}
+
+pub fn in_tab(request: DesktopRequest) -> anyhow::Result<()> {
+    use std::io::{BufRead, Write};
+    let ctx = Context::default();
+    let mut desktop = Desktop::open(0, request, &ctx)?;
+    let (tx, rx) = std::sync::mpsc::sync_channel(256);
+    std::thread::spawn(move || {
+        for line in std::io::stdin().lock().lines().map_while(Result::ok) {
+            let Ok(event) = serde_json::from_str::<TabInput>(&line) else {
+                break;
+            };
+            if tx.send(event).is_err() {
+                break;
+            }
+        }
+    });
+    let mut writer = std::io::BufWriter::new(std::io::stdout().lock());
+    let mut pixels = Vec::new();
+    let mut cert = None;
+    let mut status = String::new();
+    let session = &mut desktop.session;
+    session.direct = desktop.profile.protocol == Protocol::Rdp;
+    let mut previous = TabControls::default();
+    let mut keyboard = None;
+    loop {
+        if let Some((size, deadline)) = session.pending_size {
+            if std::time::Instant::now() >= deadline {
+                session.request_resize(size, &ctx);
+            }
+        }
+        let mut send = |event: TabOutput| writeln!(writer, "{}", serde_json::to_string(&event)?);
+        let (frame, finished, info, prompt, controls, usb, clipboard, indicators) = {
+            let mut display = session.output.display.lock().unwrap();
+            let controls = TabControls {
+                transfer: display.transfer,
+                folder: display.folder.as_ref().map(|p| {
+                    p.file_name()
+                        .unwrap_or(p.as_os_str())
+                        .to_string_lossy()
+                        .into_owned()
+                }),
+                folder_pending: display.folder_pending,
+                folder_failed: display.folder_failed,
+                clipboard_failed: display.clipboard_failed,
+            };
+            let clipboard = if display.clipboard_active {
+                display.clipboard.take()
+            } else {
+                None
+            };
+            (
+                display.frame.take(),
+                display.finished,
+                display.status.clone(),
+                display.certificate.take(),
+                controls,
+                display.usb.take(),
+                clipboard,
+                (display.caps_lock, display.num_lock),
+            )
+        };
+        if finished {
+            send(TabOutput::Closed(info))?;
+            writer.flush()?;
+            break;
+        }
+        if info != status {
+            status = info;
+            send(TabOutput::Status(status.clone()))?;
+        }
+        if let Some((prompt, reply)) = prompt {
+            send(TabOutput::Certificate(prompt.fingerprint))?;
+            cert = Some(reply);
+        }
+        if let Some(content) = clipboard {
+            if arboard::Clipboard::new()
+                .and_then(|mut c| match content {
+                    Content::Text(text) => c.set_text(text),
+                    Content::Image(image) => c.set_image(image),
+                })
+                .is_err()
+            {
+                session.output.clipboard_failed();
+            }
+        }
+        if controls != previous {
+            send(TabOutput::Controls(controls.clone()))?;
+            previous = controls;
+        }
+        if let Some(usb) = usb {
+            send(TabOutput::Usb((*usb).clone()))?;
+        }
+        if session.show_keyboard {
+            let state = (indicators, session.held.clone());
+            if keyboard.as_ref() != Some(&state) {
+                send(TabOutput::Keyboard(session.key_caps()))?;
+                keyboard = Some(state);
+            }
+        } else {
+            keyboard = None;
+        }
+        if let Some(frame) = frame {
+            let [w, h] = match frame {
+                Frame::Image(image) => {
+                    pixels.clear();
+                    pixels.extend(image.pixels.iter().flat_map(|p| [p.b(), p.g(), p.r(), 255]));
+                    image.size
+                }
+                Frame::Desktop {
+                    size: [w, h],
+                    patches,
+                } => {
+                    anyhow::ensure!(w.saturating_mul(h) <= 16_777_216, "Desktop is too large");
+                    pixels.resize(w * h * 4, 0u8);
+                    for patch in patches {
+                        let [x, y] = patch.pos;
+                        let [pw, ph] = patch.size;
+                        anyhow::ensure!(
+                            pw > 0 && x + pw <= w && y + ph <= h && patch.bytes.len() == pw * ph * 4,
+                            "Invalid desktop region"
+                        );
+                        for (row, data) in patch.bytes.chunks_exact(pw * 4).enumerate() {
+                            let offset = ((y + row) * w + x) * 4;
+                            pixels[offset..offset + data.len()].copy_from_slice(data);
+                            for alpha in pixels[offset + 3..offset + data.len()].iter_mut().step_by(4) {
+                                *alpha = 255
+                            }
+                        }
+                    }
+                    [w, h]
+                }
+            };
+            send(TabOutput::Image(w, h))?;
+            writer.write_all(&pixels)?;
+        }
+        writer.flush()?;
+        match rx.recv_timeout(std::time::Duration::from_millis(16)) {
+            Ok(TabInput::Trust(yes)) => {
+                if let Some(tx) = cert.take() {
+                    let _ = tx.send(yes);
+                }
+            }
+            Ok(event) => session.tab_input(event),
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
+            Err(_) => {}
+        }
+    }
+    Ok(())
 }

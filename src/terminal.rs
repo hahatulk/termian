@@ -765,6 +765,20 @@ mod tests {
     }
 
     #[test]
+    fn paste_and_recent_command_output_filter_control_bytes() {
+        assert_eq!(clean_paste("first\r\nsecond\r\0\x1b\u{202e}\t"), "first\nsecond\n\t");
+        let mut log = Transcript::default();
+        for n in 0..12 {
+            log.start();
+            log.feed(format!("\x1b[32m{n}\x1b[0m\r\n").as_bytes());
+            log.finish();
+        }
+        assert_eq!(log.last(2),"10\n11");
+        assert_eq!(log.last(100).lines().count(),10);
+    }
+
+
+    #[test]
     fn paste_normalises_newlines_and_brackets() {
         assert_eq!(paste_bytes("a\nb", false), b"a\rb");
         assert_eq!(paste_bytes("x", true), b"\x1b[200~x\x1b[201~");
@@ -792,4 +806,35 @@ mod tests {
         assert!(!t.find("missing", true, true));
         assert_eq!(t.selection_text(), None);
     }
+}
+
+#[derive(Default)]
+pub struct Transcript {
+    active: Option<Vec<u8>>,
+    recent: std::collections::VecDeque<String>,
+}
+impl Transcript {
+    pub fn start(&mut self){ self.active=Some(Vec::new()); }
+    pub fn feed(&mut self,bytes:&[u8]){
+        if let Some(data)=&mut self.active {data.extend(bytes.iter().take((256*1024usize).saturating_sub(data.len())));}
+    }
+    pub fn finish(&mut self){
+        if let Some(data)=self.active.take(){
+            static CODES:std::sync::LazyLock<regex::Regex>=std::sync::LazyLock::new(||regex::Regex::new(r"\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\)|.)").unwrap());
+            let text=CODES.replace_all(&String::from_utf8_lossy(&data),"").replace("\r\n","\n");
+            let text=text.chars().filter(|c|!c.is_control() || matches!(c,'\n'|'\t')).collect::<String>();
+            if self.recent.len()>=10{self.recent.pop_front();}
+            self.recent.push_back(text.trim_end().to_owned());
+        }
+    }
+    pub fn last(&self, n: usize) -> String {
+        self.recent.iter().skip(self.recent.len().saturating_sub(n)).cloned().collect::<Vec<_>>().join("\n")
+    }
+}
+pub fn clean_paste(text: &str) -> String {
+    text.replace("\r\n", "\n")
+        .replace('\r', "\n")
+        .chars()
+        .filter(|c| matches!(c, '\t' | '\n') || !c.is_control() && !matches!(*c,'\u{202a}'..='\u{202e}'|'\u{2066}'..='\u{2069}'))
+        .collect()
 }

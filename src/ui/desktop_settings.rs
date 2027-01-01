@@ -5,7 +5,8 @@ use super::pointer::PointerFeedback;
 use super::remote_desktop::Windows;
 use super::settings_terminal::toggle;
 use crate::Shell;
-use gpui::{div, prelude::*, px, rgb, svg, Context, Div, FontWeight, SharedString, Stateful, Window};
+use crate::ui::appearance::rgb;
+use gpui::{div, prelude::*, px, svg, Context, Div, FontWeight, SharedString, Stateful, Window};
 use termian_native::desktop_host::{Desktop, Resolution, VncTransport};
 use termian_native::language::text as tr;
 use termian_native::profile::{AudioMode, DesktopRequest, MonitorMode, Profile, Protocol};
@@ -243,11 +244,11 @@ fn command(id: &str, label: &str, glyph: &str) -> Stateful<Div> {
         .gap_2()
         .min_h(px(32.))
         .px_2()
-        .rounded_md()
+        .rounded(px(12.))
         .text_sm()
         .text_color(rgb(theme::TEXT))
         .icon_feedback()
-        .child(svg().path(icon(glyph)).size(px(14.)).flex_none().text_color(rgb(theme::TEXT_MUTED)))
+        .child(super::hosts::colored_icon(glyph, 16.))
         .child(tr(label).to_owned())
 }
 
@@ -269,7 +270,8 @@ fn switch(label: &str, on: bool, cx: &mut Context<Shell>, change: impl Fn(&mut S
         .flex()
         .items_center()
         .gap_2()
-        .rounded_md()
+        .mx(px(-6.)).px(px(5.))
+        .rounded(px(12.))
         .icon_feedback()
         .child(div().flex_1().min_w_0().child(tr(label).to_owned()))
         .child(toggle(on));
@@ -393,11 +395,12 @@ impl Shell {
             |field, label: &'static str, text: &str, cx: &mut Context<Self>| self.input(Field::Desktop(field), tr(label), text, window, cx);
         let advanced = div()
             .id("desktop-advanced")
+            .mx(px(-6.)).px(px(5.))
             .flex()
             .items_center()
             .justify_between()
             .h(px(32.))
-            .rounded_md()
+            .rounded(px(12.))
             .icon_feedback()
             .font_weight(FontWeight::MEDIUM)
             .child(tr("Advanced"))

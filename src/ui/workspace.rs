@@ -6,7 +6,8 @@
 use termian_native::language::text as tr;
 use std::collections::BTreeMap;
 
-use gpui::{div, prelude::*, px, rgb, AnyElement, Context, Entity, MouseButton, Window};
+use crate::ui::appearance::rgb;
+use gpui::{div, prelude::*, px, AnyElement, Context, Entity, MouseButton, Window};
 use termian_native::autocomplete::Candidates;
 use termian_native::session::SshTarget;
 use termian_native::vault::HostId;
@@ -24,6 +25,7 @@ use crate::Shell;
 #[derive(Clone)]
 pub enum Origin {
     Host(HostId),
+    Plain(HostId),
     Ssh { label: String, os: Option<String>, target: Box<SshTarget> },
     Local,
     None,
@@ -62,7 +64,7 @@ pub struct TabDrag {
 
 impl gpui::Render for TabDrag {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        div().px_3().py_1().rounded_md().bg(rgb(theme::ACCENT)).text_sm().text_color(rgb(theme::ON_ACCENT)).child(self.title.clone())
+        div().px_3().py_1().rounded(px(12.)).bg(rgb(theme::ACCENT)).text_sm().text_color(rgb(theme::ON_ACCENT)).child(self.title.clone())
     }
 }
 
@@ -177,12 +179,14 @@ impl Shell {
                         p.history = Some(entry);
                     }
                     view.update(cx, |view, _| view.set_log(log));
+                    cx.notify();
                 }
                 TerminalEvent::Connected => {
                     if let Some(entry) = history.and_then(|id| shell.vault.history_entry_mut(id)) {
                         entry.connected = true;
                         shell.save_vault();
                     }
+                    cx.notify();
                 }
                 TerminalEvent::Os(os) => shell.host_os_detected(history, os),
                 TerminalEvent::SaveUsername(username) => {
@@ -220,8 +224,11 @@ impl Shell {
                     }
                 }
                 TerminalEvent::Input(bytes) => shell.broadcast_input(tab, pane, bytes, cx),
-                TerminalEvent::PromptReady | TerminalEvent::AssistantChanged | TerminalEvent::MacroChanged => {
-                    if shell.side_panel.is_some() && shell.tabs.active().id == tab { cx.notify(); }
+                TerminalEvent::AssistantChanged => {
+                    if shell.tabs.active().id == tab { cx.notify(); }
+                }
+                TerminalEvent::PromptReady | TerminalEvent::MacroChanged => {
+                    if shell.tabs.active().id == tab && (shell.side_panel.is_some() || view.read(cx).assistant_open) { cx.notify(); }
                 }
                 TerminalEvent::ExplorerChanged => cx.notify(),
                 TerminalEvent::ExplorerTerminal(path) => {
@@ -291,11 +298,8 @@ impl Shell {
     /// Closes one pane; the last one closes the tab.
     pub(crate) fn close_pane(&mut self, tab: TabId, pane: u64, cx: &mut Context<Self>) {
         let Some(workspace) = self.workspaces.get_mut(&tab) else { return };
+        if workspace.panes.len()==1 && workspace.panes.contains_key(&pane) {self.close_terminal_tab(tab,cx);return}
         let Some(closed) = workspace.panes.remove(&pane) else { return };
-        if workspace.panes.is_empty() {
-            self.close_terminal_tab(tab);
-            return;
-        }
         workspace.tree.remove(pane);
         if workspace.focused == pane {
             workspace.focused = workspace.tree.leaves()[0];
@@ -306,7 +310,38 @@ impl Shell {
     }
 
     /// Closes a tab; dropping its terminals ends the sessions and finishes their logs.
-    pub(crate) fn close_terminal_tab(&mut self, tab: TabId) {
+    pub(crate) fn close_terminal_tab(&mut self, tab: TabId, cx: &mut Context<Self>) {
+        if let Some((index, item)) = self.tabs.all().iter().enumerate().find(|(_, t)| t.id == tab && t.closable()) {
+            if self.workspaces.get(&tab).is_some_and(|w| w.panes.values().all(|p| matches!(p.origin, Origin::Host(_) | Origin::Ssh { .. })))
+            {
+                let w = self.workspaces.remove(&tab).unwrap();
+                let at = std::time::Instant::now();
+                self.recover_tabs.insert(tab, (item.clone(), index, self.tabs.pinned(tab), w, at));
+                cx.spawn(async move |this, cx| {
+                    cx.background_executor().timer(std::time::Duration::from_secs(3)).await;
+                    let _=this.update(cx,|sh,cx|{
+                        if sh.recover_tabs.get(&tab).is_none_or(|r|r.4!=at){return}
+                        if let Some((_,_,_,w,_))=sh.recover_tabs.remove(&tab){
+                            for p in w.panes.into_values(){sh.session_ended(p.history);}
+                            cx.notify();
+                        }
+                    });
+                }).detach();
+            }
+            if matches!(item.kind, TabKind::Transfer(_)) {
+                let home = self.tabs.all()[1].id;
+                if tab == self.sftp_id {
+                    self.select_sftp(home);
+                }
+                if let Some(mut closed) = self.transfer_tabs.remove(&tab) {
+                    let pinned = if self.sftp_id == home { Some(&mut self.sftp) } else { self.transfer_tabs.get_mut(&home) };
+                    if let (Some(q), Some(older)) = (pinned.and_then(|s| s.actions.queue.as_mut()), closed.actions.queue.as_mut()) {
+                        q.take_over(older);
+                    }
+                }
+            }
+            self.desktops.remove(&tab);
+        }
         if let Some(workspace) = self.workspaces.remove(&tab) {
             for pane in workspace.panes.into_values() {
                 self.session_ended(pane.history);
@@ -331,7 +366,7 @@ impl Shell {
             Origin::Host(host) => self.connect_host(host, window, cx),
             Origin::Ssh { label, os, target } => self.open_ssh(label, os, *target, window, cx),
             Origin::Local => self.open_local_terminal(window, cx),
-            Origin::None => {}
+            Origin::None | Origin::Plain(_) => {}
         }
         self.split_into = None;
         if let Some(view) = self.focused_view(self.tabs.active().id) {
@@ -392,7 +427,7 @@ impl Shell {
     }
 
     pub fn can_reopen(&self, tab: TabId) -> bool {
-        self.workspaces.get(&tab).and_then(|w| w.panes.get(&w.focused)).is_some_and(|p| !matches!(p.origin, Origin::None))
+        self.workspaces.get(&tab).and_then(|w| w.panes.get(&w.focused)).is_some_and(|p| !matches!(p.origin, Origin::None | Origin::Plain(_)))
     }
 
     pub fn toggle_broadcast(&mut self, cx: &mut Context<Self>) {
@@ -556,6 +591,52 @@ impl Shell {
         cx.notify();
     }
 
+    pub(crate) fn session_tile(&self, tab: TabId, size: f32) -> gpui::Div {
+        let origin = self.workspaces.get(&tab).and_then(|w| w.panes.get(&w.focused)).map(|p| &p.origin);
+        self.origin_tile(origin, size)
+    }
+
+    fn origin_tile(&self, origin: Option<&Origin>, size: f32) -> gpui::Div {
+        let glyph = size * 0.56;
+        match origin {
+            Some(Origin::Host(id) | Origin::Plain(id)) => self.vault.host(*id).map(|h| self.host_tile_sized(h, size, glyph)).unwrap_or_else(|| super::hosts::os_tile_sized(None, size, glyph)),
+            Some(Origin::Ssh { os, target, .. }) => self.with_flag(super::hosts::os_tile_sized(os.as_deref(), size, glyph), &target.host, size),
+            _ => super::hosts::sized_tile("terminal", 0x207869, size, glyph),
+        }
+    }
+
+    pub(crate) fn render_session_header(&self, tab: TabId, cx: &mut Context<Self>) -> gpui::Div {
+        let pane = self.workspaces.get(&tab).and_then(|w| w.panes.get(&w.focused));
+        let endpoint = pane.and_then(|p| p.view.read(cx).ssh_endpoint());
+        let tool = |id, name, label: &'static str| {
+            div().id(id).size(px(32.)).flex().items_center().justify_center().rounded_full()
+                .icon_feedback()
+                .child(gpui::svg().path(super::assets::icon(name)).size(px(16.)).text_color(rgb(theme::TEXT)))
+                .tooltip(move |_, cx| cx.new(|_| super::cloud::Tooltip(tr(label).into())).into())
+        };
+        div().flex_none().h(px(super::terminal_view::SESSION_HEADER)).flex().items_center().gap_2().px_3()
+            .child(self.session_tile(tab, 36.))
+            .child(div().flex_1().min_w_0()
+                .child(div().truncate().text_size(px(15.)).font_weight(gpui::FontWeight::EXTRA_BOLD)
+                    .child(pane.map(|p| p.title.clone()).unwrap_or_default()))
+                .children(endpoint.map(|label| div().truncate().text_size(px(12.)).text_color(rgb(theme::TEXT_MUTED)).child(label))))
+            .children(self.render_broadcast_button(cx))
+            .children(self.render_explorer_button(cx))
+            .child(div().flex_none().flex().items_center().gap(px(2.)).px_1().h(px(36.)).rounded_full().bg(rgb(theme::INPUT))
+                .child(tool("session-split", "side_panel", "Split horizontally")
+                    .when(!self.can_reopen(tab), |d| d.opacity(0.45))
+                    .on_click(cx.listener(move |shell, _, window, cx| {
+                        if shell.can_reopen(tab) { shell.reopen(tab, true, window, cx); }
+                    })))
+                .child(tool("session-fullscreen", "expand", "Full screen")
+                    .on_click(cx.listener(|_, _, window, _| window.toggle_fullscreen())))
+                .child(tool("session-actions", "dots", "Actions")
+                    .on_click(cx.listener(move |shell, event: &gpui::ClickEvent, _, cx| {
+                        shell.tab_menu = Some((tab, event.position()));
+                        cx.notify();
+                    }))))
+    }
+
     pub(crate) fn render_workspace(&mut self, tab: TabId, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         if let Some(workspace) = self.workspaces.get_mut(&tab) {
             if std::mem::take(&mut workspace.refocus) {
@@ -572,12 +653,16 @@ impl Shell {
         }
         let Some(workspace) = self.workspaces.get(&tab) else { return div().into_any_element() };
         let viewport = window.viewport_size();
-        let panel = if self.side_panel.is_some() { super::side_panel::WIDTH } else { 0. };
+        let panel = if self.side_panel.is_some() && !self.assistant_open(cx) {
+            self.panel_width
+        } else {
+            self.assistant_panel_width(window, cx)
+        };
         let split = workspace.panes.len() > 1;
         // Focus View: the terminal list, then the focused terminal alone.
         let focus = split && workspace.view_mode == ViewMode::Focus;
         let list = if focus { FOCUS_LIST } else { 0. };
-        let (width, height) = (f32::from(viewport.width) - panel - list, f32::from(viewport.height) - TOP_INSET);
+        let (width, height) = ((f32::from(viewport.width) - theme::RAIL - 20. - panel - list).max(1.), (f32::from(viewport.height) - TOP_INSET - 10.).max(1.));
         let rects = if focus {
             vec![(workspace.focused, true, termian_native::split_tree::Rect { left: 0., top: 0., right: 1., bottom: 1. })]
         } else {
@@ -621,7 +706,7 @@ impl Shell {
                     .on_drop(cx.listener(move |shell, drag: &TabDrag, window, cx| {
                         // The nearest edge of the pane decides the side.
                         let at = shell.pointer;
-                        let x = ((f32::from(at.x) - left) / w.max(1.)).clamp(0., 1.);
+                        let x = ((f32::from(at.x) - theme::RAIL - 10. - list - left) / w.max(1.)).clamp(0., 1.);
                         let y = ((f32::from(at.y) - TOP_INSET - top) / h.max(1.)).clamp(0., 1.);
                         let (layout, position) = [
                             (x, Layout::Horizontal, Position::Start),
@@ -653,6 +738,7 @@ impl Shell {
                                 .bg(rgb(chrome.panel))
                                 .text_xs()
                                 .text_color(rgb(if focused { theme::TEXT } else { theme::TEXT_MUTED }))
+                                .child(self.origin_tile(Some(&pane.origin), 18.))
                                 .child(div().flex_1().truncate().child(pane.title.clone()))
                                 .child(
                                     div()
@@ -662,7 +748,7 @@ impl Shell {
                                         .items_center()
                                         .justify_center()
                                         .rounded_sm()
-                                        .hover(move |s| s.bg(rgb(chrome.tab_active)))
+                                        .hover(super::pointer::hover)
                                         .child(gpui::svg().path(super::assets::icon("expand")).size(px(10.)).text_color(rgb(theme::TEXT)))
                                         .tooltip(|_, cx| cx.new(|_| super::cloud::Tooltip(tr("Focus mode").into())).into())
                                         .on_click(cx.listener(move |shell, _, _, cx| {
@@ -678,7 +764,7 @@ impl Shell {
                                         .items_center()
                                         .justify_center()
                                         .rounded_sm()
-                                        .hover(move |s| s.bg(rgb(chrome.tab_active)))
+                                        .hover(super::pointer::hover)
                                         .child(gpui::svg().path(super::assets::icon("close")).size(px(9.)).text_color(rgb(theme::TEXT)))
                                         .on_click(cx.listener(move |shell, _, _, cx| {
                                             cx.stop_propagation();
@@ -754,7 +840,7 @@ impl Shell {
                 .rounded(px(10.))
                 .text_color(rgb(if active { theme::TEXT } else { theme::TEXT_MUTED }))
                 .when(active, |d| d.bg(rgb(chrome.tab_active)))
-                .hover(move |s| s.bg(rgb(chrome.tab_active)).text_color(rgb(theme::TEXT)))
+                .when(!active, |d| d.hover(|s| super::pointer::hover(s).text_color(rgb(theme::TEXT))))
                 .child(gpui::svg().path(super::assets::icon(icon)).size(px(14.)).text_color(rgb(if active { theme::TEXT } else { theme::TEXT_MUTED })))
         };
         let header = div()
@@ -801,9 +887,10 @@ impl Shell {
                     .gap_2()
                     .rounded(px(8.))
                     .bg(rgb(if selected { chrome.tab_active } else { chrome.tab }))
-                    .hover(move |s| s.bg(rgb(chrome.tab_active)))
+                    .when(!selected, |d| d.hover(|s| s.bg(super::pointer::hover_on(chrome.tab))))
                     .text_sm()
                     .text_color(rgb(if selected { theme::TEXT } else { theme::TEXT_MUTED }))
+                    .child(self.origin_tile(Some(&pane.origin), 24.))
                     .child(div().flex_1().min_w_0().truncate().child(pane.title.clone()))
                     .child(
                         div()
@@ -815,7 +902,7 @@ impl Shell {
                             .items_center()
                             .justify_center()
                             .rounded_sm()
-                            .hover(move |s| s.bg(rgb(chrome.panel)))
+                            .hover(super::pointer::hover)
                             .child(gpui::svg().path(super::assets::icon("close")).size(px(9.)).text_color(rgb(theme::TEXT)))
                             .on_click(cx.listener(move |shell, _, _, cx| {
                                 cx.stop_propagation();
@@ -850,6 +937,15 @@ impl Shell {
         let (tab, at) = self.tab_menu?;
         let reopen = self.can_reopen(tab);
         let items = super::host_editor::menu_panel("tab-menu")
+            .child(
+                super::host_editor::menu_row("pin".into(), tr(if self.tabs.pinned(tab) { "Unpin" } else { "Pin" }), false, false).on_click(
+                    cx.listener(move |sh, _, _, cx| {
+                        sh.tabs.toggle_pin(tab);
+                        sh.tab_menu = None;
+                        cx.notify()
+                    }),
+                ),
+            )
             .when(self.focused_view(tab).is_some(), |menu| {
                 menu.child(super::host_editor::menu_row("tab-menu-copy".into(), tr("Copy from Terminal"), false, false)
                     .on_click(cx.listener(move |shell, _, _, cx| {
@@ -882,7 +978,7 @@ impl Shell {
             }))
             .child(super::host_editor::menu_row("tab-menu-close".into(), tr("Close"), false, false).on_click(cx.listener(move |shell, _, _, cx| {
                 shell.tab_menu = None;
-                shell.close_terminal_tab(tab);
+                shell.close_terminal_tab(tab,cx);
                 cx.notify();
             })));
         let viewport = window.viewport_size();
@@ -913,16 +1009,18 @@ impl Shell {
         let terminal = view.read(cx);
         if !terminal.can_explore() { return None; }
         let open = terminal.explorer_open();
+        let background = if open { theme::SURFACE_ACTIVE } else { theme::INPUT };
         Some(div()
             .id("ssh-explorer-toggle")
-            .size(px(30.))
+            .h(px(32.)).px_3().gap_2().flex_none().text_size(px(12.))
+            .bg(rgb(background)).surface_feedback(background).text_color(rgb(theme::TEXT))
             .flex()
             .items_center()
             .justify_center()
-            .rounded_md()
-            .icon_feedback()
-            .child(gpui::svg().path(super::assets::icon("sftp")).size(px(16.)).text_color(rgb(if open { theme::TEXT } else { theme::TEXT_MUTED })))
-            .tooltip(|_, cx| cx.new(|_| super::cloud::Tooltip(tr("SSH Explorer").into())).into())
+            .rounded_full()
+            .child(gpui::svg().path(super::assets::icon("open_folder")).size(px(16.)).text_color(rgb(theme::TEXT_MUTED)))
+            .child("SFTP")
+            .tooltip(move |_, cx| cx.new(|_| super::cloud::Tooltip(tr(if open { "Hide SFTP" } else { "SSH Explorer" }).into())).into())
             .on_click(cx.listener(move |_, _, _, cx| view.update(cx, |view, cx| view.toggle_explorer(cx))))
             .into_any_element())
     }
@@ -940,7 +1038,7 @@ impl Shell {
                 .px_2()
                 .flex()
                 .items_center()
-                .rounded_md()
+                .rounded(px(12.))
                 .text_xs()
                 .font_weight(gpui::FontWeight::BOLD)
                 .bg(rgb(if on { theme::ERROR } else { chrome.tab }))

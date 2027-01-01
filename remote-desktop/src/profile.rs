@@ -141,6 +141,115 @@ pub enum DesktopEvent {
     Closed(Option<String>),
 }
 
+#[derive(serde::Serialize, serde::Deserialize, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Transfer {
+    #[default]
+    Idle,
+    Waiting,
+    Ready,
+    Failed,
+    Unavailable,
+}
+
+#[derive(serde::Serialize, serde::Deserialize, Default, Clone, PartialEq, Eq)]
+pub struct TabControls {
+    pub transfer: Transfer,
+    pub folder: Option<String>,
+    pub folder_pending: bool,
+    pub folder_failed: bool,
+    pub clipboard_failed: bool,
+}
+
+#[derive(serde::Serialize, serde::Deserialize, Clone, Copy, PartialEq, Eq)]
+#[repr(C)]
+pub struct UsbId {
+    pub vendor: u16,
+    pub product: u16,
+    pub bus: u8,
+    pub address: u8,
+}
+
+#[derive(serde::Serialize, serde::Deserialize, Clone, Copy)]
+pub enum UsbRequest {
+    Refresh,
+    Attach(UsbId),
+    Detach(UsbId),
+}
+
+#[derive(serde::Serialize, serde::Deserialize, Clone)]
+pub struct UsbDevice {
+    pub id: UsbId,
+    pub label: String,
+    pub redirected: bool,
+}
+
+#[derive(serde::Serialize, serde::Deserialize, Clone, Default)]
+pub struct UsbDevices {
+    pub items: Vec<UsbDevice>,
+    pub can_attach: bool,
+    pub error: Option<String>,
+}
+
+#[derive(serde::Serialize, serde::Deserialize)]
+pub struct DesktopKey {
+    pub scan: u16,
+    pub label: String,
+    pub left: f32,
+    pub width: f32,
+    pub row: u8,
+    pub tall: bool,
+    pub pressed: bool,
+    pub lit: bool,
+}
+
+#[derive(serde::Serialize, serde::Deserialize, Clone, Copy)]
+pub enum DesktopShortcut {
+    Copy,
+    Cut,
+    Paste,
+    AltTab,
+    CtrlAltDel,
+}
+
+#[derive(serde::Serialize, serde::Deserialize)]
+pub enum TabInput {
+    Pointer(u16, u16, u8, bool, i16),
+    Key {
+        name: String,
+        physical: Option<String>,
+        text: Option<String>,
+        down: bool,
+        ctrl: bool,
+        shift: bool,
+        alt: bool,
+        platform: bool,
+    },
+    Modifiers(bool, bool, bool),
+    Shortcut(DesktopShortcut),
+    Active(bool),
+    Resize(u16, u16),
+    Upload(Option<PathBuf>),
+    PasteText,
+    PasteFile,
+    ShareFolder(Option<PathBuf>),
+    Usb(UsbRequest),
+    Direct(bool),
+    Keyboard(bool),
+    Tap(u16),
+    Trust(bool),
+}
+
+#[derive(serde::Serialize, serde::Deserialize)]
+pub enum TabOutput {
+    Status(String),
+    Certificate([u8; 32]),
+    Image(usize, usize),
+    Controls(TabControls),
+    Usb(UsbDevices),
+    Keyboard(Vec<DesktopKey>),
+    Closed(String),
+}
+
 #[derive(serde::Serialize, serde::Deserialize)]
 pub struct DesktopRequest {
     pub label: String,

@@ -11,6 +11,7 @@ pub type EditId = u64;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Edited {
+    pub draft: Option<crate::draft::Draft>,
     pub id: EditId,
     pub remote_path: String,
     pub local_path: PathBuf,
@@ -47,6 +48,19 @@ pub struct Edits {
 }
 
 impl Edits {
+    pub fn track(&mut self,draft:crate::draft::Draft)->EditId{
+        if let Some(f)=self.files.iter().find(|f|f.local_path==draft.path){return f.id}
+        self.next+=1;
+        let changed=draft.changed();
+        self.files.push(Edited{id:self.next,remote_path:draft.remote.clone(),local_path:draft.path.clone(),temp_dir:PathBuf::new(),baseline:if changed{Some(SystemTime::UNIX_EPOCH)}else{mtime(&draft.path)},changed,draft:Some(draft)});
+        self.next
+    }
+    pub fn erase(&mut self, id: EditId) {
+        if let Some(d) = self.get(id).and_then(|f| f.draft.as_ref()) {
+            d.discard()
+        }
+        self.discard(id)
+    }
     pub fn new(root: PathBuf) -> Self {
         Self { root, files: Vec::new(), next: 0 }
     }
@@ -63,7 +77,15 @@ impl Edits {
         let dir = tempfile::Builder::new().prefix("termian-edit-").tempdir_in(&self.root)
             .map_err(|e| e.to_string())?.keep();
         self.next += 1;
-        self.files.push(Edited { id: self.next, remote_path: remote_path.to_owned(), local_path: dir.join(name), baseline: None, temp_dir: dir, changed: false });
+        self.files.push(Edited {
+            draft: None,
+            id: self.next,
+            remote_path: remote_path.to_owned(),
+            local_path: dir.join(name),
+            baseline: None,
+            temp_dir: dir,
+            changed: false,
+        });
         Ok(self.files.last().expect("just pushed"))
     }
 
@@ -106,7 +128,9 @@ impl Edits {
     pub fn discard(&mut self, id: EditId) {
         if let Some(index) = self.files.iter().position(|f| f.id == id) {
             let file = self.files.remove(index);
-            let _ = std::fs::remove_dir_all(file.temp_dir);
+            if file.draft.is_none() {
+                let _ = std::fs::remove_dir_all(file.temp_dir);
+            }
         }
     }
 

@@ -42,6 +42,10 @@ pub struct Host {
 /// Legacy host settings: `backspace` on the host, the rest on its SSH config.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct HostSettings {
+    #[serde(default, skip_serializing_if = "crate::address_book::Card::empty")]
+    pub card: crate::address_book::Card,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gateway: Option<HostId>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub desktop: Option<crate::desktop_host::Desktop>,
     /// «Backspace: Ctrl+H» (legacy `"legacy"`); otherwise DEL is sent.
@@ -402,6 +406,8 @@ pub struct Vault {
     pub identities: Vec<Identity>,
     pub snippets: Vec<Snippet>,
     #[serde(default)]
+    pub quick_actions: [Option<u64>; 6],
+    #[serde(default)]
     pub packages: Vec<SnippetPackage>,
     pub known_hosts: Vec<KnownHost>,
     /// Newest first.
@@ -506,7 +512,7 @@ impl Vault {
     /// Hosts whose label, address or tags contain `query`, case-insensitively.
     pub fn search(&self, query: &str) -> Vec<&Host> {
         let query = query.trim();
-        self.hosts.iter().filter(|h| query.is_empty() || h.matches(query)).collect()
+        self.hosts.iter().filter(|h| query.is_empty() || h.matches(query) || h.group.is_some_and(|id| self.group_path(id).to_lowercase().contains(&query.to_lowercase()))).collect()
     }
 
     /// Adds a connection to the top of the history; returns its id.
@@ -912,6 +918,12 @@ impl Vault {
     fn unlink_hosts(&mut self, ids: &std::collections::HashSet<u64>) {
         let Some(highest) = ids.iter().max() else { return };
         self.retired_host_id = self.retired_host_id.max(*highest);
+        for host in &mut self.hosts {
+            if host.settings.gateway.is_some_and(|id| ids.contains(&id)) {
+                host.settings.gateway = None;
+                host.settings.card.gateway_missing = true;
+            }
+        }
         for rule in &mut self.rules {
             if rule.host.is_some_and(|id| ids.contains(&id)) { rule.host = None; }
         }
@@ -964,6 +976,11 @@ impl Vault {
 
     pub fn remove_snippet(&mut self, id: u64) {
         self.snippets.retain(|s| s.id != id);
+        for slot in &mut self.quick_actions {
+            if *slot == Some(id) {
+                *slot = None;
+            }
+        }
     }
 
     /// Duplicate in the legacy snippet menu: a copy under a new id, right after the original.
@@ -1154,6 +1171,34 @@ pub(crate) mod tests {
             settings: HostSettings::default(),
         }
     }
+
+    #[test]
+    fn tree_changes_undo_without_restoring_credentials() {
+        use crate::address_book::{Node, Undo};
+        let mut v = Vault::default();
+        v.groups = vec![group(1, "outer", None), group(2, "inner", Some(1))];
+        v.hosts = vec![host(3, "one", Some(2)), host(4, "two", None)];
+        assert!(!Node::Folder(1).place(&mut v, Some(2), None));
+        let mut undo = Undo::default();
+        undo.change(&mut v, Node::Host(3), true, |v| v.hosts[0].label = "two".into());
+        v.hosts[0].username = Some("operator".into());
+        undo.change(&mut v, Node::Host(3), false, |v| {
+            Node::Host(3).place(v, None, Some(4));
+        });
+        assert_eq!(v.hosts[0].id, 4);
+        assert!(undo.restore(&mut v));
+        assert!(undo.restore(&mut v));
+        assert_eq!(v.hosts[0].label, "one");
+        assert_eq!(v.hosts[0].username.as_deref(), Some("operator"));
+        v.hosts[1].settings.gateway = Some(3);
+        undo.remove(&mut v, |v| v.delete_tree(1));
+        assert!(v.groups.is_empty() && v.host(3).is_none());
+        assert!(v.host(4).unwrap().settings.card.gateway_missing);
+        assert!(undo.restore(&mut v));
+        assert_eq!(v.host(4).unwrap().settings.gateway, Some(3));
+        assert_eq!(v.search("outer").len(), 1);
+    }
+
 
     fn group(id: GroupId, label: &str, parent: Option<GroupId>) -> Group {
         Group { id, label: label.into(), parent }

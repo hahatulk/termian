@@ -1,6 +1,7 @@
 use termian_native::language::text as tr;
+use crate::ui::appearance::rgb;
 use gpui::{
-    div, prelude::*, px, rgb, svg, Animation, AnimationExt, AnyElement, Context, FocusHandle,
+    div, prelude::*, px, svg, Animation, AnimationExt, AnyElement, Context, FocusHandle,
     SharedString, Subscription, Transformation, Window,
 };
 use std::time::{Duration, Instant};
@@ -432,7 +433,7 @@ impl Shell {
                 div()
                     .id("privacy-lock")
                     .size(px(30.))
-                    .rounded_md()
+                    .rounded(px(16.))
                     .flex()
                     .items_center()
                     .justify_center()
@@ -475,7 +476,7 @@ impl Shell {
                 .flex()
                 .items_center()
                 .border_1()
-                .rounded_md()
+                .rounded(px(16.))
                 .border_color(rgb(if focused { theme::ACCENT } else { theme::INPUT }))
                 .bg(rgb(theme::SURFACE_ACTIVE))
                 .overflow_hidden()

@@ -1,5 +1,6 @@
+use crate::ui::appearance::rgb;
 use gpui::{
-    anchored, div, px, rgb, svg, prelude::*, AnyElement, Context, Corner, Div, FocusHandle,
+    anchored, div, px, svg, prelude::*, AnyElement, Context, Corner, Div, FocusHandle,
     FontWeight, KeyDownEvent, MouseButton, Pixels, Point, SharedString, Window,
 };
 use termian_native::{language::text as tr, theme, updater::State, vault_set::Destination};
@@ -30,13 +31,13 @@ fn vault_icon(name: &str, size: f32, color: u32) -> impl IntoElement {
 }
 
 impl Shell {
-    pub(super) fn vault_picker_button(&self, cx: &mut Context<Self>) -> Div {
+    pub(crate) fn vault_picker_button(&self, cx: &mut Context<Self>) -> Div {
         let anchor = std::rc::Rc::new(std::cell::Cell::new(None));
         let painted = anchor.clone();
         let open = self.vault_picker.is_some();
         div()
             .flex_none()
-            .mb(px(6.))
+            .w(px(150.))
             .on_children_prepainted(move |children, _, _| {
                 if let Some(bounds) = children.first() {
                     painted.set(Some(Point { x: bounds.left(), y: bounds.bottom() + px(6.) }));
@@ -48,11 +49,11 @@ impl Shell {
                 .flex()
                 .items_center()
                 .gap_2()
-                .rounded_md()
+                .rounded_full()
                 .bg(rgb(if open { theme::SURFACE_ACTIVE } else { theme::SURFACE }))
-                .surface_feedback(theme::SURFACE_ACTIVE)
+                .surface_feedback(if open { theme::SURFACE_ACTIVE } else { theme::SURFACE })
                 .child(div().size(px(24.)).flex_none().flex().items_center().justify_center()
-                    .rounded_sm().bg(rgb(theme::INPUT)).child(vault_icon("vaults", 13., theme::TEXT)))
+                    .rounded_sm().bg(rgb(theme::INPUT)).child(super::hosts::colored_icon("vaults", 13.)))
                 .child(div().flex_1().min_w_0().truncate().text_sm().font_weight(FontWeight::MEDIUM)
                     .text_color(rgb(theme::TEXT)).child(self.vaults.selected_name().to_owned()))
                 .child(vault_icon("caret_down", 12., theme::TEXT_MUTED))
@@ -212,7 +213,7 @@ impl Shell {
             .min_h_0()
             .overflow_y_scroll()
             .p_2()
-            .rounded(px(12.))
+            .rounded(px(24.))
             .flex()
             .flex_col()
             .gap_1()
@@ -224,7 +225,7 @@ impl Shell {
             let input = picker.input.clone();
             let focused = input.is_focused(window);
             let name = div().id("vault-name").track_focus(&input).h(px(38.)).flex_none().px_3()
-                .flex().items_center().rounded_md().bg(rgb(theme::TITLE_BAR))
+                .flex().items_center().rounded(px(12.)).bg(rgb(theme::TITLE_BAR))
                 .border_1().border_color(rgb(if focused { theme::ACCENT } else { theme::SURFACE_ACTIVE }))
                 .child(text_input::text("vault-name", &picker.name, tr("Vault name"), focused, Mode::Line, cx));
             let name = text_input::field(name, "vault-name", Mode::Line, move |_, window, _| window.focus(&input), cx);
@@ -243,10 +244,10 @@ impl Shell {
                 let id = entry.id;
                 let active = id == self.vaults.selected();
                 keyboard::target(div().id(SharedString::from(format!("vault-{id}"))).h(px(36.)).flex_none()
-                    .px_2().flex().items_center().gap_2().rounded_md()
-                    .when(active, |d| d.bg(rgb(theme::SURFACE_ACTIVE)))
-                    .menu_feedback(false)
-                    .child(vault_icon("vaults", 14., theme::TEXT_MUTED))
+                    .px_2().flex().items_center().gap_2().rounded(px(12.))
+                    .when(active, |d| d.bg(rgb(theme::SURFACE_ACTIVE)).surface_feedback(theme::SURFACE_ACTIVE))
+                    .when(!active, |d| d.menu_feedback(false))
+                    .child(super::hosts::colored_icon("vaults", 14.))
                     .child(div().flex_1().min_w_0().truncate().text_sm().child(entry.name().to_owned()))
                     .when(active, |d| d.child(vault_icon("check", 14., theme::ACCENT)))
                     .on_click(cx.listener(move |shell, _, window, cx| shell.change_vault(Destination::Existing(id), window, cx))))
@@ -259,7 +260,7 @@ impl Shell {
                 .children(picker.error.as_ref().map(|error| vault_error(error)))
                 .child(div().h(px(1.)).flex_none().my_1().bg(rgb(theme::SURFACE_ACTIVE)))
                 .child(keyboard::target(div().id("new-vault").h(px(36.)).flex_none().px_2()
-                    .flex().items_center().gap_2().rounded_md().menu_feedback(false)
+                    .flex().items_center().gap_2().rounded(px(12.)).menu_feedback(false)
                     .child(vault_icon("plus", 14., theme::ACCENT))
                     .child(div().min_w_0().truncate().text_sm().child(tr("New Vault")))
                     .on_click(cx.listener(|shell, _, window, cx| shell.show_vault_create(true, window, cx)))));

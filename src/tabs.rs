@@ -8,6 +8,8 @@ pub struct TabId(u64);
 pub enum TabKind {
     Vaults,
     Sftp,
+    Transfer(String),
+    Desktop(String),
     Session { title: String },
     /// The launcher tab with recent connections and host search.
     Launcher,
@@ -27,6 +29,7 @@ impl Tab {
         match &self.kind {
             TabKind::Vaults => "Vaults",
             TabKind::Sftp => "SFTP",
+            TabKind::Transfer(label) | TabKind::Desktop(label) => label,
             TabKind::Session { title } => title,
             TabKind::Launcher => "New Tab",
         }
@@ -42,6 +45,7 @@ pub struct Tabs {
     tabs: Vec<Tab>,
     active: TabId,
     next_id: u64,
+    pins: std::collections::HashSet<TabId>,
 }
 
 impl Default for Tabs {
@@ -51,11 +55,38 @@ impl Default for Tabs {
             .enumerate()
             .map(|(i, kind)| Tab { id: TabId(i as u64), kind: kind.clone() })
             .collect();
-        Self { active: tabs[0].id, next_id: tabs.len() as u64, tabs }
+        Self { pins:Default::default(), active: tabs[0].id, next_id: tabs.len() as u64, tabs }
     }
 }
 
 impl Tabs {
+    pub fn pinned(&self,id:TabId)->bool{ self.pins.contains(&id) }
+    pub fn toggle_pin(&mut self,id:TabId){
+        let Some(i)=self.tabs.iter().position(|t|t.id==id && t.closable()) else{return};
+        let tab=self.tabs.remove(i);
+        if !self.pins.remove(&id){self.pins.insert(id);}
+        let index=PINNED.len()+self.pins.len()-usize::from(self.pinned(id));
+        self.tabs.insert(index,tab);
+    }
+    pub fn reorder(&mut self,source:TabId,target:TabId){
+        if self.pinned(source)!=self.pinned(target){return}
+        let index=|id|self.tabs.iter().position(|t| t.id==id && t.closable());
+        if let (Some(a),Some(b))=(index(source),index(target)){
+            let tab=self.tabs.remove(a);
+            self.tabs.insert(b,tab);
+        }
+    }
+    pub fn restore(&mut self, tab: Tab, position: usize, pinned: bool) {
+        self.active = tab.id;
+        let edge = PINNED.len() + self.pins.len();
+        let index = if pinned {
+            self.pins.insert(tab.id);
+            position.min(edge)
+        } else {
+            position.max(edge).min(self.tabs.len())
+        };
+        self.tabs.insert(index, tab);
+    }
     pub fn all(&self) -> &[Tab] {
         &self.tabs
     }
@@ -105,6 +136,7 @@ impl Tabs {
         if !self.tabs[index].closable() {
             return;
         }
+        self.pins.remove(&id);
         self.tabs.remove(index);
         if self.active == id {
             // A closable tab always sits after the pinned ones, so index >= 1.
@@ -123,6 +155,25 @@ mod tests {
     fn session(title: &str) -> TabKind {
         TabKind::Session { title: title.into() }
     }
+
+    #[test]
+    fn restored_ssh_tab_returns_to_the_pinned_section() {
+        let mut tabs = Tabs::default();
+        let files = tabs.open(TabKind::Transfer("files".into()));
+        let ssh = tabs.open(session("ssh"));
+        tabs.toggle_pin(ssh);
+        tabs.reorder(ssh, files);
+        assert_eq!(tabs.all()[2].id, ssh);
+        let tab = tabs.active().clone();
+        tabs.close(ssh);
+        tabs.restore(tab, 2, true);
+        assert!(tabs.pinned(ssh));
+        assert_eq!(tabs.active().id, ssh);
+        tabs.toggle_pin(ssh);
+        tabs.reorder(ssh, files);
+        assert_eq!(tabs.all()[2].id, files);
+    }
+
 
     #[test]
     fn shortcuts_cycle_and_pick_tabs() {

@@ -30,7 +30,10 @@ final class MobileVault {
     private JSONObject data;
     private final java.util.Map<String,String> parents=new java.util.HashMap<>();
     private final java.util.Map<String,Integer> counts=new java.util.HashMap<>();
+    private final java.util.Set<String> collapsed=new java.util.HashSet<>();
+    private final java.util.Set<String> nested=new java.util.HashSet<>();
     private View breadcrumbs;
+    private TextView serverTitle;
     private LinearLayout rows;
     private ScrollView cardScroll;
     private LinearLayout gridRow;
@@ -76,7 +79,7 @@ final class MobileVault {
         android.widget.FrameLayout center=new android.widget.FrameLayout(app);
         scroll.addView(center);
         LinearLayout content=app.column();
-        content.setPadding(app.dp(16),app.dp(24),app.dp(16),app.dp(16));
+        content.setPadding(app.dp(10),app.dp(10),app.dp(10),app.dp(10));
         center.addView(content,new android.widget.FrameLayout.LayoutParams(-1,-2,android.view.Gravity.TOP|android.view.Gravity.CENTER_HORIZONTAL));
         center.addOnLayoutChangeListener((v,left,top,right,bottom,oldLeft,oldTop,oldRight,oldBottom) -> {
             int width=Math.min(right-left,app.dp(752));
@@ -127,8 +130,8 @@ final class MobileVault {
             for(int i=0;i<tabs.length();i++) {
                 JSONObject tab=tabs.optJSONObject(i);
                 if(tab!=null && contains(tab.optString("label"),query))
-                    add(block,app.style.card("terminal",TermianStyle.TILE,tab.optString("label"),text("Open terminal"),
-                        () -> app.selectTab(tab.optString("id")),null));
+                    add(block,app.style.connection(tab,"terminal",tab.optString("label"),text("Open terminal"),
+                        () -> app.selectTab(tab.optString("id")),null,false));
             }
             add(block,app.style.card("connect",TermianStyle.TILE,text("Quick Connect"),query,() -> app.quickConnect(query),null));
         };
@@ -149,18 +152,25 @@ final class MobileVault {
 
     private EditText searchField(String hint,boolean launcher) {
         EditText search=new EditText(app);
-        search.setTextSize(14);
+        search.setTextSize(16);
+        if(!launcher) {
+            android.graphics.drawable.Drawable icon=app.style.icon("search",TermianStyle.MUTED).getDrawable().mutate();
+            icon.setTint(TermianStyle.MUTED);
+            icon.setBounds(0,0,app.dp(18),app.dp(18));
+            search.setCompoundDrawables(icon,null,null,null);
+            search.setCompoundDrawablePadding(app.dp(14));
+        }
         search.setTypeface(app.style.text("",14,TermianStyle.TEXT,400).getTypeface());
         search.setSingleLine(true);
         search.setContentDescription(hint);
         search.setHint(hint);
         search.setTextColor(TermianStyle.TEXT);
         search.setHintTextColor(TermianStyle.MUTED);
-        search.setPadding(app.dp(12),0,app.dp(10),0);
+        search.setPadding(app.dp(15),0,app.dp(10),0);
         int background=launcher ? TermianStyle.BAR : TermianStyle.INPUT;
-        search.setBackground(app.style.shape(background,launcher ? 10 : 6));
+        search.setBackground(app.style.shape(background,18));
         search.setOnFocusChangeListener((v,focused) -> {
-            android.graphics.drawable.GradientDrawable shape=app.style.shape(background,launcher ? 10 : 6);
+            android.graphics.drawable.GradientDrawable shape=app.style.shape(background,18);
             shape.setStroke(app.dp(1),focused ? TermianStyle.GREEN : background);
             search.setBackground(shape);
         });
@@ -178,6 +188,7 @@ final class MobileVault {
     private void indexGroups() {
         parents.clear();
         counts.clear();
+        nested.clear();
         java.util.Map<String,ArrayList<String>> children=new java.util.HashMap<>();
         java.util.Map<String,Integer> direct=new java.util.HashMap<>();
         JSONArray groups=list("groups"), hosts=list("hosts");
@@ -185,6 +196,7 @@ final class MobileVault {
             JSONObject g=groups.optJSONObject(i);
             String id=value(g,"id"), parent=value(g,"parent");
             parents.put(id,parent);
+            nested.add(parent);
             children.computeIfAbsent(parent,k -> new ArrayList<>()).add(id);
         }
         for(int i=0;i<hosts.length();i++) {
@@ -212,7 +224,7 @@ final class MobileVault {
 
     void render(LinearLayout container) {
         data=app.call("vault");
-        grid=app.getPreferences(android.content.Context.MODE_PRIVATE).getBoolean("grid:"+section,true);
+        grid=app.getPreferences(android.content.Context.MODE_PRIVATE).getBoolean("grid:"+section,!showingHosts());
         sort=app.getPreferences(android.content.Context.MODE_PRIVATE).getInt("sort:"+section,0);
         LinearLayout page=app.column();
         page.setFocusableInTouchMode(true);
@@ -220,34 +232,50 @@ final class MobileVault {
 
         LinearLayout searchRow=new LinearLayout(app);
         searchRow.setGravity(android.view.Gravity.CENTER_VERTICAL);
-        searchRow.setPadding(app.dp(12),app.dp(8),app.dp(12),0);
+        searchRow.setPadding(app.dp(12),app.dp(10),app.dp(16),0);
         boolean hosts=section.equals("Hosts");
-        EditText search=searchField(hosts ? text("Find a host or ssh user@hostname...") : "Search "+section,false);
+        EditText search=searchField(hosts ? text("Name, address or group") : text("Search")+" "+text(section),false);
         search.setText(filter);
         searchRow.addView(search,new LinearLayout.LayoutParams(0,app.dp(48),1));
         if(hosts) {
             search.setImeOptions(android.view.inputmethod.EditorInfo.IME_ACTION_GO);
             search.setOnEditorActionListener((text,id,event) -> {openQuery(filter);return true;});
-            searchRow.addView(app.style.iconAction("connect",text("Connect"),() -> openQuery(filter)));
         }
-        page.addView(searchRow);
+        if(!section.equals("Logs")) {
+            View button=app.style.iconAction("filter",text("Filter"),TermianStyle.TEXT,40,22,this::viewOptions);
+            app.style.action(button,TermianStyle.ACTIVE,20);
+            LinearLayout.LayoutParams slot=new LinearLayout.LayoutParams(app.dp(40),app.dp(40));
+            slot.leftMargin=app.dp(12);
+            searchRow.addView(button,slot);
+        }
         toolbar(page);
+        page.addView(searchRow);
         breadcrumbs=null;
         if(hosts && !data.has("error")) {
             indexGroups();
             if(!group.isEmpty()) breadcrumb(page);
         }
         content(page);
+        if (!app.wide()) {
+            LinearLayout nav=new LinearLayout(app);
+            nav.setBackgroundColor(TermianStyle.BAR);
+            nav.addView(app.style.destination("servers",text("Servers"),hosts,() -> openSection("Hosts")),new LinearLayout.LayoutParams(0,-1,1));
+            nav.addView(app.style.destination("brand",text("Terminal"),false,app::resumeTerminal),new LinearLayout.LayoutParams(0,-1,1));
+            nav.addView(app.style.destination("cloud_sync",text("Sync"),false,app::cloudMenu),new LinearLayout.LayoutParams(0,-1,1));
+            page.addView(nav,new LinearLayout.LayoutParams(-1,app.dp(68)));
+        }
         watch(search,() -> {filter=MainActivity.value(search);fill();});
         fill();
     }
+
+    boolean showingHosts() { return section.equals("Hosts"); }
 
     String sectionTitle() { return text(section); }
 
     void addSections(LinearLayout items, boolean current) {
         for(int i=0;i<SECTIONS.length;i++) {
             String name=SECTIONS[i];
-            app.drawerEntry(items,ICONS[i],text(name),current && section.equals(name),() -> openSection(name),null);
+            app.drawerEntry(items,ICONS[i],text(name.equals("Hosts") ? "Servers" : name),current && section.equals(name),() -> openSection(name),null);
         }
     }
 
@@ -263,35 +291,40 @@ final class MobileVault {
     private void toolbar(LinearLayout page) {
         LinearLayout toolbar=new LinearLayout(app);
         toolbar.setGravity(android.view.Gravity.CENTER_VERTICAL);
-        toolbar.setPadding(app.dp(12),app.dp(4),app.dp(8),app.dp(4));
-        boolean hosts=section.equals("Hosts");
-        LinearLayout left=new LinearLayout(app);
-        if(hosts) {
-            left.addView(app.style.tool("new_host",text("NEW HOST"),TermianStyle.SURFACE,() -> app.edit(null)));
-            left.addView(app.style.iconAction("caret_down",text("New host or group"),TermianStyle.MUTED,48,11,this::addRecord));
-            left.addView(app.style.iconAction("terminal",text("Local Terminal"),app::localTerminal));
-        } else if(!section.equals("Known Hosts") && !section.equals("Logs")) {
-            int at=java.util.Arrays.asList(SECTIONS).indexOf(section);
-            left.addView(app.style.iconAction(ICONS[at],text("New"),this::addRecord));
+        toolbar.setPadding(app.dp(12),app.dp(12),app.dp(16),0);
+        TextView title=app.style.text(sectionTitle(),24,TermianStyle.TEXT,700);
+        title.setSingleLine(true);
+        title.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        toolbar.addView(title,new LinearLayout.LayoutParams(0,-2,1));
+        if(showingHosts()) {
+            serverTitle=title;
+            title.setText(text("Servers")+"  "+list("hosts").length());
+            if(app.wide()) toolbar.addView(app.style.iconAction("brand",text("Local Terminal"),app::localTerminal));
         }
-        toolbar.addView(left,new LinearLayout.LayoutParams(0,-2,1));
-        if(!section.equals("Logs")) toolbar.addView(app.style.iconAction(grid ? "grid" : "list",grid ? text("Grid view") : text("List view"),() -> {
-            grid=!grid;
-            app.getPreferences(android.content.Context.MODE_PRIVATE).edit().putBoolean("grid:"+section,grid).apply();
-            refresh();
-        }));
-        if(!section.equals("Logs")) toolbar.addView(app.style.iconAction("sorting",text("Sort"),() -> {
+        if(!section.equals("Logs") && !section.equals("Known Hosts")) {
+            View plus=app.style.iconAction("plus",showingHosts() ? text("New host or group") : text("New"),
+                TermianStyle.ON_ACCENT,40,20,this::addRecord);
+            app.style.action(plus,TermianStyle.GREEN,20);
+            toolbar.addView(plus,new LinearLayout.LayoutParams(app.dp(40),app.dp(40)));
+        }
+        page.addView(toolbar,new LinearLayout.LayoutParams(-1,app.dp(60)));
+    }
+
+    private void viewOptions() {
+        String[] options={text(grid ? "List view" : "Grid view"),text("Sort")};
+        new AlertDialog.Builder(app).setTitle(text("Filter")).setItems(options,(dialog,index) -> {
+            if(index==0) {
+                app.getPreferences(android.content.Context.MODE_PRIVATE).edit().putBoolean("grid:"+section,!grid).apply();
+                refresh();
+                return;
+            }
             String[] order={text("Newest to oldest"),text("Oldest to newest"),text("A to Z"),text("Z to A")};
             new AlertDialog.Builder(app).setTitle(text("Sort")).setSingleChoiceItems(order,sort,(d,w) -> {
                 app.getPreferences(android.content.Context.MODE_PRIVATE).edit().putInt("sort:"+section,w).apply();
                 d.dismiss();
                 refresh();
             }).show();
-        }));
-        page.addView(toolbar);
-        View divider=new View(app);
-        divider.setBackgroundColor(TermianStyle.BAR);
-        page.addView(divider,new LinearLayout.LayoutParams(-1,app.dp(1)));
+        }).show();
     }
 
     private void breadcrumb(LinearLayout page) {
@@ -323,7 +356,7 @@ final class MobileVault {
         ScrollView scroll=new ScrollView(app);
         scroll.setFillViewport(true);
         rows=app.column();
-        rows.setPadding(app.dp(12),app.dp(12),app.dp(12),app.dp(12));
+        rows.setPadding(app.dp(12),app.dp(6),app.dp(12),app.dp(12));
         scroll.addView(rows);
         cardScroll=scroll;
         columns=1;
@@ -353,7 +386,15 @@ final class MobileVault {
 
     private ArrayList<JSONObject> matchingHosts(String query) {
         ArrayList<JSONObject> matches=new ArrayList<>();
-        for(JSONObject h:sorted("hosts")) if(contains(h.optString("label"),query) ||
+        java.util.Set<String> groups=new java.util.HashSet<>();
+        if(!query.isEmpty()) {
+            JSONArray all=list("groups");
+            for(int i=0;i<all.length();i++) {
+                JSONObject g=all.optJSONObject(i);
+                if(contains(value(g,"label"),query)) groups.add(value(g,"id"));
+            }
+        }
+        for(JSONObject h:sorted("hosts")) if(groups.contains(value(h,"groupId")) || contains(h.optString("label"),query) ||
             contains(h.optString("address"),query) || contains(h.optString("protocol"),query) || contains(joinTags(h.optJSONArray("tags")),query)) matches.add(h);
         return matches;
     }
@@ -388,7 +429,7 @@ final class MobileVault {
 
     private void add(LinearLayout parent,View view) {
         LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(-1,-2);
-        p.bottomMargin = app.dp(6);
+        p.bottomMargin = app.dp(4);
         parent.addView(view,p);
     }
 
@@ -435,18 +476,38 @@ final class MobileVault {
         switch(section) {
             case "Hosts":
                 ArrayList<JSONObject> groups=sorted("groups");
-                boolean hasGroups=false;
-                for(JSONObject g:groups) if(!searching && group.equals(value(g,"parent"))) {
-                    if(!hasGroups) {header(text("Groups"));hasGroups=true;}
-                    int count=counts.getOrDefault(value(g,"id"),0);
-                    card(app.style.card("group",TermianStyle.TILE,g.optString("label"),count+" "+text(count==1 ? "Host" : "Hosts"),
-                        () -> {group=value(g,"id");filter="";refresh();},() -> groupEditor(g)));
+                java.util.Map<String,ArrayList<JSONObject>> byGroup=new java.util.HashMap<>();
+                ArrayList<JSONObject> visible=matchingHosts(filter);
+                serverTitle.setText(text("Servers")+"  "+(searching ? visible.size()+"/" : "")+list("hosts").length());
+                for(JSONObject h:visible) {
+                    String parent=value(h,"groupId");
+                    byGroup.computeIfAbsent(parents.containsKey(parent) ? parent : "",k -> new ArrayList<>()).add(h);
                 }
-                boolean hasHosts=false;
-                for(JSONObject h:matchingHosts(filter)) {
-                    if(!searching && !group.equals(value(h,"groupId"))) continue;
-                    if(!hasHosts) {header(text("Hosts"));hasHosts=true;}
-                    card(hostCard(h,true));
+                boolean hasGroups=false;
+                for(JSONObject g:groups) {
+                    String id=value(g,"id");
+                    if(searching ? !byGroup.containsKey(id) : !group.equals(value(g,"parent"))) continue;
+                    int count=searching ? byGroup.get(id).size() : counts.getOrDefault(id,0);
+                    Runnable open=() -> {group=id;filter="";refresh();};
+                    if(grid && !searching) {
+                        if(!hasGroups) header(text("Groups"));
+                        card(app.style.card("open_folder",TermianStyle.TILE,g.optString("label"),count+" "+text(count==1 ? "Host" : "Hosts"),
+                            open,() -> groupEditor(g)));
+                    } else {
+                        boolean folder=!searching && nested.contains(id);
+                        groupLine(id,g.optString("label"),count,folder ? open : null,() -> groupEditor(g));
+                        if(!folder && byGroup.containsKey(id) && (searching || !collapsed.contains(id)))
+                            for(JSONObject h:byGroup.get(id)) card(hostCard(h,true));
+                    }
+                    hasGroups=true;
+                }
+                String current=searching ? "" : group;
+                if(byGroup.containsKey(current)) {
+                    String label=current.isEmpty() ? text("Ungrouped") : value(find("groups",current),"label");
+                    if(!grid) groupLine(current,label,byGroup.get(current).size(),null,null);
+                    else if(hasGroups) header(label);
+                    if(grid || searching || !collapsed.contains(current))
+                        for(JSONObject h:byGroup.get(current)) card(hostCard(h,true));
                 }
                 break;
             case "Keychain":
@@ -477,6 +538,31 @@ final class MobileVault {
         endGrid();
         if(rows.getChildCount()==0) rows.addView(app.label(section.equals("Hosts") ? text("No hosts found") : "No "+section.toLowerCase(Locale.ROOT),15,TermianStyle.MUTED));
     }
+
+    private void groupLine(String id,String name,int count,Runnable open,Runnable edit) {
+        endGrid();
+        LinearLayout row=new LinearLayout(app);
+        row.setGravity(android.view.Gravity.CENTER_VERTICAL);
+        row.setPadding(app.dp(6),0,app.dp(6),0);
+        boolean closed=open!=null || collapsed.contains(id) && filter.trim().isEmpty();
+        row.addView(app.style.icon(closed ? "folder_outline" : "open_folder",TermianStyle.MUTED),
+            new LinearLayout.LayoutParams(app.dp(24),app.dp(24)));
+        TextView title=app.style.text(name,14,TermianStyle.MUTED,500);
+        title.setPadding(app.dp(16),0,app.dp(8),0);
+        title.setSingleLine(true);
+        title.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        row.addView(title,new LinearLayout.LayoutParams(0,-2,1));
+        row.addView(app.style.text(Integer.toString(count),12,TermianStyle.MUTED,400));
+        if(open!=null) row.setOnClickListener(v -> open.run());
+        else if(filter.trim().isEmpty()) row.setOnClickListener(v -> {
+            if(!collapsed.remove(id)) collapsed.add(id);
+            fill();
+        });
+        if(edit!=null) row.setOnLongClickListener(v -> { edit.run(); return true; });
+        app.style.action(row,0);
+        rows.addView(row,new LinearLayout.LayoutParams(-1,app.dp(48)));
+    }
+
 
     private void card(View view) {
         if(!grid || columns==1 || section.equals("Logs")) {add(rows,view);return;}
@@ -514,23 +600,22 @@ final class MobileVault {
         String detail=(username.isEmpty() ? "" : username+"@")+address;
         String protocol=host.optString("protocol","SSH");
         boolean desktop=!protocol.equals("SSH");
-        if(desktop || host.optInt("port",22)!=22) detail+=":"+host.optInt("port");
+        detail+=":"+host.optInt("port",22);
         if(desktop) detail=protocol+"  ·  "+detail;
         if(!tag.isEmpty()) detail+="  ·  "+tag;
-        boolean last=list("recent").length()>0 && value(list("recent").optJSONObject(0),"id").equals(value(host,"id"));
-        String os=value(host,"os");
-        return app.style.card(desktop ? protocol.toLowerCase(Locale.ROOT) : os.isEmpty()?"new_host":os.equals("debian")||os.equals("ubuntu")?os:"linux",
-            os.equals("debian")?0xffd70a53:os.equals("ubuntu")?0xffe95420:TermianStyle.TILE,
+        boolean last=app.wide() && list("recent").length()>0 && value(list("recent").optJSONObject(0),"id").equals(value(host,"id"));
+        return app.style.connection(host,app.style.hostIcon(host),
             host.optString("label").trim().isEmpty() ? host.optString("address") : host.optString("label"),detail,() -> app.connect(host),menu ? () -> hostMenu(host) : null,last);
     }
 
     private void hostMenu(JSONObject host) {
         String[] actions=host.optString("protocol").equals("SSH")
-            ? new String[]{text("Connect"),text("Connect with SFTP"),text("Edit"),text("Duplicate")}
-            : new String[]{text("Edit"),text("Duplicate")};
+            ? new String[]{text("Connect"),text("Connect with SFTP"),text("Ping"),text("Edit"),text("Duplicate")}
+            : new String[]{text("Ping"),text("Edit"),text("Duplicate")};
         new AlertDialog.Builder(app).setTitle(host.optString("label")).setItems(actions,(d,i) -> {
             if (i==actions.length-1) app.updateHosts(app.call("duplicateHost","id",host.optString("id")));
             else if (i==actions.length-2) app.edit(host);
+            else if (i==actions.length-3) app.pingHost(host);
             else if (i==0) app.connect(host);
             else app.openFiles(host);
         }).show();
@@ -559,7 +644,7 @@ final class MobileVault {
             String label=row.optString(name.equals("snippets")?"display":"label");
             String detail=name.equals("packages") ? row.optInt("count")+" snippets" : value(row,"subtitle");
             if(matches(label,detail))
-                card(app.style.card(icon,TermianStyle.TILE,label,detail,() -> action.accept(row),() -> action.accept(row)));
+                card(app.style.connection(row,icon,label,detail,() -> action.accept(row),() -> action.accept(row),false));
         }
     }
 
@@ -570,8 +655,8 @@ final class MobileVault {
             String detail=row.optString("subtitle")+"  ·  "+row.optString("device");
             if (!row.optString("comment").isEmpty()) detail+="\n"+row.optString("comment");
             if (matches(row.optString("label"),detail))
-                add(rows,app.style.card(row.optBoolean("saved")?"bookmark_filled":"logs",TermianStyle.TILE,row.optString("label"),
-                    detail, () -> app.openLog(row), () -> logMenu(row)));
+                add(rows,app.style.connection(row,row.optBoolean("saved")?"bookmark_filled":"logs",row.optString("label"),
+                    detail, () -> app.openLog(row), () -> logMenu(row),false));
         }
         if (items.length()==0) rows.addView(app.label(text("No session logs"),15,TermianStyle.MUTED));
     }

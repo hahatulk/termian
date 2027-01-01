@@ -2,7 +2,8 @@
 //! and Quick connect results; arrows choose, Enter runs, Escape closes.
 
 use termian_native::language::text as tr;
-use gpui::{div, prelude::*, px, rgb, svg, AnyElement, Context, FontWeight, KeyDownEvent, SharedString, Window};
+use crate::ui::appearance::rgb;
+use gpui::{div, prelude::*, px, svg, AnyElement, Context, FontWeight, KeyDownEvent, SharedString, Window};
 use termian_native::palette::{flatten, sections, Item};
 use termian_native::session::parse_destination;
 use termian_native::tabs::TabKind;
@@ -139,9 +140,12 @@ impl Shell {
                 let selected = index == palette.selected;
                 let at = index;
                 let tile = match item {
-                    Item::Host { id, os, .. } => self.vault.host(*id).map(super::hosts::host_tile).unwrap_or_else(|| os_tile(os.as_deref())),
-                    Item::Tab { .. } => super::hosts::tile("terminal", theme::TILE_BLUE),
-                    Item::QuickConnect(_) => super::hosts::tile("connect", theme::TILE_BLUE),
+                    Item::Host { id, os, .. } => self.vault.host(*id).map(|h| self.host_tile_sized(h, 24., 14.)).unwrap_or_else(|| os_tile(os.as_deref())),
+                    Item::Tab { id, .. } => self.session_tile(*id, 24.),
+                    Item::QuickConnect(address) => {
+                        let flag = parse_destination(address).and_then(|target| self.countries.get(&target.host));
+                        super::hosts::flag_tile(super::hosts::sized_tile("connect", theme::TILE_BLUE, 24., 14.), flag, 24.)
+                    }
                     Item::LocalTerminal => super::hosts::tile("local", theme::TILE_BLUE),
                 };
                 let run = item.clone();
@@ -154,10 +158,10 @@ impl Shell {
                         .flex()
                         .items_center()
                         .gap_3()
-                        .rounded_md()
+                        .rounded(px(12.))
                         .when(selected, |d| d.bg(rgb(theme::SURFACE_ACTIVE)))
                         .surface_feedback(if selected { theme::SURFACE_ACTIVE } else { theme::BACKGROUND })
-                        .child(tile.size(px(24.)).rounded_md())
+                        .child(tile.size(px(24.)).rounded(px(8.)))
                         .child(div().flex_1().truncate().text_color(rgb(theme::TEXT)).child(item.title().to_owned()))
                         .on_mouse_move(cx.listener(move |shell, _, _, cx| {
                             if let Some(palette) = &mut shell.palette {
@@ -202,7 +206,7 @@ impl Shell {
                         .flex()
                         .flex_col()
                         .gap(px(10.))
-                        .rounded_lg()
+                        .rounded(px(22.))
                         .bg(rgb(theme::BACKGROUND))
                         .border_1()
                         .border_color(rgb(theme::SURFACE_ACTIVE))

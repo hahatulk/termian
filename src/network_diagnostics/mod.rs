@@ -61,6 +61,7 @@ pub fn close() {
 
 pub fn open() -> io::Result<()> {
     let mut child = Command::new(std::env::current_exe()?)
+        .env("TERMIAN_WINDOW_PALETTE", crate::ui::appearance::window_palette())
         .arg("--network-diagnostics")
         .stdin(Stdio::piped())
         .spawn()?;

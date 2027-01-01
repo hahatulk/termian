@@ -83,12 +83,13 @@ done
 javac -encoding UTF-8 --release 8 -classpath "$jar_file" -d "$build/classes" android/src/app/termian/mobile/*.java
 jar cf "$build/classes.jar" -C "$build/classes" .
 "$tools/d8" --release --min-api 26 --lib "$jar_file" --output "$build/dex" "$build/classes.jar"
-mkdir -p "$build/res/drawable" "$build/assets/fonts"
+mkdir -p "$build/res/drawable"
 cp -R android/res/. "$build/res/"
-cp assets/fonts/CircularXX-*.ttf "$build/assets/fonts/"
+mkdir -p "$build/res/drawable-nodpi"
+cp assets/country/flags.png "$build/res/drawable-nodpi/"
 python3 scripts/android-icons.py "$build/res/drawable"
 "$tools/aapt2" compile --dir "$build/res" -o "$build/resources.zip"
-"$tools/aapt2" link -I "$jar_file" --manifest android/AndroidManifest.xml -A "$build/assets" \
+"$tools/aapt2" link -I "$jar_file" --manifest android/AndroidManifest.xml \
     "${aapt_args[@]}" -o "$build/raw.apk" "$build/resources.zip"
 (cd "$build"; cp dex/classes.dex .; zip -q -0 raw.apk classes.dex; zip -q -0 -r raw.apk lib)
 "$tools/zipalign" -P 16 -f 4 "$build/raw.apk" "$build/aligned.apk"

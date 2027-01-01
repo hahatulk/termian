@@ -4,8 +4,9 @@
 //! panels.
 
 use termian_native::language::text as tr;
+use crate::ui::appearance::rgb;
 use gpui::{
-    canvas, div, point, prelude::*, px, rgb, size, svg, AnyElement, AvailableSpace, Bounds, Context, Div, FontWeight, MouseButton, MouseDownEvent, SharedString, Stateful, Window,
+    canvas, div, point, prelude::*, px, size, svg, AnyElement, AvailableSpace, Bounds, Context, Div, FontWeight, MouseButton, MouseDownEvent, SharedString, Stateful, Window,
 };
 use termian_native::terminal_settings::themes;
 use termian_native::theme;
@@ -38,7 +39,7 @@ pub(super) fn row(id: &str, icon_name: &str, title: String, value: Option<&str>,
     field_box(false)
         .id(SharedString::from(id.to_owned()))
         .surface_feedback(theme::INPUT)
-        .child(svg().path(icon(icon_name)).size(px(14.)).text_color(rgb(theme::TEXT_MUTED)))
+        .child(super::hosts::colored_icon(icon_name, 14.))
         .child(div().flex_1().min_w_0().truncate().text_color(rgb(if active { theme::TEXT } else { theme::TEXT_MUTED })).child(title))
         .children(value.map(|v| div().flex_none().text_color(rgb(theme::TEXT_MUTED)).child(v.to_owned())))
 }
@@ -56,7 +57,7 @@ const LIST_MAX_HEIGHT: f32 = 240.;
 
 pub(super) fn list(id: &str) -> Stateful<Div> {
     // Menus open over other rows: clicks must not reach them.
-    div().id(SharedString::from(id.to_owned())).occlude().max_h(px(LIST_MAX_HEIGHT)).overflow_y_scroll().p_1().rounded_md().bg(rgb(theme::INPUT)).shadow_lg()
+    div().id(SharedString::from(id.to_owned())).occlude().max_h(px(LIST_MAX_HEIGHT)).overflow_y_scroll().p_1().rounded(px(12.)).bg(rgb(theme::INPUT)).shadow_lg()
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -134,7 +135,7 @@ fn clear_credential(id: &'static str) -> Stateful<Div> {
         .justify_center()
         .rounded_sm()
         .cursor_pointer()
-        .hover(|s| s.bg(rgb(theme::SURFACE_ACTIVE)))
+        .hover(super::pointer::hover)
         .child(svg().path(icon("close")).size(px(9.)).text_color(rgb(theme::TEXT_MUTED)))
 }
 
@@ -156,11 +157,11 @@ impl Shell {
             .flex()
             .items_center()
             .gap_2()
-            .rounded_md()
+            .rounded(px(12.))
             .cursor_pointer()
             .text_color(rgb(if detail.is_some() { theme::TEXT } else { theme::TEXT_MUTED }))
-            .hover(|s| s.bg(rgb(theme::SURFACE_ACTIVE)))
-            .child(svg().path(icon(icon_name)).size(px(14.)).flex_none().text_color(rgb(theme::TEXT_MUTED)))
+            .hover(super::pointer::hover)
+            .child(super::hosts::colored_icon(icon_name, 14.))
             .child(div().flex_1().min_w_0().truncate().child(label))
             .children(detail.map(|detail| div().max_w(px(145.)).truncate().text_sm().text_color(rgb(theme::TEXT_MUTED)).child(detail)))
             .child(svg().path(icon("caret_down")).size(px(12.)).flex_none().text_color(rgb(theme::TEXT_MUTED)))
@@ -187,7 +188,7 @@ impl Shell {
                 menu_row(format!("credentials-identity-{id}"), "", false, false)
                     .h(px(44.))
                     .gap_2()
-                    .child(svg().path(icon("identity")).size(px(14.)).flex_none().text_color(rgb(theme::TEXT_MUTED)))
+                    .child(super::hosts::colored_icon("identity", 14.))
                     .child(div().flex_1().min_w_0().flex().flex_col()
                         .child(div().truncate().child(identity.label.clone()))
                         .child(div().truncate().text_xs().text_color(rgb(theme::TEXT_MUTED)).child(detail)))
@@ -319,16 +320,16 @@ impl Shell {
         } else {
             let button = div()
                 .id("credentials-add")
-                .h(px(36.))
+                .h(px(48.)).bg(rgb(theme::SURFACE_ACTIVE))
                 .px_2()
                 .flex()
                 .items_center()
                 .gap_2()
-                .rounded_md()
+                .rounded(px(14.))
                 .cursor_pointer()
                 .text_color(rgb(theme::TEXT))
-                .hover(|s| s.bg(rgb(theme::SURFACE_ACTIVE)))
-                .child(svg().path(icon("plus")).size(px(12.)).text_color(rgb(theme::TEXT)))
+                .hover(|s| s.bg(super::pointer::hover_on(theme::SURFACE_ACTIVE)))
+                .child(super::hosts::colored_icon("key", 12.))
                 .child(tr("SSH.id, Key, Certificate, FIDO2"))
                 .on_click(cx.listener(|shell, _, _, cx| shell.toggle_credentials_menu(CredentialsMenu::Add, cx)));
             let menu = (open == Some(CredentialsMenu::Add)).then(|| {
@@ -486,8 +487,8 @@ impl Shell {
             .items_center()
             .gap_3()
             .p_1()
-            .rounded_md()
-            .hover(|s| s.bg(rgb(theme::SURFACE_ACTIVE)))
+            .rounded(px(12.))
+            .hover(super::pointer::hover)
             .child(theme_preview(&shown))
             .child(div().flex_1().text_color(rgb(theme::TEXT)).child(shown))
             .on_click(cx.listener(|shell, _, _, cx| {
@@ -506,8 +507,8 @@ impl Shell {
             .flex()
             .items_center()
             .justify_center()
-            .rounded_md()
-            .hover(|s| s.bg(rgb(theme::SURFACE_ACTIVE)))
+            .rounded(px(12.))
+            .hover(super::pointer::hover)
             .child(svg().path(icon("arrow_left")).size(px(14.)).text_color(rgb(theme::TEXT)))
             .on_click(cx.listener(|shell, _, _, cx| {
                 if let Some(editor) = &mut shell.host_editor {
@@ -543,8 +544,8 @@ impl Shell {
                 .flex()
                 .items_center()
                 .justify_center()
-                .rounded_md()
-                .hover(|s| s.bg(rgb(theme::SURFACE_ACTIVE)))
+                .rounded(px(12.))
+                .hover(super::pointer::hover)
                 .child(svg().path(icon("close")).size(px(10.)).text_color(rgb(theme::TEXT_MUTED)))
                 .on_click(cx.listener(move |shell, _, _, cx| {
                     if let Some(editor) = &mut shell.host_editor {
@@ -569,7 +570,7 @@ impl Shell {
         panel.child(
             div()
                 .id("env-add")
-                .rounded_md().menu_feedback(false)
+                .rounded(px(12.)).menu_feedback(false)
                 .h(px(36.))
                 .flex()
                 .items_center()
@@ -598,7 +599,7 @@ impl Shell {
                 .items_center()
                 .gap_3()
                 .p_1()
-                .rounded_md()
+                .rounded(px(12.))
                 .when(checked, |d| d.bg(rgb(theme::SURFACE_ACTIVE)))
                 .surface_feedback(if checked { theme::SURFACE_ACTIVE } else { theme::INPUT })
                 .child(theme_preview(name))
@@ -632,7 +633,7 @@ fn theme_preview(name: &str) -> Div {
         .flex()
         .flex_col()
         .gap(px(3.))
-        .rounded_md()
+        .rounded(px(12.))
         .border_1()
         .border_color(rgb(theme::SURFACE_ACTIVE))
         .bg(rgb(theme.background))

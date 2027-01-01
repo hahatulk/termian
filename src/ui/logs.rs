@@ -1,7 +1,8 @@
 use termian_native::language::text as tr;
 use std::{ops::Range, rc::Rc};
 
-use gpui::{canvas, div, fill, list, prelude::*, px, rgb, rgba, size, svg, Bounds, ClipboardItem, Context, Div, ElementInputHandler, EntityInputHandler, FocusHandle, FontWeight, HighlightStyle, InteractiveText, KeyDownEvent, ListAlignment, ListOffset, ListState, MouseButton, Pixels, Point, ScrollHandle, SharedString, StyledText, Subscription, TextLayout, UnderlineStyle, UTF16Selection, Window};
+use crate::ui::appearance::rgb;
+use gpui::{canvas, div, fill, list, prelude::*, px, rgba, size, svg, Bounds, ClipboardItem, Context, Div, ElementInputHandler, EntityInputHandler, FocusHandle, FontWeight, HighlightStyle, InteractiveText, KeyDownEvent, ListAlignment, ListOffset, ListState, MouseButton, Pixels, Point, ScrollHandle, SharedString, StyledText, Subscription, TextLayout, UnderlineStyle, UTF16Selection, Window};
 use termian_native::log_comment::Draft;
 use termian_native::session_log::{clock_label, date_label, duration_label};
 use termian_native::vault::HistoryEntry;
@@ -379,14 +380,14 @@ impl Shell {
         if self.logs_view.list.items.is_empty() {
             return bare_page("logs-scroll", empty_state("logs", tr("Session logs"), "Sessions you open are recorded here, encrypted. Recordings are kept for 60 days.")).into_any_element();
         }
-        let arrow = || svg().path(icon("sorting")).size(px(12.)).text_color(rgb(theme::TEXT_MUTED))
+        let arrow = || svg().path(icon("sorting")).size(px(12.)).text_color(rgb(super::hosts::icon_color("sorting")))
             .when(self.logs_view.oldest_first, |s| s.with_transformation(gpui::Transformation::rotate(gpui::percentage(0.5))));
-        let mut header = div().h(px(48.)).flex_none().flex().items_center().border_b_1().border_color(rgb(theme::SURFACE_ACTIVE));
+        let mut header = div().mt_3().h(px(44.)).rounded_t(px(18.)).bg(rgb(theme::INPUT)).flex_none().flex().items_center().border_b_1().border_color(rgb(theme::SURFACE_ACTIVE));
         for (index, label, glyph) in [
             (0, tr("Host"), "hosts"), (1, tr("Time"), "calendar"), (2, tr("Device"), "local"),
         ] {
             header = header.child(log_column(index)
-                .child(svg().path(icon(glyph)).size(px(12.)).flex_none().text_color(rgb(theme::TEXT_MUTED)))
+                .child(super::hosts::colored_icon(glyph, 15.))
                 .child(div().text_color(rgb(theme::TEXT)).child(label))
                 .when(index == 1, |d| d.child(div().id("logs-sort-time").px_1().rounded_sm()
                     .icon_feedback().child(arrow())
@@ -399,7 +400,7 @@ impl Shell {
             .child(div().text_color(rgb(theme::TEXT)).child(tr("Saved")))
             .child(div().id("logs-sort-saved").ml_auto().px_1().rounded_sm()
                 .icon_feedback()
-                .child(svg().path(icon(if self.logs_view.saved_first { "bookmark_filled" } else { "bookmark" })).size(px(13.)).text_color(rgb(theme::TEXT_MUTED)))
+                .child(svg().path(icon(if self.logs_view.saved_first { "bookmark_filled" } else { "bookmark" })).size(px(13.)).text_color(rgb(if self.logs_view.saved_first { super::hosts::icon_color("bookmark_filled") } else { theme::TEXT_MUTED })))
                 .on_click(cx.listener(|shell, _, _, cx| {
                     shell.logs_view.saved_first = !shell.logs_view.saved_first;
                     cx.notify();
@@ -437,11 +438,12 @@ impl Shell {
         let tile = if entry.subtitle == "local" || entry.subtitle == "serial" {
             log_tile(if entry.subtitle == "serial" { "serial" } else { "local" }, theme::TILE_BLUE, theme::TEXT)
         } else {
-            os_tile_sized(os, 34., 17.).rounded(px(10.))
+            let tile = os_tile_sized(os, 34., 17.);
+            if let Some(h) = host { self.with_flag(tile, &h.address, 34.) } else { tile }
         };
         let duration = entry.disconnected_at.map(|end| duration_label(entry.connected_at, end));
         let device = if entry.device.is_empty() { tr("Unknown device") } else { entry.device.as_str() };
-        let background = if stripe { theme::SURFACE_ACTIVE } else { theme::SURFACE };
+        let background = if stripe { theme::SIDEBAR } else { theme::SURFACE };
         div()
             .id(SharedString::from(format!("log-{id}")))
             .group(SharedString::from(format!("log-row-{id}")))
@@ -454,7 +456,7 @@ impl Shell {
             .surface_feedback(background)
             .child(log_column(0).child(tile).child(log_value(&entry.label, Some(&entry.subtitle))))
             .child(log_column(1).child(log_value(&clock_label(entry.connected_at), duration.as_deref())))
-            .child(log_column(2).child(log_tile("local", theme::TITLE_BAR, theme::TEXT_MUTED)).child(log_value(device, None)))
+            .child(log_column(2).child(log_tile("local", theme::TITLE_BAR, super::hosts::icon_color("local"))).child(log_value(device, None)))
             .child(log_column(3).child(self.render_log_saved_cell(entry, cx)))
             .on_click(cx.listener(move |shell, _, window, cx| shell.open_log(id, window, cx)))
     }

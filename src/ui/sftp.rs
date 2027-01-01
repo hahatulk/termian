@@ -4,8 +4,9 @@
 use termian_native::language::text as tr;
 use futures::StreamExt;
 use std::path::Path;
+use crate::ui::appearance::rgb;
 use gpui::{
-    div, prelude::*, px, rgb, svg, ClickEvent, Context, Div, ExternalPaths, KeyDownEvent, MouseButton, MouseDownEvent, SharedString,
+    div, prelude::*, px, svg, ClickEvent, Context, Div, ExternalPaths, KeyDownEvent, MouseButton, MouseDownEvent, SharedString,
     Stateful, Window,
 };
 use termian_native::files::{crumbs, join, Entry, Panel, SortKey};
@@ -18,15 +19,14 @@ use termian_native::theme;
 use termian_native::vault::{GroupId, HostId};
 
 use super::assets::icon;
-use super::hosts::{host_tile, os_tile};
+use super::hosts::{breadcrumb_row, os_tile_sized, section_title};
 use super::login_view::{self, LoginActions, LoginTarget};
 use super::sftp_actions::{Actions, DraggedRows, MenuKind};
 use super::text_input::{self, Mode};
 use super::pointer::PointerFeedback;
 use crate::Shell;
 
-/// Folder blue from the legacy file icons.
-pub const FOLDER: u32 = 0x5ab4f0;
+pub const FOLDER: u32 = 0xdcc89f;
 const HIDDEN_TEXT: u32 = 0xbac0cf;
 const COLUMNS: [(SortKey, &str, f32); 4] =
     [(SortKey::Name, "Name", 0.), (SortKey::Modified, "Date Modified", 175.), (SortKey::Size, "Size", 115.), (SortKey::Kind, "Kind", 115.)];
@@ -73,6 +73,7 @@ pub enum RemoteState {
 }
 
 pub struct Remote {
+    host_id: Option<HostId>,
     pub label: String,
     os: Option<String>,
     target: SshTarget,
@@ -90,12 +91,23 @@ pub struct PanelSide {
     pub state: RemoteState,
     /// Bumped on every connect; events from older connections are ignored.
     generation: u64,
+    resume: Option<String>,
+    retries: u8,
 }
 
 impl PanelSide {
     fn new(host: bool) -> Self {
         let home = dirs::home_dir().map(|p| p.to_string_lossy().into_owned()).unwrap_or_else(|| "/".into());
-        let mut side = Self { host, local: Panel::new(&home), local_error: None, remote: None, state: RemoteState::Idle, generation: 0 };
+        let mut side = Self {
+            host,
+            local: Panel::new(&home),
+            local_error: None,
+            remote: None,
+            state: RemoteState::Idle,
+            generation: 0,
+            resume: None,
+            retries: 0,
+        };
         side.reload_local();
         side
     }
@@ -137,6 +149,29 @@ pub struct SftpState {
 }
 
 impl SftpState {
+    pub(super) fn assistant_archive(&self, store: &Store, vault: uuid::Uuid) -> Option<termian_native::assistant::archive::Archive> {
+        use termian_native::assistant::archive::Archive;
+        [Side::Left, Side::Right].into_iter().filter(|&side| self.is_ready(side)).filter_map(|side| {
+            let remote = self.remote(side)?;
+            let target = &remote.target;
+            let ssh = remote.host_id.is_none().then_some((target.host.as_str(), target.port, target.username.as_deref()));
+            Some(Archive::new(store, vault, remote.host_id, ssh))
+        }).reduce(Archive::pair)
+    }
+
+    pub(super) fn channels_for(&self, host: &termian_native::vault::Host, target: &SshTarget) -> Option<termian_native::session::Channels> {
+        [Side::Left, Side::Right].into_iter().find_map(|side| {
+            let r = self.remote(side)?;
+            (self.is_ready(side)
+                && r.target.host == target.host
+                && r.target.port == target.port
+                && r.target.username == target.username
+                && r.host_id == Some(host.id)
+                && r.target.options.gateway == target.options.gateway
+                && r.target.options.route == target.options.route)
+                .then(|| r.connection.channels())
+        })
+    }
     /// The disk on the left, a host on the right, as legacy opens the tab.
     pub fn new(store: &Store) -> Self {
         Self { sides: [PanelSide::new(false), PanelSide::new(true)], filtering: None, address: None, actions: Actions::new(store) }
@@ -167,6 +202,11 @@ impl SftpState {
     /// The side lists files: the disk, or a connected host.
     pub fn is_ready(&self, side: Side) -> bool {
         self.panel(side).is_some()
+    }
+    pub(super) fn has_host(&self, entry: &termian_native::vault::Host) -> bool {
+        [Side::Left, Side::Right]
+            .into_iter()
+            .any(|side| self.is_ready(side) && self.remote(side).is_some_and(|r| r.host_id == Some(entry.id)))
     }
 
     pub fn is_host(&self, side: Side) -> bool {
@@ -255,7 +295,8 @@ impl SftpState {
                 if let Some(remote) = &mut s.remote {
                     remote.endpoint = Some(Endpoint { host: remote.target.host.clone(), port: remote.target.port, username });
                 }
-                s.state = RemoteState::Connected { panel: Panel::new(&home), error: None };
+                s.retries = 0;
+                s.state = RemoteState::Connected { panel: Panel::new(&s.resume.take().unwrap_or(home)), error: None };
                 self.reload(side);
             }
             (RemoteEvent::Listed { path, result }, RemoteState::Connected { panel, error }) if path == panel.path => match result {
@@ -296,7 +337,7 @@ fn nav_button(id: String, label: &str, forward: bool, enabled: bool) -> Stateful
         .flex()
         .items_center()
         .justify_center()
-        .rounded_md()
+        .rounded(px(12.))
         .when(enabled, |d| d.icon_feedback().tooltip(move |_, cx| cx.new(|_| super::cloud::Tooltip(label.clone())).into()))
         .when(!enabled, |d| d.opacity(0.5))
         .child(arrow)
@@ -323,7 +364,7 @@ pub(super) fn entry_icon(entry: &Entry) -> gpui::AnyElement {
     let (name, color) = if entry.is_link {
         ("link", FOLDER)
     } else {
-        ("file", if entry.is_hidden() { HIDDEN_TEXT } else { theme::TEXT })
+        ("file", if entry.is_hidden() { HIDDEN_TEXT } else { super::hosts::icon_color("file") })
     };
     svg().path(icon(name)).size(px(18.)).flex_none().text_color(rgb(color)).into_any_element()
 }
@@ -336,7 +377,7 @@ fn button(id: &str, label: &str, primary: bool) -> Stateful<Div> {
         .flex()
         .items_center()
         .justify_center()
-        .rounded_md()
+        .rounded_full()
         .font_weight(gpui::FontWeight::SEMIBOLD)
         .text_color(rgb(if primary { theme::ON_ACCENT } else { theme::TEXT }))
         .bg(rgb(if primary { theme::ACCENT } else { theme::SURFACE }))
@@ -346,7 +387,7 @@ fn button(id: &str, label: &str, primary: bool) -> Stateful<Div> {
 
 /// Centered column used by every non-listing state of the remote side.
 fn centered() -> Div {
-    div().h_full().flex().flex_col().items_center().justify_center().gap_3().px_8()
+    div().h_full().flex().flex_col().items_center().justify_center().gap_3().px_3()
 }
 
 impl Shell {
@@ -356,7 +397,26 @@ impl Shell {
             .size_full()
             .flex()
             .flex_col()
+            .p(px(12.))
+            .gap_2()
+            .child(
+                div()
+                    .h(px(40.))
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .gap_3()
+                    .child(svg().path(icon("open_folder")).size(px(27.)).text_color(rgb(FOLDER)))
+                    .child(div().text_size(px(25.)).font_weight(gpui::FontWeight::EXTRA_BOLD).child("SFTP"))
+                    .child(super::dialog::button("new-transfer", "+ SFTP", super::dialog::Kind::Regular, false).on_click(cx.listener(
+                        |sh, _, _, cx| {
+                            sh.new_transfer("SFTP".into());
+                            cx.notify()
+                        },
+                    ))),
+            )
             .child(panels.flex_1().min_h_0())
+            .when(!self.sftp.actions.message.is_empty(), |d| d.child(div().text_xs().truncate().child(self.sftp.actions.message.clone())))
             .children(self.render_edits_bar(cx))
             .children(self.render_transfer_bar(cx))
     }
@@ -379,16 +439,35 @@ impl Shell {
         div()
             .w_full()
             .flex()
-            .child(self.render_side(Side::Left, window, cx).w_1_2().border_r_1().border_color(rgb(theme::TITLE_BAR)))
-            .child(self.render_side(Side::Right, window, cx).w_1_2())
+            .gap_2()
+            .children([Side::Left, Side::Right].map(|side| {
+                div().flex_1().min_w_0().h_full().rounded(px(7.)).overflow_hidden()
+                    .when(side == Side::Left, |d| d.rounded_tl(px(28.)))
+                    .when(side == Side::Right, |d| d.rounded_tr(px(28.)))
+                    .bg(rgb(if self.sftp.is_host(side) { theme::CONNECTING } else { theme::SURFACE }))
+                    .child(self.render_side(side, window, cx))
+            }))
     }
 
+    pub(crate) fn select_sftp(&mut self, id: termian_native::tabs::TabId) {
+        if let Some(state) = self.transfer_tabs.remove(&id) {
+            self.transfer_tabs.insert(self.sftp_id, std::mem::replace(&mut self.sftp, state));
+            self.sftp_id = id;
+        }
+    }
+    fn new_transfer(&mut self, label: String) {
+        let tab = self.tabs.open(termian_native::tabs::TabKind::Transfer(label));
+        let mut state = SftpState::new(&self.store);
+        if let Some(q) = &mut state.actions.queue {
+            q.start_tab();
+        }
+        self.transfer_tabs.insert(tab, state);
+        self.select_sftp(tab);
+    }
     /// "Connect with SFTP" from a host card: the SFTP tab, the right panel on that host.
     pub fn open_sftp_for(&mut self, host: HostId, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(tab) = self.tabs.all().iter().find(|t| matches!(t.kind, termian_native::tabs::TabKind::Sftp)).map(|t| t.id) {
-            self.tabs.activate(tab);
-        }
-        self.disconnect_sftp(Side::Right);
+        let Some(entry) = self.vault.host(host) else { return };
+        self.new_transfer(format!("SFTP · {}", entry.display_label()));
         self.connect_sftp(Side::Right, host, window, cx);
         cx.notify();
     }
@@ -397,34 +476,55 @@ impl Shell {
         let Some(entry) = self.vault.hosts.iter().find(|h| h.id == host && h.settings.desktop.is_none()) else { return };
         let target = SshTarget::for_host(entry, &self.vault);
         let (label, os) = (entry.display_label().to_owned(), entry.os.clone());
-        self.connect_sftp_target(side, label, os, target, window, cx);
+        self.connect_sftp_target(side, Some(host), label, os, target, window, cx);
     }
 
-    fn connect_sftp_target(&mut self, side: Side, label: String, os: Option<String>, mut target: SshTarget, window: &mut Window, cx: &mut Context<Self>) {
+    fn connect_sftp_target(
+        &mut self,
+        side: Side,
+        host_id: Option<HostId>,
+        label: String,
+        os: Option<String>,
+        mut target: SshTarget,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if self.sftp.side(side).remote.is_some() {
             self.sftp.forget_remote_work(side);
         }
         target.known_hosts = self.store.known_hosts_path();
-        target.options = termian_native::session::SshOptions { route: target.options.route, ..termian_native::session::SshOptions::from_vault(&self.vault) };
+        target.options = termian_native::session::SshOptions {
+            gateway: target.options.gateway,
+            route: target.options.route,
+            ..termian_native::session::SshOptions::from_vault(&self.vault)
+        };
         let mut connection = RemoteFs::connect(target.clone());
         let panel = self.sftp.side_mut(side);
         panel.generation += 1;
         let generation = panel.generation;
+        let owner = self.sftp_id;
         if let Some(mut events) = connection.take_events() {
             cx.spawn_in(window, async move |this, cx| {
                 while let Some(event) = events.next().await {
                     let asks_text = matches!(event, RemoteEvent::Login(LoginEvent::Prompt { .. }));
                     let alive = this.update_in(cx, |shell, window, cx| {
-                        if shell.sftp.side(side).generation != generation {
-                            return; // a newer connection replaced this one
+                        let previous=shell.sftp_id;
+                        shell.select_sftp(owner);
+                        if shell.sftp_id!=owner || shell.sftp.side(side).generation != generation {
+                            shell.select_sftp(previous);
+                            return;
                         }
-                        match event {
+                        let s=shell.sftp.side(side);
+                        let lost=shell.sftp.is_ready(side) || (s.retries>0 && s.retries<6 && matches!(&s.state, RemoteState::Connecting(login) if login.stage==termian_native::login::Stage::Connecting && login.question.is_none()));
+                        if matches!(event,RemoteEvent::Closed(_)) && shell.vault.terminal.autoreconnect && lost {
+                            shell.retry_sftp_after_loss(side,window,cx);
+                        }else {match event {
                             RemoteEvent::Names { request, result } => shell.on_names(request, result, window, cx),
                             event => shell.sftp.handle(side, event),
                         }
-                        if asks_text {
-                            window.focus(&shell.sftp_answer_focus);
                         }
+                        shell.select_sftp(previous);
+                        if asks_text && shell.tabs.active().id==owner {window.focus(&shell.sftp_answer_focus);}
                         cx.notify();
                     });
                     if alive.is_err() {
@@ -436,16 +536,47 @@ impl Shell {
         }
         let panel = self.sftp.side_mut(side);
         panel.host = true;
-        panel.remote = Some(Remote { label, os, target, endpoint: None, connection });
+        panel.remote = Some(Remote { host_id, label, os, target, endpoint: None, connection });
         panel.state = RemoteState::Connecting(LoginState::default());
     }
 
     /// Closes a side's connection: the left panel goes back to the disk,
     /// the right one to «Connect to host».
+    fn retry_sftp_after_loss(&mut self, side: Side, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(remote) = self.sftp.remote(side) else { return };
+        let (host_id, label, os, target) = (remote.host_id, remote.label.clone(), remote.os.clone(), remote.target.clone());
+        let path = self.sftp.panel(side).map(|p| p.path.clone()).or_else(|| self.sftp.side(side).resume.clone());
+        let count = self.sftp.side(side).retries + 1;
+        self.disconnect_sftp(side);
+        let owner = self.sftp_id;
+        let s = self.sftp.side_mut(side);
+        let generation = s.generation;
+        s.host = true;
+        s.state = RemoteState::Failed(tr("Reconnecting…").into());
+        cx.spawn_in(window, async move |this, cx| {
+            cx.background_executor().timer(std::time::Duration::from_secs(2)).await;
+            let _ = this.update_in(cx, |sh, w, cx| {
+                let previous = sh.sftp_id;
+                sh.select_sftp(owner);
+                if sh.sftp_id == owner
+                    && sh.sftp.side(side).generation == generation
+                    && matches!(sh.sftp.side(side).state, RemoteState::Failed(_))
+                {
+                    sh.sftp.side_mut(side).resume = path;
+                    sh.sftp.side_mut(side).retries = count;
+                    sh.connect_sftp_target(side, host_id, label, os, target, w, cx);
+                }
+                sh.select_sftp(previous);
+                cx.notify();
+            });
+        }).detach();
+    }
     pub(super) fn disconnect_sftp(&mut self, side: Side) {
         self.sftp.forget_remote_work(side);
         let panel = self.sftp.side_mut(side);
         panel.generation += 1;
+        panel.resume = None;
+        panel.retries = 0;
         panel.remote = None; // dropping the connection closes it
         panel.state = RemoteState::Idle;
         if side == Side::Left {
@@ -482,7 +613,7 @@ impl Shell {
                     .flex()
                     .items_center()
                     .justify_center()
-                    .child(svg().path(icon("sftp")).size(px(26.)).text_color(rgb(theme::TEXT))),
+                    .child(svg().path(icon("open_folder")).size(px(28.)).text_color(rgb(FOLDER))),
             )
             .child(div().pt_4().text_lg().font_weight(gpui::FontWeight::SEMIBOLD).text_color(rgb(theme::TEXT)).child(tr("Connect to host")))
             .child(
@@ -491,7 +622,7 @@ impl Shell {
                     .text_color(rgb(theme::TEXT_MUTED))
                     .child(tr("Start by connecting to a saved host to manage your files with SFTP.")),
             )
-            .when_some(error, |d, error| d.child(div().text_sm().text_color(rgb(theme::TILE_UBUNTU)).child(error.to_owned())))
+            .when_some(error, |d, error| d.child(div().text_sm().text_color(rgb(theme::ERROR)).child(error.to_owned())))
             .child(
                 div()
                     .flex()
@@ -520,7 +651,7 @@ impl Shell {
             self.connect_sftp(side, host, window, cx);
         } else if let Some(target) = termian_native::session::parse_destination(&query) {
             let label = query.trim().trim_start_matches("ssh ").to_owned();
-            self.connect_sftp_target(side, label, None, target, window, cx);
+            self.connect_sftp_target(side, None, label, None, target, window, cx);
         }
     }
 
@@ -583,14 +714,14 @@ impl Shell {
             .child(
                 div()
                     .id(SharedString::from(format!("pick-local-{key}")))
-                    .surface_feedback(theme::ACCENT)
                     .h(px(30.))
                     .px_3()
                     .flex()
                     .items_center()
                     .gap_2()
-                    .rounded_md()
+                    .rounded(px(12.))
                     .bg(rgb(theme::ACCENT))
+                    .surface_feedback(theme::ACCENT)
                     .text_sm()
                     .font_weight(gpui::FontWeight::SEMIBOLD)
                     .text_color(rgb(theme::ON_ACCENT))
@@ -626,17 +757,17 @@ impl Shell {
                 .flex()
                 .items_center()
                 .gap_3()
-                .rounded_lg()
-                .hover(|s| s.bg(rgb(theme::SURFACE)))
+                .rounded(px(18.))
+                .hover(super::pointer::hover)
                 .child(tile)
                 .child(div().flex().flex_col().child(div().text_color(rgb(theme::TEXT)).child(title)).child(div().text_xs().text_color(rgb(theme::TEXT_MUTED)).child(subtitle)))
         };
-        let title = |text: &str| div().px_3().pt_4().pb_2().font_weight(gpui::FontWeight::SEMIBOLD).text_color(rgb(theme::TEXT)).child(text.to_owned());
+        let title = |text: &str| section_title(text).px_3();
         let mut list = div().flex().flex_col();
         let searching = !query.trim().is_empty();
         if !searching {
             if let Some(open) = group {
-                let mut crumbs = div().px_3().pt_4().flex().items_center().gap_2().text_sm().child(
+                let mut crumbs = breadcrumb_row().px_3().pt_3().child(
                     div().id(SharedString::from(format!("pick-crumb-root-{key}"))).rounded_sm().icon_feedback().text_color(rgb(theme::ACCENT)).child(tr("All hosts")).on_click(cx.listener(set_group(None))),
                 );
                 for g in self.vault.breadcrumbs(Some(open)) {
@@ -669,7 +800,7 @@ impl Shell {
             list = list.child(title(tr("Hosts")));
             for host in hosts {
                 let id = host.id;
-                list = list.child(row(format!("pick-{key}-{id}"), host_tile(host), host.display_label().to_owned(), host.subtitle()).on_click(cx.listener(move |shell, _, window, cx| {
+                list = list.child(row(format!("pick-{key}-{id}"), self.host_tile(host), host.display_label().to_owned(), host.subtitle()).on_click(cx.listener(move |shell, _, window, cx| {
                     shell.connect_sftp(side, id, window, cx);
                     cx.notify();
                 })));
@@ -684,12 +815,19 @@ impl Shell {
             .child(div().id(SharedString::from(format!("pick-list-{key}"))).flex_1().overflow_y_scroll().px_3().pb_3().child(list))
     }
 
+    fn sftp_flag(&self, remote: &Remote) -> Option<u8> {
+        let auto = || self.countries.get(&remote.target.host);
+        remote.host_id.and_then(|id| self.vault.host(id)).map_or_else(auto, |h| h.settings.card.flag(auto))
+    }
+
+
     fn render_sftp_login(&self, side: Side, login: &LoginState, window: &Window, cx: &mut Context<Self>) -> Div {
         let Some(remote) = &self.sftp.side(side).remote else { return div() };
         let target = LoginTarget {
             label: &remote.label,
             subtitle: format!("SFTP {}:{}", remote.target.host, remote.target.port),
             os: remote.os.as_deref(),
+            flag: self.sftp_flag(remote),
             identities: &[],
         };
         // The login screen's callbacks are plain functions: one set per side.
@@ -706,7 +844,7 @@ impl Shell {
                 retry: |shell: &mut Shell, window, cx| {
                     let side = if LEFT { Side::Left } else { Side::Right };
                     if let Some(remote) = shell.sftp.side_mut(side).remote.take() {
-                        shell.connect_sftp_target(side, remote.label, remote.os, remote.target, window, cx);
+                        shell.connect_sftp_target(side, remote.host_id, remote.label, remote.os, remote.target, window, cx);
                     }
                     cx.notify();
                 },
@@ -763,14 +901,14 @@ impl Shell {
 
     fn render_panel_title(&self, side: Side, cx: &mut Context<Self>) -> Div {
         let key = side.key();
-        let row = div().flex().items_center().gap_3();
+        let row = div().flex().min_w_0().items_center().gap_2();
         match self.sftp.remote(side) {
             // The disk: on the left, a click chooses a host instead (host-to-host copies).
             None => row
                 .child(
                     div()
                         .size(px(26.))
-                        .rounded_md()
+                        .rounded(px(12.))
                         .bg(rgb(theme::TILE_BLUE))
                         .flex()
                         .items_center()
@@ -783,10 +921,10 @@ impl Shell {
                     row.child(
                         div()
                             .id(SharedString::from(format!("choose-host-{key}")))
-                            .surface_feedback(theme::INPUT)
+                            .surface_feedback(theme::SURFACE_ACTIVE)
                             .px_2()
                             .py_1()
-                            .rounded_sm()
+                            .rounded_full()
                             .bg(rgb(theme::SURFACE_ACTIVE))
                             .text_xs()
                             .font_weight(gpui::FontWeight::BOLD)
@@ -800,12 +938,12 @@ impl Shell {
                             })),
                     )
                 }),
-            Some(remote) => row.child(os_tile(remote.os.as_deref()).size(px(26.))).child(div().text_color(rgb(theme::TEXT)).child(remote.label.clone())).child(
+            Some(remote) => row.child(super::hosts::flag_tile(os_tile_sized(remote.os.as_deref(), 26., 15.), self.sftp_flag(remote), 26.)).child(div().min_w_0().truncate().text_color(rgb(theme::TEXT)).child(remote.label.clone())).child(
                 div()
                     .id(SharedString::from(format!("disconnect-{key}")))
                     .px_2()
                     .py_1()
-                    .rounded_sm()
+                    .rounded_full()
                     .bg(rgb(theme::SURFACE_ACTIVE))
                     .surface_feedback(theme::SURFACE_ACTIVE)
                     .text_xs()
@@ -826,7 +964,7 @@ impl Shell {
         let input = div().id(SharedString::from(format!("filter-{key}")))
             .when(self.sftp.filtering == Some(side), |d| d.track_focus(&self.sftp_filter_focus))
             .on_key_down(cx.listener(move |shell, event: &KeyDownEvent, _, cx| shell.on_filter_key(side, event, cx)))
-            .min_w(px(80.)).h(px(28.)).px_2().flex().items_center().gap_2().rounded_md()
+            .min_w(px(110.)).h(px(36.)).px_2().flex().items_center().gap_2().rounded_full()
             .when(filtering, |d| d.bg(rgb(theme::INPUT)).border_1().border_color(rgb(theme::ACCENT)))
             .child(svg().path(icon("search")).size(px(16.)).text_color(rgb(theme::TEXT)))
             .child(text_input::text(("sftp-filter", key), &panel.filter, if filtering { "" } else { tr("Filter") }, filtering, Mode::Line, cx));
@@ -835,15 +973,17 @@ impl Shell {
             shell.sftp.filtering = Some(side);
             window.focus(&shell.sftp_filter_focus);
         }, cx);
+        let width = window.viewport_size().width - px(self.assistant_panel_width(window, cx));
+        let compact = width < px(1080.);
         let header = div()
-            .h(px(56.))
+            .min_h(px(56.))
             .flex_none()
             .px_4()
             .flex()
             .items_center()
-            .gap_3()
-            .bg(rgb(theme::SIDEBAR))
-            .child(self.render_panel_title(side, cx))
+            .gap_2()
+            .when(compact, |d| d.flex_wrap().py_2())
+            .child(self.render_panel_title(side, cx).when(compact, |d| d.w_full().flex_none()))
             .child(div().flex_1())
             .child(filter)
             .child(self.render_actions_button(side, cx));
@@ -857,9 +997,9 @@ impl Shell {
             .flex()
             .items_center()
             .gap_2()
-            .bg(rgb(theme::SIDEBAR))
+            .mx_3().rounded_full().bg(rgb(theme::BACKGROUND))
             .child(div().flex().items_center().flex_none().gap_1().p_1()
-                .rounded_md().bg(rgb(theme::TITLE_BAR))
+                .rounded(px(12.)).bg(rgb(theme::TITLE_BAR))
                 .child(nav_button(format!("back-{key}"), tr("Back folder"), false, can_back)
                     .when(can_back, |d| d.on_click(cx.listener(move |shell, _, _, cx| {
                         if shell.sftp.panel_mut(side).is_some_and(|p| p.go_back()) {
@@ -875,15 +1015,15 @@ impl Shell {
                         cx.notify();
                     })))))
             // Long paths are clipped here instead of spilling into the other panel.
-            .child(div().flex_1().min_w_0().overflow_hidden().flex().items_center().gap_1().children(self.render_crumbs(side, &panel.path, cx)));
+            .child(div().flex_1().min_w_0().overflow_hidden().flex().items_center().gap_1().children(self.render_crumbs(side, &panel.path, compact, cx)));
 
+        let stacked = width < px(1320.);
         let columns = div()
             .h(px(40.))
             .flex_none()
             .px_4()
             .flex()
             .items_center()
-            .bg(rgb(theme::SIDEBAR))
             .border_b_1()
             .border_color(rgb(theme::TITLE_BAR))
             .text_sm()
@@ -898,14 +1038,22 @@ impl Shell {
                 div()
                     .id(SharedString::from(format!("sort-{key}-{label}")))
                     .rounded_sm()
-                    .pointer_feedback(rgb(theme::SURFACE), rgb(theme::SURFACE_ACTIVE))
-                    .focus(|s| s.bg(rgb(theme::SURFACE_ACTIVE)))
-                    .when(width == 0., |d| d.flex_1())
-                    .when(width > 0., |d| d.w(px(width)).flex_none())
+                    .icon_feedback()
+                    .when(width == 0., |d| d.flex_1().min_w_0())
+                    .when(width > 0., |d| d.w(px(if stacked { 42. } else { width })).flex_none())
                     .flex()
                     .items_center()
                     .gap(px(6.))
-                    .child(tr(label))
+                    .when(stacked && column != SortKey::Name, |d| {
+                        let name = match column {
+                            SortKey::Modified => "calendar",
+                            SortKey::Size => "sorting",
+                            _ => "file",
+                        };
+                        d.h(px(32.)).justify_center().child(super::hosts::colored_icon(name, 16.))
+                    })
+                    .when(!stacked || column == SortKey::Name, |d| d.child(div().min_w_0().truncate().child(tr(label))))
+                    .tooltip(move |_, cx| cx.new(|_| super::cloud::Tooltip(tr(label).into())).into())
                     .children(marker)
                     .on_click(cx.listener(move |shell, _, _, cx| {
                         if let Some(panel) = shell.sftp.panel_mut(side) {
@@ -929,15 +1077,15 @@ impl Shell {
                 shell.open_menu(side, event.position, MenuKind::Context, cx);
             }));
         if let Some(error) = error {
-            rows = rows.child(div().p_4().text_color(rgb(theme::TILE_UBUNTU)).child(error.to_owned()));
+            rows = rows.child(div().p_4().text_color(rgb(theme::ERROR)).child(error.to_owned()));
         }
         let has_parent = if self.sftp.is_host(side) { panel.path != "/" } else { Path::new(&panel.path).parent().is_some() };
         if has_parent {
-            rows = rows.child(self.render_row(side, None, false, cx));
+            rows = rows.child(self.render_row(side, None, false, stacked, cx));
         }
         for entry in panel.rows() {
             let selected = panel.is_selected(&entry.name);
-            rows = rows.child(self.render_row(side, Some(entry), selected, cx));
+            rows = rows.child(self.render_row(side, Some(entry), selected, stacked, cx));
         }
 
         // Rows dropped from the other panel, or files from Finder onto the remote one, are copied here.
@@ -970,7 +1118,7 @@ impl Shell {
         let draft = self.sftp.address.as_ref().filter(|(s, _)| *s == side);
         let value = draft.map(|(_, text)| text.as_str()).unwrap_or(&self.sftp.side(side).local.path);
         let input = div().id(SharedString::from(format!("address-{}", side.key())))
-            .flex_1().min_w_0().h(px(28.)).flex().items_center().overflow_hidden().px_2().rounded_md().bg(rgb(theme::INPUT))
+            .flex_1().min_w_0().h(px(28.)).flex().items_center().overflow_hidden().px_2().rounded(px(12.)).bg(rgb(theme::INPUT))
             .when(draft.is_some(), |d| d.track_focus(&self.sftp_filter_focus))
             .child(text_input::text(key, value, "", draft.is_some() && self.sftp_filter_focus.is_focused(window), Mode::Line, cx))
             .on_key_down(cx.listener(move |shell, event: &KeyDownEvent, _, cx| {
@@ -998,7 +1146,7 @@ impl Shell {
         }, cx);
         div().h(px(36.)).flex_none().px_3().flex().items_center().gap_2().bg(rgb(theme::SIDEBAR)).text_sm().child(
             div().id(SharedString::from(format!("drives-{}", side.key())))
-                .h(px(28.)).flex_none().px_3().flex().items_center().rounded_md()
+                .h(px(28.)).flex_none().px_3().flex().items_center().rounded(px(12.))
                 .bg(rgb(theme::SURFACE_ACTIVE)).surface_feedback(theme::SURFACE_ACTIVE)
                 .text_color(rgb(theme::TEXT)).child(tr("Drives"))
                 .on_click(cx.listener(move |_, _, window, cx| {
@@ -1020,7 +1168,7 @@ impl Shell {
         ).child(input)
     }
 
-    fn render_crumbs(&self, side: Side, path: &str, cx: &mut Context<Self>) -> Vec<Stateful<Div>> {
+    fn render_crumbs(&self, side: Side, path: &str, compact: bool, cx: &mut Context<Self>) -> Vec<Stateful<Div>> {
         let mut all = if self.sftp.is_host(side) {
             crumbs(path)
         } else {
@@ -1037,6 +1185,7 @@ impl Shell {
         }
         // Long paths keep the last three folders, like the legacy breadcrumb.
         let skip = all.len().saturating_sub(3);
+        let last = all.len().saturating_sub(1);
         let mut out = Vec::new();
         if skip > 0 {
             out.push(div().id(SharedString::from(format!("crumb-more-{}", side.key()))).px_1().text_color(rgb(theme::TEXT)).child("…"));
@@ -1051,16 +1200,18 @@ impl Shell {
                     .id(SharedString::from(format!("crumb-{}-{i}", side.key())))
                     .h(px(28.))
                     .min_w_0()
-                    .px_2()
+                    .when(!compact, |d| d.px_2())
+                    .when(compact && i != last, |d| d.flex_none())
                     .flex()
                     .items_center()
                     .gap_1()
-                    .rounded_md()
+                    .rounded(px(12.))
                     .icon_feedback()
                     .text_sm()
                     .text_color(rgb(if hidden { HIDDEN_TEXT } else { theme::TEXT }))
                     .child(folder_icon(14., hidden))
-                    .child(div().min_w_0().truncate().child(label))
+                    .when(!compact || i == last, |d| d.child(div().min_w_0().truncate().child(label.clone())))
+                    .tooltip(move |_, cx| cx.new(|_| super::cloud::Tooltip(label.clone().into())).into())
                     .on_click(cx.listener(move |shell, _, _, cx| {
                         if !shell.sftp.is_host(side) {
                             shell.sftp.address = None;
@@ -1076,22 +1227,30 @@ impl Shell {
         out
     }
 
-    fn render_row(&self, side: Side, entry: Option<&Entry>, selected: bool, cx: &mut Context<Self>) -> Stateful<Div> {
+    fn render_row(&self, side: Side, entry: Option<&Entry>, selected: bool, stacked: bool, cx: &mut Context<Self>) -> Stateful<Div> {
         let name = entry.map(|e| e.name.clone()).unwrap_or_else(|| "..".into());
         let text = if selected { theme::ON_ACCENT } else if entry.is_some_and(Entry::is_hidden) { HIDDEN_TEXT } else { theme::TEXT };
         let muted = if selected { theme::ON_ACCENT } else { theme::TEXT_MUTED };
-        let cell = |width: f32, content: String| div().w(px(width)).flex_none().text_color(rgb(muted)).text_sm().truncate().child(content);
+        let cell = |width: f32, content: String| div().w(px(width)).flex_none().pr_2().text_color(rgb(muted)).text_sm().truncate().child(content);
         let icon_el = match entry {
             Some(e) => entry_icon(e),
             None => svg().path(icon("folder")).size(px(18.)).text_color(rgb(FOLDER)).into_any_element(),
         };
         // Remote rows show permissions under the name, as in the legacy panel.
         let permissions = self.sftp.is_host(side).then(|| entry.and_then(Entry::permissions_label)).flatten();
+        let detail = if stacked {
+            entry.map(|e| {
+                [permissions.unwrap_or_default(), if e.is_dir { String::new() } else { e.size_label() }, e.modified_label(), e.kind()]
+                    .into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" · ")
+            })
+        } else {
+            permissions
+        };
         let target = name.clone();
         let menu_target = name.clone();
         let row = div()
             .id(SharedString::from(format!("row-{}-{name}", side.key())))
-            .h(px(if permissions.is_some() { 44. } else { 40. }))
+            .h(px(if detail.is_some() { 50. } else { 40. }))
             .px_4()
             .flex()
             .items_center()
@@ -1106,7 +1265,7 @@ impl Shell {
                     .items_center()
                     .gap_3()
                     .overflow_hidden()
-                    .child(icon_el)
+                    .child(div().size(px(32.)).flex_none().flex().items_center().justify_center().rounded(px(11.)).bg(rgb(theme::INPUT)).child(icon_el))
                     .child(
                         div()
                             .flex_1()
@@ -1114,13 +1273,16 @@ impl Shell {
                             .flex()
                             .flex_col()
                             .overflow_hidden()
-                            .child(div().text_color(rgb(text)).truncate().child(name.clone()))
-                            .when_some(permissions, |d, p| d.child(div().text_xs().text_color(rgb(muted)).child(p))),
+                            .child(div().text_color(rgb(text)).truncate().child(
+                                entry.and_then(|e| e.link_target.as_ref()).map_or_else(|| name.clone(), |t| format!("{name} → {t}")),
+                            ))
+                            .when_some(detail, |d, p| d.child(div().truncate().text_xs().text_color(rgb(muted)).child(p))),
                     ),
             )
-            .child(cell(175., entry.map(Entry::modified_label).unwrap_or_default()))
-            .child(cell(115., entry.map(Entry::size_label).unwrap_or_default()))
-            .child(cell(115., entry.map(Entry::kind).unwrap_or_default()))
+            .when(!stacked, |d| d
+                .child(cell(COLUMNS[1].2, entry.map(Entry::modified_label).unwrap_or_default()))
+                .child(cell(COLUMNS[2].2, entry.map(Entry::size_label).unwrap_or_default()))
+                .child(cell(COLUMNS[3].2, entry.map(Entry::kind).unwrap_or_default())))
             .on_click(cx.listener(move |shell, event: &ClickEvent, window, cx| {
                 cx.stop_propagation();
                 let modifiers = event.modifiers();

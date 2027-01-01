@@ -25,8 +25,13 @@ final class MobileAssistant {
     final LinearLayout view;
     private JSONObject state;
     private EditText draft, base, key, model;
-    private boolean settings, local;
+    private boolean settings, local, answer, diagnostics;
+    private JSONArray presets, sources;
+    private JSONObject review;
+    private boolean continuing;
     private int provider;
+    private ScrollView transcriptScroll;
+    private Progress live;
 
     MobileAssistant(MainActivity app, String id) {
         this.app = app;
@@ -34,7 +39,7 @@ final class MobileAssistant {
         JSONObject initial=call("state");
         providers=app.call("aiProviders").optJSONArray("providers");
         view = app.column();
-        view.setBackgroundColor(app.terminalTint(10));
+        view.setBackgroundColor(BG);
         int p = app.dp(10);
         view.setPadding(p,0,p,p);
         view.addOnLayoutChangeListener((v,l,t,r,b,ol,ot,or,ob) -> {
@@ -65,6 +70,11 @@ final class MobileAssistant {
             app.hideAssistant();
         } else if (change.has("enabled")) {
             if (!settings || state.optBoolean("pending")) update(change);
+        } else if (live!=null && change.optJSONObject("live")!=null) {
+            ScrollView scroll=transcriptScroll;
+            boolean follow=scroll.getChildAt(0).getHeight()-scroll.getScrollY()-scroll.getHeight()<=app.dp(24);
+            live.set(change.optJSONObject("live"));
+            if(follow) scroll.post(() -> scroll.fullScroll(View.FOCUS_DOWN));
         }
     }
 
@@ -74,7 +84,7 @@ final class MobileAssistant {
 
     private Button button(String label, boolean primary, Runnable click) {
         Button b = app.button(text(label), click);
-        app.style.action(b,primary ? GREEN : app.terminalTint(36));
+        app.style.action(b,primary ? GREEN : INPUT);
         return b;
     }
 
@@ -84,9 +94,15 @@ final class MobileAssistant {
             return;
         }
         if (next.has("local")) local=next.optBoolean("local");
+        if (next.has("presets")) presets=next.optJSONArray("presets");
+        if (next.has("sources")) sources=next.optJSONArray("sources");
+        if (state!=null && next.optInt("current")!=state.optInt("current")) {
+            answer=next.optJSONArray("history")!=null && next.optJSONArray("history").length()>0;
+        }
+        if(next.optJSONObject("live")!=null) answer=true;
         state = next;
-        if (!state.optBoolean("enabled")) settings = false;
-        else if (fieldValue(state,"model").isEmpty() || state.has("models") && !state.isNull("models")) settings = true;
+        if (!state.optBoolean("enabled")) { settings=false; answer=false; review=null; }
+        else if (!state.isNull("models")) settings=true;
         render();
         JSONObject event=state.optJSONObject("event");
         if (event==null) return;
@@ -124,13 +140,13 @@ final class MobileAssistant {
         new AlertDialog.Builder(app).setItems(choices,(d,i) -> {
             if (!app.currentAssistant(this)) return;
             switch(i) {
-                case 0: update(call("new")); break;
+                case 0: answer=false; update(call("new")); break;
                 case 1: input("Chat name",chats.optString(state.optInt("current")),"Rename",
                     name -> update(call("rename","title",name))); break;
                 case 2: confirm("Save a copy",text("The encrypted copy includes sent files and shared command output."),
                     () -> update(call("save"))); break;
                 case 3: update(call("archive")); break;
-                case 4: confirm("Clear chat",text("Clear chat"),() -> update(call("clear"))); break;
+                case 4: confirm("Clear chat",text("Clear chat"),() -> { answer=false; update(call("clear")); }); break;
                 default: update(call("switch","index",i-5));
             }
         }).show();
@@ -235,6 +251,9 @@ final class MobileAssistant {
             list.addView(app.button(text("Undo file edit")+": "+path,() -> confirm("Undo file edit",path,
                 () -> update(call("undo","index",index,"path",path)))));
         }
+    }
+
+    private void attachments(LinearLayout list) {
         JSONArray files=state.optJSONArray("files");
         for(int i=0;i<files.length();i++) {
             int index=i;
@@ -277,7 +296,7 @@ final class MobileAssistant {
                 else change.run();
             }).show();
         });
-        app.style.action(chooser,app.terminalTint(26));
+        app.style.action(chooser,INPUT);
         chooser.setEnabled(!pending);
         list.addView(chooser);
         base = key = null;
@@ -293,9 +312,10 @@ final class MobileAssistant {
         model = app.field(list,text("Model"),fieldValue(state,"model"),InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
         model.setEnabled(!pending);
         for (EditText field : new EditText[]{base,key,model}) {
-            if (field!=null) field.setBackground(app.style.shape(app.terminalTint(26),6));
+            if (field!=null) field.setBackground(app.style.shape(INPUT,18));
         }
         if (pending) return;
+        list.addView(button("Disable assistant",false,() -> update(call("disable"))));
         list.addView(app.label(text("Changing the provider or API key clears open chats."),12,MUTED));
         if (entry.optBoolean("subscription")) {
             if (state.optBoolean("hasKey")) {
@@ -303,7 +323,7 @@ final class MobileAssistant {
             } else {
                 if (!entry.isNull("loginField")) {
                     key = app.field(list,text(entry.optString("loginField")),"",MainActivity.PASSWORD);
-                    key.setBackground(app.style.shape(app.terminalTint(26),6));
+                    key.setBackground(app.style.shape(INPUT,18));
                     key.setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_NO);
                     key.setImeOptions(android.view.inputmethod.EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING);
                 }
@@ -336,12 +356,11 @@ final class MobileAssistant {
             list.addView(options);
         }
         list.addView(button("Save",true,() -> configure("configure")));
-        list.addView(button("Disable assistant",false,() -> update(call("disable"))));
     }
 
     private void message(LinearLayout list, String title, String value, boolean user) {
         LinearLayout card = app.column();
-        card.setBackground(app.style.shape(app.terminalTint(user ? 36 : 16),10));
+        card.setBackground(app.style.shape(user ? ACTIVE : SURFACE,16));
         card.addView(app.label(title,12,user ? GREEN_TEXT : MUTED));
         TextView body = app.label(value,14,TEXT);
         body.setTextIsSelectable(true);
@@ -362,25 +381,242 @@ final class MobileAssistant {
         }).show();
     }
 
-    private void send(boolean continuing) {
-        String msg=continuing ? fieldValue(state,"output") : fieldValue(call("preview","draft",value(draft)),"message");
-        if (!continuing && msg.trim().isEmpty()) return;
-        Runnable action=() -> {
-            if (app.currentAssistant(this)) update(call(continuing ? "continue" : "send"));
-        };
-        if (continuing) action.run();
-        else confirm("Send message",msg,action);
+    private void send(boolean more) {
+        JSONObject next=call("preview","continuing",more,"draft",more ? null : value(draft));
+        if(next.has("error")) { app.toast(next.optString("error")); return; }
+        if(!next.has("ticket")) return;
+        review=next;
+        continuing=more;
+        render();
     }
+
+    boolean back() {
+        if(review!=null) review=null;
+        else if(diagnostics) diagnostics=false;
+        else if(settings) settings=false;
+        else if(answer && state.optJSONObject("live")==null) answer=false;
+        else return false;
+        update(call("state"));
+        return true;
+    }
+
+    private void reviewRequest() {
+        view.addView(app.style.text(text("Review request"),20,TEXT,800));
+        LinearLayout list=app.column();
+        TextView content=app.label(review.optString("message"),14,TEXT);
+        content.setTextIsSelectable(true);
+        list.addView(content);
+        view.addView(app.scroll(list),new LinearLayout.LayoutParams(-1,0,1));
+        view.addView(app.label(text("Check the text for private data before sending."),13,MUTED));
+        LinearLayout actions=new LinearLayout(app);
+        actions.addView(button("Back",false,this::back));
+        boolean setup=fieldValue(state,"model").isEmpty() ||
+            providers.optJSONObject(state.optInt("provider")).optBoolean("subscription") && !state.optBoolean("hasKey");
+        actions.addView(button(setup ? "Show model settings" : "Send message",true,() -> {
+            String ticket=review.optString("ticket");
+            review=null;
+            if(setup) {
+                settings=true;
+                update(call("state"));
+            } else {
+                answer=true;
+                JSONObject next=call(continuing ? "continue" : "send","ticket",ticket);
+                if(next.has("error")) { app.toast(next.optString("error")); next=call("state"); }
+                update(next);
+            }
+        }),new LinearLayout.LayoutParams(0,-2,1));
+        view.addView(actions);
+    }
+
+    private LinearLayout card(String title, int color) {
+        LinearLayout card=app.column();
+        int pad=app.dp(10);
+        card.setPadding(pad,pad,pad,pad);
+        card.setBackground(app.style.shape(color,22));
+        card.addView(app.style.text(text(title),18,TEXT,800));
+        return card;
+    }
+
+    private void task(LinearLayout list, boolean busy) {
+        if(state.optJSONArray("history").length()>0) {
+            list.addView(button("Previous request",false,() -> { answer=true; render(); }));
+        }
+        LinearLayout choices=card("Task",ACTIVE);
+        for(int i=0;i<presets.length();i++) {
+            JSONArray preset=presets.optJSONArray(i);
+            Button item=button(preset.optString(0),false,() -> {
+                if(draft!=null) {
+                    draft.setText(text(preset.optString(1)));
+                    draft.setSelection(draft.length());
+                    draft.requestFocus();
+                }
+            });
+            item.setEnabled(!busy);
+            choices.addView(item);
+        }
+        list.addView(choices);
+        LinearLayout data=card(local ? "Connection" : "Server data",SURFACE);
+        if(local) {
+            data.addView(app.label(text("Connect to a Linux server over SSH to collect a summary. You can ask a question without a connection."),14,MUTED));
+            if(id.isEmpty()) data.addView(button("Hosts",false,() -> app.page("vault")));
+        } else {
+            if(!busy) data.addView(button("Collect summary",false,() -> update(call("collect"))));
+            JSONArray rows=state.optJSONArray("summary"), selected=state.optJSONArray("selected");
+            for(int i=0;i<sources.length();i++) {
+                int index=i;
+                String value=rows.optString(i);
+                android.widget.Switch toggle=new android.widget.Switch(app);
+                toggle.setChecked(selected.optBoolean(i));
+                toggle.setText(text(sources.optString(i))+"\n"+(value.isEmpty() ? text(i==3 ? "Counts only" : i==4 ? "Technologies only" : "No data") : value));
+                toggle.setTextColor(TEXT);
+                toggle.setTextSize(13);
+                toggle.setMinimumHeight(app.dp(48));
+                toggle.setEnabled(!busy && !value.isEmpty());
+                toggle.setOnClickListener(v -> update(call("source","index",index)));
+                data.addView(toggle);
+            }
+        }
+        LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(-1,-2);
+        lp.topMargin=app.dp(8);
+        list.addView(data,lp);
+        if(!id.isEmpty() && !busy) {
+            LinearLayout modes=new LinearLayout(app);
+            boolean commands=state.optBoolean("commands");
+            modes.addView(button("Diagnostics",!commands,() -> {
+                diagnostics=!local;
+                JSONObject next=call("purpose","commands",false);
+                if(diagnostics && !next.has("error")) {
+                    JSONArray rows=next.optJSONArray("summary");
+                    boolean empty=true;
+                    for(int i=0;i<rows.length();i++) if(!rows.optString(i).isEmpty()) empty=false;
+                    if(empty) next=call("collect");
+                }
+                update(next);
+            }),new LinearLayout.LayoutParams(0,-2,1));
+            modes.addView(button("Commands",commands,() -> update(call("purpose","commands",true))),new LinearLayout.LayoutParams(0,-2,1));
+            list.addView(modes);
+        }
+        if(!busy) attachments(list);
+        list.addView(app.label(text("Nothing is sent until you review the request."),13,MUTED));
+    }
+
+    private void recovery(LinearLayout list, boolean busy) {
+        LinearLayout summary=card("Diagnostics",ACTIVE);
+        JSONArray rows=state.optJSONArray("summary"), selected=state.optJSONArray("selected");
+        for(int i=0;i<rows.length();i++) {
+            if(selected.optBoolean(i)) summary.addView(app.label(rows.optString(i),14,TEXT));
+        }
+        list.addView(summary);
+        if(busy) list.addView(app.label(text("Loading…"),14,MUTED));
+        else {
+            JSONArray steps=state.optJSONArray("recovery");
+            if(steps.length()==0) list.addView(app.label(text("No recovery actions available"),14,MUTED));
+            for(int i=0;i<steps.length();i++) {
+                int index=i;
+                JSONObject step=steps.optJSONObject(i);
+                String command=step.optString("command");
+                message(list,text("Command"),command,false);
+                if(!step.isNull("result")) {
+                    list.addView(app.label(text(step.optBoolean("result") ? "Status verified" : "Status not confirmed. Refresh the summary."),14,TEXT));
+                } else if(!step.optBoolean("current")) {
+                    list.addView(app.label(text("Refresh the summary before running this command."),14,MUTED));
+                } else {
+                    list.addView(button("Review command",false,() -> confirm("Run this command",
+                        text("This starts a service or starts or restarts a container. Check the target.")+"\n"+command,
+                        () -> update(call("recover","index",index,"command",command)))));
+                }
+            }
+            list.addView(button("Refresh",false,() -> update(call("collect"))));
+        }
+        list.addView(button("Back to task",false,this::back));
+    }
+
+    private void modelRow() {
+        LinearLayout row=new LinearLayout(app);
+        String modelName=fieldValue(state,"model");
+        Button modelChip=button(modelName.isEmpty() ? "Show model settings" : modelName,false,() -> {
+            settings=true;
+            update(call("state"));
+        });
+        modelChip.setSingleLine(true);
+        modelChip.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        row.addView(modelChip,new LinearLayout.LayoutParams(0,-2,1));
+        JSONArray options=state.optJSONArray("efforts");
+        if(options!=null && options.length()>1) {
+            int selected=state.optInt("effort");
+            String label=text("Effort")+" · "+options.optString(selected);
+            Button chip=button(label,false,() -> {
+                String[] labels=new String[options.length()];
+                for(int i=0;i<labels.length;i++) labels[i]=options.optString(i);
+                new AlertDialog.Builder(app).setTitle(text("Effort")).setSingleChoiceItems(labels,selected,(d,i) -> {
+                    d.dismiss();
+                    update(call("effort","index",i));
+                }).show();
+            });
+            LinearLayout.LayoutParams slot=new LinearLayout.LayoutParams(-2,-2);
+            slot.leftMargin=app.dp(6);
+            row.addView(chip,slot);
+        }
+        view.addView(row);
+    }
+
+    private final class Progress {
+        private final TextView label,summary,partial;
+        private boolean expanded;
+        private JSONObject data;
+
+        Progress(LinearLayout list,JSONObject value,boolean streaming) {
+            label=app.label("",13,MUTED);
+            label.setOnClickListener(v -> { expanded=!expanded; set(data); });
+            summary=app.label("",13,MUTED);
+            summary.setTextIsSelectable(true);
+            list.addView(label);
+            list.addView(summary);
+            partial=streaming ? app.label("",14,TEXT) : null;
+            if(partial!=null) {
+                partial.setBackground(app.style.shape(SURFACE,16));
+                list.addView(partial);
+            }
+            set(value);
+        }
+
+        void set(JSONObject value) {
+            if(data!=null && fieldValue(data,"partial").isEmpty() && !fieldValue(value,"partial").isEmpty()) expanded=false;
+            data=value;
+            boolean expandable=!fieldValue(data,"summary").isEmpty();
+            String title=fieldValue(data,"label");
+            if(!data.isNull("effort")) title+=(title.isEmpty() ? "" : " · ")+text("Effort")+": "+fieldValue(data,"effort");
+            label.setText((expandable ? (expanded ? "⌄  " : "›  ") : "")+title);
+            label.setClickable(expandable);
+            label.setVisibility(title.isEmpty() ? View.GONE : View.VISIBLE);
+            summary.setMaxLines(expanded ? Integer.MAX_VALUE : 3);
+            summary.setEllipsize(expanded ? null : android.text.TextUtils.TruncateAt.END);
+            summary.setText(fieldValue(data,expanded ? "summary" : "preview"));
+            summary.setVisibility(summary.length()==0 ? View.GONE : View.VISIBLE);
+            if(partial!=null) {
+                partial.setText(fieldValue(data,"partial"));
+                partial.setVisibility(partial.length()==0 ? View.GONE : View.VISIBLE);
+            }
+        }
+    }
+
 
     private void transcript(LinearLayout list, boolean busy) {
         JSONArray turns = state.optJSONArray("history");
         for(int i=0;i<turns.length();i++) {
             JSONObject t = turns.optJSONObject(i);
             message(list,text("You"),fieldValue(t,"question"),true);
+            JSONObject progress=state.optJSONArray("progress").optJSONObject(i);
+            if(progress!=null) new Progress(list,progress,false);
             message(list,text("AI assistant"),fieldValue(t,"answer"),false);
             if (!t.isNull("exit_code")) list.addView(app.label(text("Command exit code")+": "+t.optInt("exit_code"),13,MUTED));
         }
-        if (busy) return;
+        JSONObject pending=state.optJSONObject("live");
+        if(pending!=null) {
+            message(list,text("You"),fieldValue(state,"question"),true);
+            live=new Progress(list,pending,true);
+        }
+        if (busy || id.isEmpty()) return;
         if (!local) serverFiles(list);
         if (!state.isNull("output")) {
             String output=fieldValue(state,"output");
@@ -397,15 +633,17 @@ final class MobileAssistant {
                     confirm("Enable shell integration",text(local ? "Return to an empty Android shell prompt. Termian will track command results for this session." : "Return to an empty Bash, Zsh or Fish prompt. Termian will install command tracking for this session."),
                         () -> update(call("integrate","draft",value(draft))))));
             } else if (state.optBoolean("ready")) {
-                list.addView(button("Run this command",true,() -> confirm("Run this command",command,
-                    () -> update(call("run","command",command,"draft",value(draft))))));
+                list.addView(button("Edit command",true,() -> input("Command",command,"Run this command",edited ->
+                    confirm("Run this command",edited,() -> update(call("run","original",command,"command",edited))))));
             } else list.addView(app.label(text("Press Enter at an empty shell prompt."),13,MUTED));
         }
     }
 
     private void render() {
         view.removeAllViews();
+        live=null;
         draft=base=key=model=null;
+        if(review!=null) { reviewRequest(); return; }
         boolean enabled=state.optBoolean("enabled"), running=state.optBoolean("running"), pending=state.optBoolean("pending");
         boolean busy=running||pending;
         LinearLayout top = new LinearLayout(app);
@@ -417,12 +655,12 @@ final class MobileAssistant {
         name.setMinimumHeight(app.dp(48));
         name.setGravity(Gravity.CENTER_VERTICAL);
         top.addView(name,new LinearLayout.LayoutParams(0,-2,1));
-        if (enabled && !busy) {
+        if (enabled && !busy && !diagnostics) {
             if (!settings) {
                 name.setOnClickListener(v -> chatPicker());
-                top.addView(app.style.iconAction("plus",text("New chat"),() -> update(call("new"))));
+                top.addView(app.style.iconAction("plus",text("New chat"),() -> { answer=false; update(call("new")); }));
             }
-            top.addView(app.style.iconAction("dots",text(settings ? "Hide model settings" : "Show model settings"),() -> {
+            top.addView(button(settings ? "Back" : "API",false,() -> {
                 settings=!settings;
                 update(call("state"));
             }));
@@ -436,21 +674,27 @@ final class MobileAssistant {
             list.addView(app.label(text("Review your question before sending. Terminal output is included only if you add it."),14,MUTED));
             list.addView(button("Enable assistant for this session",true,() -> update(call("enable"))));
         } else if (settings) modelSettings(list,pending);
-        else if (enabled) transcript(list,busy);
+        else if (enabled && diagnostics) recovery(list,busy);
+        else if (enabled && answer) {
+            transcriptScroll=scroll;
+            transcript(list,busy);
+            if(!pending) list.addView(button("Back to task",false,this::back));
+        } else if (enabled) task(list,busy);
         if (!state.isNull("notice")) list.addView(app.label(fieldValue(state,"notice"),14,ERROR));
         if (pending && !state.optBoolean("writing")) view.addView(button("Cancel request",false,() -> update(call("cancel"))));
         if (running) view.addView(button("Interrupt command",false,() -> update(call("interrupt"))));
-        if (enabled && !settings) {
+        if (enabled && !settings && !answer && !diagnostics) {
             if (!busy) {
+                modelRow();
                 LinearLayout composer=new LinearLayout(app);
                 composer.setGravity(Gravity.BOTTOM);
-                composer.addView(app.style.iconAction("plus",text("Add to message"),this::addContext));
+                if(!id.isEmpty()) composer.addView(app.style.iconAction("plus",text("Add to message"),this::addContext));
                 draft=new EditText(app);
                 draft.setTextSize(14);
                 draft.setHint(text("Message"));
                 draft.setHintTextColor(MUTED);
                 draft.setTextColor(TEXT);
-                draft.setBackground(app.style.shape(app.terminalTint(26),10));
+                draft.setBackground(app.style.shape(INPUT,18));
                 draft.setPadding(app.dp(12),app.dp(10),app.dp(12),app.dp(10));
                 draft.setMinimumHeight(app.dp(48));
                 draft.setSaveEnabled(false);
@@ -469,13 +713,14 @@ final class MobileAssistant {
                     }
                 });
                 composer.addView(draft,new LinearLayout.LayoutParams(0,-2,1));
-                View send=app.style.iconAction("arrow_right",text("Send message"),ON_ACCENT,48,18,() -> send(false));
-                app.style.action(send,GREEN,10);
+                View send=app.style.iconAction("arrow_right",text("Review request"),ON_ACCENT,48,18,() -> send(false));
+                app.style.action(send,GREEN,24);
                 LinearLayout.LayoutParams action=new LinearLayout.LayoutParams(app.dp(48),app.dp(48));
                 action.leftMargin=app.dp(6);
                 composer.addView(send,action);
                 view.addView(composer);
             } else list.addView(app.label(text(pending ? "Loading…" : "Command sent. Waiting for the shell."),13,MUTED));
+        } else if(answer && !settings) {
             scroll.post(() -> scroll.fullScroll(View.FOCUS_DOWN));
         }
     }

@@ -8,8 +8,9 @@ mod local_server_window;
 mod desktop_style;
 
 use termian_native::language::text as tr;
+use crate::ui::appearance::rgb;
 use gpui::{
-    div, prelude::*, px, rgb, size, svg, App, Application, Bounds, Context, Div, FocusHandle, SharedString, Stateful,
+    div, prelude::*, px, size, svg, App, Application, Bounds, Context, Div, FocusHandle, SharedString, Stateful,
     TitlebarOptions, Window, WindowBounds, WindowOptions,
 };
 use std::collections::HashMap;
@@ -62,6 +63,14 @@ impl MainWindow {
 
 pub struct Shell {
     tabs: Tabs,
+    recover_tabs: std::collections::BTreeMap<TabId, (Tab, usize, bool, ui::workspace::Workspace, std::time::Instant)>,
+    panel_width: f32,
+    panel_resize: bool,
+    transfer_tabs: HashMap<TabId, ui::sftp::SftpState>,
+    sftp_id: TabId,
+    desktops: HashMap<TabId, ui::remote_desktop::DesktopTab>,
+    protocol: Option<(HostId, &'static str, String)>,
+    protocol_focus: FocusHandle,
     vault: Vault,
     store: Store,
     vaults: VaultSet,
@@ -73,6 +82,7 @@ pub struct Shell {
     host_editor: Option<ui::host_editor::HostEditor>,
     host_menu: Option<ui::host_editor::HostMenu>,
     host_pings: ui::ping::HostPings,
+    countries: termian_native::country::Countries,
     key_editor: Option<ui::key_editor::KeyEditor>,
     key_export: Option<ui::key_export::ExportForm>,
     identity_editor: Option<ui::identity_editor::IdentityEditor>,
@@ -88,6 +98,8 @@ pub struct Shell {
     known_menu: Option<ui::known_hosts::KnownMenu>,
     side_panel: Option<ui::side_panel::SidePanel>,
     panel_focus: FocusHandle,
+    assistant_width: f32,
+    offline_assistants: HashMap<(TabId, Option<String>), gpui::Entity<TerminalView>>,
     /// «Save targets» under «Select targets»; on by default and remembered, as in legacy.
     snippet_save_targets: bool,
     launcher: ui::launcher::Launcher,
@@ -104,6 +116,10 @@ pub struct Shell {
     editor_motion: ui::motion::Tween,
     editor_reveal: f32,
     group: Option<GroupId>,
+    selected_host: Option<HostId>,
+    tree_undo: termian_native::address_book::Undo,
+    tree_timer: Option<gpui::Task<()>>,
+    folded_groups: std::collections::HashSet<GroupId>,
     /// Each terminal tab's panes (one unless split).
     workspaces: HashMap<TabId, ui::workspace::Workspace>,
     next_pane: u64,
@@ -304,12 +320,32 @@ impl Shell {
         // Logs older than 60 days are deleted at start (FR-L5).
         session_log::prune(&logs_dir, std::time::SystemTime::now(), session_log::RETENTION);
         let sftp = ui::sftp::SftpState::new(&store);
-        Self { tabs: Tabs::default(), vault, store, logs_dir, vaults, vault_picker: None, vault_error: None, log_read_pending: false, section: Section::Hosts,
+        let countries = termian_native::country::Countries::load(&store, vaults.selected());
+        let tabs = Tabs::default();
+        Self {
+            desktops: Default::default(),
+            protocol: None,
+            protocol_focus: cx.focus_handle(),
+            sftp_id: tabs.all()[1].id,
+            tabs,
+            recover_tabs: Default::default(),
+            panel_width: ui::side_panel::WIDTH,
+            panel_resize: false,
+            transfer_tabs: Default::default(),
+            vault,
+            store,
+            logs_dir,
+            vaults,
+            vault_picker: None,
+            vault_error: None,
+            log_read_pending: false,
+            section: Section::Hosts,
             editor_motion: ui::motion::Tween::at(0.),
             editor_reveal: 0.,
             host_editor: None,
             host_menu: None,
             host_pings: Default::default(),
+            countries,
             key_editor: None,
             key_export: None,
             identity_editor: None,
@@ -324,6 +360,8 @@ impl Shell {
             known_menu: None,
             side_panel: None,
             panel_focus: cx.focus_handle(),
+            assistant_width: 420.,
+            offline_assistants: HashMap::new(),
             snippet_save_targets: true,
             launcher: Default::default(),
             logs_view: Default::default(),
@@ -335,6 +373,10 @@ impl Shell {
             root_focus: cx.focus_handle(),
             editor_focus: cx.focus_handle().tab_stop(true),
             group: None,
+            selected_host: None,
+            tree_undo: Default::default(),
+            tree_timer: None,
+            folded_groups: Default::default(),
             workspaces: HashMap::new(),
             next_pane: 0,
             copied: None,
@@ -374,66 +416,64 @@ impl Shell {
         Some(self.focused_view(self.tabs.active().id)?.read(cx).chrome())
     }
 
-    fn render_tab(&self, tab: &Tab, chrome: Option<theme::Chrome>, cx: &mut Context<Self>) -> Stateful<Div> {
+    fn render_tab(&self, tab: &Tab, cx: &mut Context<Self>) -> Stateful<Div> {
         let id = tab.id;
         let active = id == self.tabs.active().id;
-        // Legacy paints a tab green while its connection is being set up.
         let connecting = self.focused_view(id).is_some_and(|view| view.read(cx).is_connecting());
-        let tab_text = if connecting { theme::CONNECTING_TEXT } else { chrome.map_or(theme::TEXT, |c| c.text) };
-        let icon_name = match tab.kind {
-            TabKind::Vaults => "vaults",
-            TabKind::Sftp => "sftp",
-            TabKind::Session { .. } => "terminal",
-            TabKind::Launcher => "new_tab",
+        let tab_text = if connecting { theme::CONNECTING_TEXT } else if active { theme::ACCENT } else { theme::TEXT };
+        let tab_icon = if matches!(tab.kind, TabKind::Session { .. }) {
+            let online = self.focused_view(id).is_some_and(|view| view.read(cx).accepts_input());
+            div().size(px(6.)).flex_none().rounded_full()
+                .bg(rgb(if online { 0x73d9af } else { theme::TEXT_MUTED }))
+        } else {
+            div().child(svg().path(icon("new_tab")).size(px(16.)).text_color(rgb(theme::ACCENT)))
         };
-        // Legacy: only the active tab offers ✕; the others show what they are.
-        let leading = if tab.closable() && active {
+        let close = (tab.closable() && active).then(|| {
             div()
                 .id(SharedString::from(format!("close-{id:?}")))
                 .size(px(18.)).flex_none().flex().items_center().justify_center().rounded_sm()
-                .pointer_feedback(gpui::rgba(0xf25e6140), gpui::rgba(0xf25e6170))
+                .menu_feedback(true)
                 .child(svg().path(icon("close")).size(px(12.)).text_color(rgb(tab_text)))
                 .on_click(cx.listener(move |shell, _, _, cx| {
                     cx.stop_propagation();
-                    shell.close_terminal_tab(id);
+                    shell.close_terminal_tab(id, cx);
                     cx.notify();
                 }))
-        } else {
-            div().id(SharedString::from(format!("icon-{id:?}"))).child(svg().path(icon(icon_name)).size(px(14.)).text_color(rgb(tab_text)))
-        };
-        let tab_bg = match (connecting, active, chrome) {
-            (true, _, _) => theme::CONNECTING,
-            (_, true, Some(c)) => c.tab_active,
-            (_, false, Some(c)) => c.tab,
-            (_, true, None) => theme::SURFACE_ACTIVE,
-            (_, false, None) => theme::SURFACE,
-        };
+        });
+        let tab_bg = if connecting { theme::CONNECTING } else if active { theme::SURFACE_ACTIVE } else { theme::TITLE_BAR };
         div()
             .id(SharedString::from(format!("tab-{id:?}")))
-            .h(px(30.))
-            .when(tab.closable(), |s| s.w(px(230.)))
-            .px_3()
+            .h(px(32.)).min_w(px(64.)).overflow_hidden()
+            .w(px(128.))
+            .pl(px(10.)).pr(px(6.))
             .flex()
             .items_center()
-            .gap_2()
-            .rounded_md()
-            .text_sm()
+            .gap(px(6.))
+            .rounded(px(if active { 16. } else { 10. }))
+            .text_size(px(12.))
+            .font_weight(gpui::FontWeight::BOLD)
             .text_color(rgb(tab_text))
             .bg(rgb(tab_bg))
             .surface_feedback(tab_bg)
             .on_click(cx.listener(move |shell, _, window, cx| {
                 shell.tabs.activate(id);
+                if let Some(d) = shell.desktops.get(&id) { window.focus(&d.focus); }
                 if let Some(view) = shell.focused_view(id) {
                     view.read(cx).focus(window);
                 }
                 cx.notify();
             }))
-            .when(matches!(tab.kind, TabKind::Session { .. }), |d| {
+            .when(tab.closable(), |d| {
                 d.on_drag(ui::workspace::TabDrag { tab: id, title: tab.title().to_owned() }, |drag, _, _, cx| cx.new(|_| drag.clone()))
+                    .drag_over::<ui::workspace::TabDrag>(|s, _, _, _| s.border_1().border_color(rgb(theme::ACCENT)))
+                    .on_drop(cx.listener(move |sh, drag: &ui::workspace::TabDrag, _, cx| {
+                        sh.tabs.reorder(drag.tab, id);
+                        cx.notify()
+                    }))
                     .on_hover(|hovered, window, _| ui::workspace::set_window_movable(window, !*hovered))
                     .on_mouse_down(gpui::MouseButton::Middle, cx.listener(move |shell, _, _, cx| {
                         cx.stop_propagation();
-                        shell.close_terminal_tab(id);
+                        shell.close_terminal_tab(id,cx);
                         cx.notify();
                     }))
                     .on_mouse_down(gpui::MouseButton::Right, cx.listener(move |shell, event: &gpui::MouseDownEvent, _, cx| {
@@ -441,8 +481,10 @@ impl Shell {
                     cx.notify();
                 }))
             })
-            .child(leading)
-            .child(div().flex_1().truncate().child(SharedString::from(tab.title().to_owned())))
+            .when(self.tabs.pinned(id), |d| d.child(svg().path(icon("bookmark_filled")).size(px(12.)).text_color(rgb(theme::ACCENT))))
+            .child(tab_icon)
+            .child(div().flex_1().min_w_0().truncate().child(SharedString::from(if matches!(tab.kind, TabKind::Launcher) { tr("New Tab").to_owned() } else { tab.title().to_owned() })))
+            .children(close)
             // Legacy «Broadcast indicator» on a broadcasting tab.
             .when(self.is_broadcasting(id), |d| d.child(div().size(px(8.)).rounded_full().bg(rgb(theme::ERROR))))
             // Legacy workspace save dot on the selected tab: «Save template» / «Update template».
@@ -459,7 +501,7 @@ impl Shell {
                         .flex()
                         .items_center()
                         .justify_center()
-                        .child(div().size(px(8.)).rounded_full().bg(rgb(theme::TEXT_MUTED)).group_hover("save-template", |s| s.bg(rgb(theme::TEXT))))
+                        .child(div().size(px(8.)).rounded_full().bg(rgb(theme::TEXT_MUTED)).group_hover("save-template", |s| s.bg(ui::pointer::hover_on(theme::TEXT_MUTED))))
                         .tooltip(move |_, cx| cx.new(|_| ui::cloud::Tooltip(title.to_string())).into())
                         .on_click(cx.listener(move |shell, _, _, cx| {
                             cx.stop_propagation();
@@ -529,7 +571,15 @@ impl Shell {
         // Terminal settings, keeping what the host itself asks for.
         target.known_hosts = self.store.known_hosts_path();
         let host_options = std::mem::take(&mut target.options);
-        target.options = session::SshOptions { env: host_options.env, agent_forwarding: host_options.agent_forwarding, charset: host_options.charset, route: host_options.route, ..session::SshOptions::from_vault(&self.vault) };
+        target.options = session::SshOptions {
+            gateway: host_options.gateway,
+            tmux: host_options.tmux,
+            env: host_options.env,
+            agent_forwarding: host_options.agent_forwarding,
+            charset: host_options.charset,
+            route: host_options.route,
+            ..session::SshOptions::from_vault(&self.vault)
+        };
         // Legacy runs the detection only for saved hosts whose system is unknown.
         let unknown = host.and_then(|id| self.vault.hosts.iter().find(|h| h.id == id)).is_some_and(|h| h.os.is_none());
         target.options.detect_os = self.vault.terminal.detect_os && unknown;
@@ -544,7 +594,9 @@ impl Shell {
             Some((&target.host, target.port, target.username.as_deref())),
         );
         let identities = termian_native::login::IdentityChoice::all(&self.vault);
-        let connection = Connection { label: label.clone(), os, target, identities, saved_host: host.is_some() };
+        let auto = || self.countries.get(&target.host);
+        let flag = host.and_then(|id| self.vault.host(id)).map_or_else(auto, |h| h.settings.card.flag(auto));
+        let connection = Connection { label: label.clone(), os, flag, target, identities, saved_host: host.is_some() };
         // A host's own theme and Backspace (legacy host form).
         let saved = host.and_then(|id| self.vault.host(id));
         let mut settings = self.vault.terminal.clone();
@@ -553,6 +605,7 @@ impl Shell {
         }
         let ctrl_h = saved.is_some_and(|h| h.settings.ctrl_h_backspace);
         let view = cx.new(|cx| TerminalView::ssh(connection, &settings, window, cx).with_log(log).with_startup(startup).with_ctrl_h_backspace(ctrl_h).with_macro_archive(macros));
+        view.update(cx,|v,_|v.draft_base=self.store.path().with_file_name("file-drafts").join(self.vaults.selected().to_string()));
         self.add_terminal(label, view, Some(history), origin, cx);
     }
 
@@ -652,17 +705,52 @@ impl Shell {
 
 impl Render for Shell {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.tree_timer.is_none() {
+            if let Some(delay) = self.tree_undo.expire() {
+                self.tree_timer = Some(cx.spawn(async move |this, cx| {
+                    let mut wait = delay;
+                    loop {
+                        cx.background_executor().timer(wait).await;
+                        let next = this.update(cx, |sh, _| {
+                            let next = sh.tree_undo.expire();
+                            if next.is_none() {
+                                sh.tree_timer = None;
+                            }
+                            next
+                        });
+                        let Ok(Some(delay)) = next else { break };
+                        wait = delay;
+                    }
+                }));
+            }
+        }
+
+        ui::appearance::apply(&self.vault.terminal.appearance, cx);
+        self.update_desktop_focus(window, cx);
         if self.privacy_locked() {
             return self.render_privacy(window, cx);
         }
-        let chrome = self.chrome(cx);
-        let tabs: Vec<_> = self.tabs.all().iter().map(|tab| self.render_tab(tab, chrome, cx)).collect();
+        if matches!(self.tabs.active().kind, TabKind::Sftp | TabKind::Transfer(_)) {
+            self.select_sftp(self.tabs.active().id);
+        }
+        if self.desktop_fullscreen(window) {
+            return self.render_desktop(window, cx);
+        }
+        let wide = window.viewport_size().width > px(930.);
+        let tabs: Vec<_> = self.tabs.all().iter().filter(|tab| tab.closable()).map(|tab| self.render_tab(tab, cx)).collect();
+        self.offline_assistants.retain(|(id, _), _| self.tabs.all().iter().any(|tab| tab.id == *id));
+        let assistant = self.assistant_open(cx);
         let content = match self.tabs.active().kind {
             TabKind::Vaults => self.render_vaults(window, cx),
-            TabKind::Sftp => ui::motion::page(self.render_sftp(window, cx), "sftp-enter"),
+            TabKind::Sftp | TabKind::Transfer(_) => ui::motion::page(self.render_sftp(window, cx), "sftp-enter"),
+            TabKind::Desktop(_) => self.render_desktop(window, cx),
             TabKind::Session { .. } => {
                 let tab = self.tabs.active().id;
-                div().size_full().flex().child(div().flex_1().min_w_0().h_full().child(self.render_workspace(tab, window, cx))).children(self.render_side_panel(window, cx)).into_any_element()
+                div().size_full().flex().flex_col()
+                    .child(self.render_session_header(tab, cx))
+                    .child(div().flex_1().min_h_0().flex().px(px(10.)).pb(px(10.))
+                        .child(div().flex_1().min_w_0().h_full().child(self.render_workspace(tab, window, cx)))
+                        .when(!assistant, |d| d.children(self.render_side_panel(window, cx)))).into_any_element()
             }
             TabKind::Launcher => ui::motion::page(
                 div().size_full().child(self.render_launcher(window, cx)),
@@ -679,24 +767,36 @@ impl Render for Shell {
             .text_size(px(14.))
             .text_color(rgb(theme::TEXT))
             .bg(rgb(theme::BACKGROUND))
+            .children(ui::appearance::wallpaper(0))
             .child(
                 div()
-                    .h(px(44.))
+                    .h(px(theme::HEADER))
                     .flex_none()
                     .pl(px(WINDOW_CONTROLS_INSET))
                     .pr_3()
                     .flex()
                     .items_center()
                     .gap_1()
-                    .bg(rgb(chrome.map_or(theme::TITLE_BAR, |c| c.bar)))
-                    .children(tabs)
+                    .bg(rgb(theme::TITLE_BAR))
+                    .child(self.render_app_menu_button(cx))
+                    .when(matches!(self.tabs.active().kind, TabKind::Session { .. }),
+                        |d| d.child(self.render_side_panel_button(cx)))
+                    .when_some(self.recover_tabs.iter().max_by_key(|(_,r)|r.4).map(|(&id,_)|id),|d,id|d.child(ui::dialog::button("undo-tab",tr("Restore SSH"),ui::dialog::Kind::Regular,false)
+                        .on_click(cx.listener(move|sh,_,window,cx|{
+                            if let Some((tab,index,pinned,w,_))=sh.recover_tabs.remove(&id){
+                                sh.tabs.restore(tab,index,pinned);
+                                if let Some(view)=w.focused_view(){view.read(cx).focus(window);}
+                                sh.workspaces.insert(id,w);cx.notify();
+                            }
+                        }))))
+                    .child(div().id("session-tabs").flex().min_w_0().gap(px(3.)).overflow_x_scroll().children(tabs))
                     .child(
                         div()
                             .id("new-tab")
                             .size(px(30.))
                             .flex().items_center().justify_center().rounded_md()
                             .icon_feedback()
-                            .child(svg().path(icon("plus")).size(px(14.)).text_color(rgb(chrome.map_or(theme::TEXT_MUTED, |c| c.muted))))
+                            .child(svg().path(icon("plus")).size(px(14.)).text_color(rgb(theme::TEXT_MUTED)))
                             .on_click(cx.listener(|shell, _, window, cx| {
                                 shell.tabs.open(TabKind::Launcher);
                                 window.focus(&shell.launcher_focus);
@@ -704,28 +804,73 @@ impl Render for Shell {
                             })),
                     )
                     .child(div().flex_1())
+                    .when(wide, |d| d.child(div().id("find-command").h(px(30.)).px_3().flex_none().flex().gap_2().items_center().text_size(px(12.))
+                        .rounded(px(14.)).bg(rgb(theme::INPUT)).surface_feedback(theme::INPUT)
+                        .child(svg().path(icon("search")).size(px(16.)).text_color(rgb(theme::TEXT_MUTED)))
+                        .child(self.vault.shortcuts.current_scheme().as_ref().and_then(|(_, scheme)| scheme.shortcut("commandPalette")).map(|key| termian_native::shortcuts::display(key).join(" ")).unwrap_or_else(|| tr("Search").to_owned()))
+                        .on_click(cx.listener(|shell, _, window, cx| shell.open_palette(String::new(), window, cx)))))
+                    .when(matches!(self.tabs.active().kind, TabKind::Vaults) && self.section != Section::Hosts, |d| d.child(self.vault_picker_button(cx)))
                     .child(self.render_privacy_button(cx))
                     .children(self.render_cloud_button(cx))
-                    .children(self.render_broadcast_button(cx))
-                    .children(self.render_explorer_button(cx))
-                    .when(matches!(self.tabs.active().kind, TabKind::Session { .. }), |d| d.child(self.render_side_panel_button(cx)))
-                    .child(self.render_app_menu_button(cx)),
+                    .child(self.render_assistant_button(wide, cx)),
             )
-            .child(div().id("main-content").flex_1().min_h_0().relative().child(content)
+            .child(div().id("main-content").flex_1().min_h_0().relative().flex()
+                .child(self.render_sidebar(window, cx))
+                .child(div().flex_1().min_w_0().h_full().relative().child(content))
+                .when(assistant, |d| d.child(self.render_assistant_panel(window, cx)))
                 .when(self.copied.is_some(), |d| d.child(ui::motion::toast(
                     div().absolute().right(px(12.)).top(px(12.)).px_3().py_1()
                         .rounded_md().bg(rgb(theme::SURFACE))
                         .text_size(px(12.)).text_color(rgb(theme::TEXT))
                         .child("Copied!"),
                 ))))
-            .when(matches!(self.tabs.active().kind, TabKind::Sftp), |d| d.children(self.render_sftp_overlay(window, cx)))
+            .when(matches!(self.tabs.active().kind, TabKind::Sftp|TabKind::Transfer(_)), |d| d.children(self.render_sftp_overlay(window, cx)))
             .when(matches!(self.tabs.active().kind, TabKind::Vaults), |d| {
                 d.children(self.render_host_menu(window, cx)).children(self.render_group_menu(window, cx))
+                    .when(self.section == Section::Hosts, |d| d.children(self.render_host_editor(window, cx)))
             })
             .key_context("MainWindow")
+            .on_mouse_move(cx.listener(|sh,e:&gpui::MouseMoveEvent,w,cx|if sh.panel_resize{
+                if e.dragging() {
+                    let width = f32::from(w.viewport_size().width - e.position.x);
+                    if sh.assistant_open(cx) {
+                        sh.assistant_width = width.clamp(340., 700.);
+                    } else {
+                        sh.panel_width = width.clamp(260., 700.);
+                    }
+                    cx.notify();
+                } else {
+                    sh.panel_resize = false;
+                }
+            }))
+            .on_mouse_up(gpui::MouseButton::Left, cx.listener(|sh, _, _, _| sh.panel_resize = false))
             .track_focus(&self.root_focus)
             .tab_group()
-            .on_key_down(cx.listener(|shell, event, window, cx| {
+            .capture_key_down(cx.listener(|shell, event: &gpui::KeyDownEvent, window, cx| {
+                let key = &event.keystroke;
+                if key.key == "z"
+                    && !key.modifiers.shift
+                    && !key.modifiers.alt
+                    && !event.is_held
+                    && (key.modifiers.control || key.modifiers.platform)
+                    && !shell.panel_focus.is_focused(window)
+                    && shell.protocol.is_none()
+                    && shell.vault_picker.is_none()
+                    && matches!(shell.tabs.active().kind, TabKind::Vaults)
+                    && shell.section == Section::Hosts
+                    && shell.host_editor.is_none()
+                    && shell.group_editor.is_none()
+                    && !shell.search_focus.is_focused(window)
+                    && shell.tree_undo.restore(&mut shell.vault)
+                {
+                    shell.host_menu = None;
+                    shell.group_menu = None;
+                    shell.save_tree();
+                    cx.stop_propagation();
+                    cx.notify();
+                }
+            }))
+            .on_key_down(cx.listener(|shell, event: &gpui::KeyDownEvent, window, cx| {
                 let scope = shell.cloud_keyboard_scope();
                 ui::keyboard::tab(event, window, cx, scope);
             }))
@@ -733,6 +878,7 @@ impl Render for Shell {
             .capture_any_mouse_up(|_, window, _| ui::workspace::set_window_movable(window, true))
             .children(self.render_palette(window, cx))
             .children(self.render_tab_menu(window, cx))
+            .children(self.protocol_dialog(window, cx))
             .children(self.render_update_notice(cx))
             .children(self.render_app_menu(cx))
             .children(self.render_cloud(window, cx))
@@ -744,6 +890,12 @@ impl Render for Shell {
 }
 
 fn main() {
+    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--mcp-server")) {
+        if termian_native::assistant::share::run().is_err() {
+            std::process::exit(1);
+        }
+        return;
+    }
     if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--file-clients")) {
         file_client_window::run();
         return;
@@ -760,9 +912,8 @@ fn main() {
     }
     Application::new().with_assets(Assets).run(|cx: &mut App| {
         let fonts = [
-            include_bytes!("../assets/fonts/CircularXX-Book.ttf").as_slice(),
-            include_bytes!("../assets/fonts/CircularXX-Medium.ttf").as_slice(),
-            include_bytes!("../assets/fonts/CircularXX-Bold.ttf").as_slice(),
+            include_bytes!("../assets/fonts/Manrope-650.ttf").as_slice(),
+            include_bytes!("../assets/fonts/Manrope-800.ttf").as_slice(),
         ];
         if let Err(error) = cx.text_system().add_fonts(fonts.into_iter().map(std::borrow::Cow::Borrowed).collect()) {
             eprintln!("[Termian] Interface font could not be loaded: {error}");
@@ -858,10 +1009,9 @@ fn open_main_window(vaults: VaultSet, store: Store, vault: Vault, cx: &mut App) 
         WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(bounds)),
             titlebar: Some(TitlebarOptions {
-                title: Some("Termian".into()),
+                title: None,
                 appears_transparent: cfg!(target_os = "macos"),
-                // Centred in the 44 px tab strip: the buttons are 12 px tall.
-                traffic_light_position: Some(gpui::point(px(14.), px(16.))),
+                traffic_light_position: Some(gpui::point(px(14.), px(18.))),
             }),
             ..Default::default()
         },

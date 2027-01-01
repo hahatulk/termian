@@ -1,16 +1,18 @@
-use gpui::{
-    point, prelude::*, px, rgb, App, BoxShadow, Div, FocusHandle, KeyDownEvent, Stateful, Window,
-};
+use crate::ui::appearance::rgb;
+use gpui::{prelude::*, rgba, App, Div, FocusHandle, KeyDownEvent, Stateful, Window};
+use termian_native::theme;
 
-pub fn target(element: Stateful<Div>) -> Stateful<Div> {
-    element.tab_index(0).focus(|style| {
-        style.visible().shadow(vec![BoxShadow {
-            color: rgb(0xa8c7ff).into(),
-            offset: point(px(0.), px(0.)),
-            blur_radius: px(0.),
-            spread_radius: px(2.),
-        }])
-    })
+pub fn target(mut element: Stateful<Div>) -> Stateful<Div> {
+    let style = element.style();
+    let reserve = style.border_widths == Default::default();
+    let bright = [theme::ACCENT, theme::ERROR]
+        .iter()
+        .any(|&color| style.background == Some(rgb(color).into()));
+    let ring = if bright { rgba(0x192e43b3) } else { rgba(0xa8c7ff99) };
+    element
+        .tab_index(0)
+        .when(reserve, |d| d.border_1())
+        .focus(|s| s.visible().border_color(ring))
 }
 
 pub fn tab(

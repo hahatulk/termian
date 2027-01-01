@@ -44,6 +44,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             println!("{}", serde_json::to_string(&displays).unwrap());
             return Ok(());
         }
+        Some("--tab-stdin") => {
+            let (_, request) = read_request()?;
+            crate::language::set(request.language);
+            if let Err(e) = viewer::in_tab(request) {
+                println!("{}", serde_json::to_string(&profile::TabOutput::Closed(e.to_string()))?);
+            }
+            return Ok(())
+        }
         Some("--host-stdin") => {}
         _ => return Ok(()),
     }

@@ -328,10 +328,10 @@ impl Drop for SessionLog {
 
 /// Settings → Account → «Логи сессий»: id, button, confirmation wording, period.
 pub const PERIODS: [(&str, &str, &str, Duration); 4] = [
-    ("hour", "За час", "за последний час", Duration::from_secs(3600)),
-    ("day", "За день", "за последний день", Duration::from_secs(86_400)),
-    ("week", "За неделю", "за последнюю неделю", Duration::from_secs(604_800)),
-    ("all", "Все", "все", Duration::ZERO),
+    ("hour", "Last hour", "the last hour", Duration::from_secs(3600)),
+    ("day", "Last day", "the last day", Duration::from_secs(86_400)),
+    ("week", "Last week", "the last week", Duration::from_secs(604_800)),
+    ("all", "All", "all time", Duration::ZERO),
 ];
 
 /// Unix ms from which a period clears; 0 clears everything.

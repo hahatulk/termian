@@ -3,8 +3,9 @@
 use termian_native::language::text as tr;
 use alacritty_terminal::index::Side;
 use futures::StreamExt;
+use crate::ui::appearance::rgb;
 use gpui::{
-    canvas, div, fill, font, outline, point, prelude::*, px, rgb, size, App, BorderStyle, Bounds, ClipboardItem,
+    canvas, div, fill, font, outline, point, prelude::*, px, size, App, BorderStyle, Bounds, ClipboardItem,
     Context, DispatchPhase, FocusHandle, Focusable, Font, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent,
     MouseUpEvent, Pixels, Point, ScrollDelta, ScrollWheelEvent, SharedString, TextRun, Window,
 };
@@ -31,6 +32,7 @@ use super::shortcut_actions::{ClearTerminalBuffer, CopyFromTerminal, OpenTermina
 pub struct Connection {
     pub label: String,
     pub os: Option<String>,
+    pub flag: Option<u8>,
     pub target: SshTarget,
     /// Offered on the Username question.
     pub identities: Vec<termian_native::login::IdentityChoice>,
@@ -133,7 +135,7 @@ fn paint_run(run: &Run, origin: Point<Pixels>, grid: CellGrid, size: Pixels, fac
     if text.is_empty() {
         return;
     }
-    let color = rgb(run.fg).into();
+    let color = gpui::rgb(run.fg).into();
     let layout = window.text_system().shape_line(
         SharedString::from(text.to_owned()), size,
         &[TextRun { len: text.len(), font: face.clone(), color, background_color: None, underline: None, strikethrough: None }],
@@ -167,11 +169,22 @@ fn paint_run(run: &Run, origin: Point<Pixels>, grid: CellGrid, size: Pixels, fac
 }
 
 const PADDING: f32 = 10.;
-/// Line height per pixel of font size (18 px at the old fixed 13 px).
-const LINE_SPACING: f32 = 1.38;
+
 
 pub struct TerminalView {
+    pub(crate) draft_base: std::path::PathBuf,
+    dock_left: bool,
+    dock_width: f32,
+    dock_drag: Option<(f32, f32)>,
+    local_folder: Option<std::path::PathBuf>,
+    local_entries: Vec<termian_native::files::Entry>,
+    browser: Option<termian_native::forwarding::Browser>,
+    pub(super) browser_status: String,
+    zoom: i32,
+    paste_review: Option<String>,
+    transcript: termian_native::terminal::Transcript,
     quick_panel: Option<gpui::Task<()>>,
+    pub(super) assistant_open: bool,
     pub(super) assistant: super::assistant::Assistant,
     pub(super) assistant_command: super::assistant::CommandState,
     terminal: Terminal,
@@ -220,6 +233,7 @@ pub struct TerminalView {
     area: Option<(f32, f32)>,
     /// The Serial tab's form, until it connects.
     serial_form: Option<serial_form::SerialForm>,
+    pub(super) serial_path: Option<String>,
     integration: Integration,
     explorer: ssh_explorer::Explorer,
     explorer_focus: FocusHandle,
@@ -243,33 +257,11 @@ struct Autocomplete {
     candidates: std::sync::Arc<termian_native::autocomplete::Candidates>,
     line: termian_native::autocomplete::Line,
     shown: Vec<termian_native::autocomplete::Suggestion>,
-    selected: Option<usize>,
     dismissed: bool,
 }
 
-#[derive(Debug, PartialEq)]
-enum SuggestionAction {
-    Cycle,
-    Accept(usize),
-}
-
 impl Autocomplete {
-    fn key(&mut self, key: &gpui::Keystroke) -> Option<SuggestionAction> {
-        if self.shown.is_empty() || self.line.text().is_none() || key.modifiers != gpui::Modifiers::default() {
-            return None;
-        }
-        match key.key.as_str() {
-            "tab" => {
-                self.selected = Some(self.selected.map_or(0, |i| (i + 1) % self.shown.len()));
-                Some(SuggestionAction::Cycle)
-            }
-            "enter" => self.selected.map(SuggestionAction::Accept),
-            _ => None,
-        }
-    }
-
     fn refresh(&mut self, bracketed: bool) {
-        self.selected = None;
         self.shown = match self.line.text() {
             Some(typed) if self.enabled && !self.dismissed => self.candidates.matching(typed, bracketed),
             _ => Vec::new(),
@@ -284,7 +276,6 @@ impl Autocomplete {
         let bytes = paste_bytes(rest, bracketed);
         self.line.insert(rest);
         self.shown.clear();
-        self.selected = None;
         Some(bytes)
     }
 }
@@ -329,7 +320,15 @@ impl TerminalMacro {
 }
 
 impl TerminalView {
+    pub(super) fn ssh_endpoint(&self) -> Option<String> {
+        let target = &self.connection.as_ref()?.target;
+        let user = target.username.as_deref().filter(|s| !s.is_empty()).map(|s| format!("{s}@")).unwrap_or_default();
+        Some(format!("{user}{} · {}", target.host, target.port))
+    }
+
+
     /// The login screen is up and has not failed: the tab is shown green.
+
     pub fn is_connecting(&self) -> bool {
         self.login.as_ref().is_some_and(|login| login.error.is_none())
     }
@@ -348,6 +347,12 @@ impl TerminalView {
         let session = session::ssh(connection.target.clone(), 80, 24);
         Self::build(session, Some(connection), settings, window, cx)
     }
+    pub(super) fn plain(session: Session, settings: &TerminalSettings, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let mut v = Self::build(session, None, settings, window, cx);
+        v.openssh = true;
+        v.closed = true;
+        v
+    }
 
     fn build(mut session: Session, connection: Option<Connection>, settings: &TerminalSettings, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let focus = cx.focus_handle();
@@ -358,11 +363,23 @@ impl TerminalView {
             view.selection_drag = None;
         });
         Self {
+            assistant_open: false,
             assistant: Default::default(),
             assistant_command: Default::default(),
             terminal_macro: Default::default(),
             macro_archive: None,
             macro_archive_has_commands: false,
+            browser: None,
+            browser_status: String::new(),
+            draft_base: Default::default(),
+            dock_left: false,
+            dock_width: 340.,
+            dock_drag: None,
+            local_folder: None,
+            local_entries: Vec::new(),
+            transcript: Default::default(),
+            zoom: 0,
+            paste_review: None,
             terminal: Terminal::with_settings(80, 24, settings),
             session,
             focus,
@@ -394,6 +411,7 @@ impl TerminalView {
             search_focus: cx.focus_handle(),
             area: None,
             serial_form: None,
+            serial_path: None,
             integration: Integration::default(),
             explorer: Default::default(),
             explorer_focus: cx.focus_handle(),
@@ -427,11 +445,11 @@ impl TerminalView {
     }
 
     fn font_size(&self) -> f32 {
-        self.settings.font_size as f32
+        (self.settings.font_size as i32 + self.zoom).clamp(7, 72) as f32
     }
 
     fn line_height(&self) -> f32 {
-        (self.font_size() * LINE_SPACING).round()
+        (self.font_size() * self.settings.line_height.clamp(100, 220) as f32 / 100.).round()
     }
 
     /// Family and weight of regular and bold text.
@@ -576,6 +594,11 @@ impl TerminalView {
             self.explorer.disconnected();
         }
         match event {
+            SessionEvent::Login(LoginEvent::Stage(Stage::Ready)) if self.openssh => {
+                self.closed = false;
+                cx.emit(TerminalEvent::Connected);
+                window.focus(&self.focus);
+            }
             SessionEvent::Login(LoginEvent::Stage(Stage::Ready)) => {
                 if let Some(mut login) = self.login.take() {
                     login.apply(LoginEvent::Stage(Stage::Ready));
@@ -599,14 +622,22 @@ impl TerminalView {
                     }
                 }
                 self.closed = false;
+                let reattaching = self.was_ready && self.connection.as_ref().is_some_and(|c| c.target.options.tmux.is_some());
                 if !self.was_ready {
                     cx.emit(TerminalEvent::Connected);
+                } else {
+                    cx.emit(TerminalEvent::AssistantChanged);
                 }
                 self.was_ready = true;
                 if self.reconnect.take().is_some() {
                     self.terminal.feed(b"\r\n\x1b[2m[Reconnected]\x1b[0m\r\n");
                 }
-                if self.settings.shell_integration {
+                if reattaching {
+                    self.startup = None;
+                    self.frozen = None;
+                    self.integration.waiting = false;
+                    self.integration.scanner = Default::default();
+                } else if self.settings.shell_integration {
                     // A new shell (also after a reconnect) gets the hooks; a
                     // startup snippet is typed after them.
                     self.integration = Integration { wanted: true, ..Integration::default() };
@@ -658,10 +689,12 @@ impl TerminalView {
                 let (bytes, events) = self.integration.scanner.scan_with_offsets(&bytes);
                 let mut start = 0;
                 for (offset, event) in events {
+                    self.transcript.feed(&bytes[start..offset]);
                     self.assistant.capture(&bytes[start..offset]);
                     self.shell_event(event, cx);
                     start = offset;
                 }
+                self.transcript.feed(&bytes[start..]);
                 self.assistant.capture(&bytes[start..]);
                 self.terminal.feed(&bytes);
                 if self.frozen.is_some() && !self.terminal.alt_screen() {
@@ -682,6 +715,7 @@ impl TerminalView {
                 self.closed = true;
                 self.terminal.feed(format!("\r\n\x1b[33m[{reason}. Reconnecting…]\x1b[0m\r\n").as_bytes());
                 self.reconnect = Some(session::Backoff::default());
+                cx.emit(TerminalEvent::AssistantChanged);
                 self.schedule_reconnect(window, cx);
             }
             SessionEvent::History(commands) => {
@@ -735,7 +769,7 @@ impl TerminalView {
 
     /// The terminal theme's background and text, for tinting the window around it.
     pub(crate) fn chrome(&self) -> termian_native::theme::Chrome {
-        termian_native::theme::Chrome::from_terminal(self.terminal.look().background)
+        super::appearance::chrome(self.terminal.look().background)
     }
 
     pub fn step_search(&mut self, previous: bool, cx: &mut Context<Self>) {
@@ -806,6 +840,10 @@ impl TerminalView {
     }
 
     fn reset_automation(&mut self) {
+        self.paste_review = None;
+        self.browser = None;
+        self.browser_status.clear();
+        self.assistant_open = false;
         self.assistant = Default::default();
         self.assistant_command = Default::default();
         self.terminal_macro = Default::default();
@@ -987,13 +1025,21 @@ impl TerminalView {
         }
     }
 
-    pub(super) fn accepts_input(&self) -> bool {
+    pub(crate) fn accepts_input(&self) -> bool {
         !self.closed && self.login.is_none() && self.serial_form.is_none()
     }
 
-    fn terminal_key_down(&mut self, popup_visible: bool, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+    fn terminal_key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let key = &event.keystroke;
         let mods = key.modifiers;
+        if self.paste_review.is_some(){
+            if key.key=="escape"{self.paste_review=None;cx.notify()}
+            cx.stop_propagation();return
+        }
+        if (mods.platform || mods.control) && !mods.alt && matches!(key.key.as_str(),"="|"+"|"-"|"0"){
+            self.zoom=match key.key.as_str(){"0"=>0,"-"=>self.zoom-1,_=>self.zoom+1}.clamp(7-self.settings.font_size as i32,72-self.settings.font_size as i32);
+            self.cell_width=None;cx.stop_propagation();cx.notify();return
+        }
         if mods.control && mods.shift && !mods.platform && !mods.alt && self.assistant_ssh().is_some() {
             let tab = match key.key.as_str() {
                 "p" => Some(super::side_panel::Tab::Passwords),
@@ -1019,16 +1065,6 @@ impl TerminalView {
             }
         }
         self.quick_panel = None;
-        if popup_visible && self.accepts_input() {
-            match self.autocomplete.key(key) {
-                Some(SuggestionAction::Cycle) => {}
-                Some(SuggestionAction::Accept(index)) => self.accept_suggestion(index, cx),
-                None => return self.input_key(key, cx),
-            }
-            cx.stop_propagation();
-            cx.notify();
-            return;
-        }
         self.input_key(key, cx);
     }
 
@@ -1073,6 +1109,23 @@ impl TerminalView {
         }
     }
 
+    pub(super) fn channels_for(&self,target:&SshTarget)->Option<session::Channels>{
+        let t=&self.connection.as_ref()?.target;
+        if t.host!=target.host||t.username!=target.username||t.port!=target.port||t.options.gateway!=target.options.gateway||t.options.route!=target.options.route{return None}
+        self.assistant_ssh().map(|s|s.channels())
+    }
+    pub(super) fn start_browser(&mut self,name:&'static str,cx:&mut Context<Self>){
+        if name=="Stop"{self.browser=None;self.browser_status.clear();cx.emit(TerminalEvent::MacroChanged);return}
+        let Some(s)=self.assistant_ssh()else{return};
+        let (browser,mut updates)=termian_native::forwarding::Browser::start(&s.channels(),name);
+        self.browser=Some(browser);
+        self.browser_status=tr("Connecting…").into();
+        cx.spawn(async move|this,cx|{
+            while let Some(status)=updates.next().await{
+                let _=this.update(cx,|v,cx|{v.browser_status=status;cx.emit(TerminalEvent::MacroChanged);cx.notify()});
+            }
+        }).detach();
+    }
     pub(super) fn assistant_ssh(&self) -> Option<&Session> {
         (self.connection.is_some() && self.accepts_input()).then_some(&self.session)
     }
@@ -1098,7 +1151,24 @@ impl TerminalView {
         if !self.accepts_input() {
             return;
         }
-        if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
+        if let Some(original) = cx.read_from_clipboard().and_then(|item| item.text()) {
+            let text = termian_native::terminal::clean_paste(&original);
+            if text.contains('\n') || text != original {
+                self.paste_review = Some(text);
+                cx.notify();
+            } else {
+                self.insert_clipboard(text, cx)
+            }
+        }
+    }
+
+    pub(super) fn traffic(&self)->(u64,u64){self.session.traffic()}
+    pub(super) fn copy_result(&self,n:usize,cx:&mut Context<Self>){
+        let text=self.transcript.last(n);
+        if !text.is_empty(){cx.write_to_clipboard(ClipboardItem::new_string(text));}
+    }
+    fn insert_clipboard(&mut self,text:String,cx:&mut Context<Self>){
+        if self.accepts_input(){
             self.terminal.scroll(i32::MIN / 2);
             self.terminal_macro.finish(ReplayEnd::Stopped);
             let bytes = paste_bytes(&text, self.terminal.bracketed_paste());
@@ -1264,17 +1334,7 @@ impl TerminalView {
         if !self.accepts_input() || !self.settings.copy_on_select {
             return;
         }
-        if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
-            self.terminal.scroll(i32::MIN / 2);
-            self.terminal_macro.finish(ReplayEnd::Stopped);
-            let bytes = paste_bytes(&text, self.terminal.bracketed_paste());
-            self.session.write(&bytes);
-            if !self.openssh {
-                self.autocomplete.line.insert(&text);
-                self.refresh_suggestions();
-                cx.emit(TerminalEvent::Input(bytes));
-            }
-        }
+        self.paste_clipboard(cx);
         cx.stop_propagation();
     }
 
@@ -1380,6 +1440,7 @@ impl TerminalView {
                     if m.commands.len() == termian_native::terminal_macro::MAX_COMMANDS { m.recording = false; }
                 }
                 if m.replay.is_some_and(|i| m.commands.get(i) != Some(&command)) { m.finish(ReplayEnd::Unconfirmed); }
+                self.transcript.start();
                 self.assistant.start_capture(&self.assistant_command, &command);
                 state.command = Some(command);
                 self.autocomplete.line.stop();
@@ -1399,6 +1460,7 @@ impl TerminalView {
             }
             ShellEvent::Cwd(path) if state.ready => self.explorer_cwd(path, cx),
             ShellEvent::CommandExited(status) => {
+                self.transcript.finish();
                 let m = &mut self.terminal_macro;
                 if let Some(index) = m.replay {
                     if state.command.as_ref() != m.commands.get(index) {
@@ -1411,9 +1473,9 @@ impl TerminalView {
                         }
                     }
                 }
-                if let Some(code) = status {
-                    if let Some(turn) = self.assistant_command.exited(state.command.as_deref(), code) {
-                        self.assistant.record_exit(turn, code, cx);
+                if let Some(command) = state.command.as_deref() {
+                    if let Some(id) = self.assistant_command.exited(command) {
+                        self.assistant.record_exit(id, command, status, cx);
                     }
                 }
                 self.assistant.stop_capture();
@@ -1477,10 +1539,9 @@ impl TerminalView {
                 .rounded_sm()
                 .overflow_hidden()
                 .line_height(px(26.))
-                .when(Some(i) == a.selected, |row| row.bg(rgb(chrome.tab_active)))
-                .hover(move |style| style.bg(rgb(chrome.tab_active)))
+                .hover(super::pointer::hover)
                 .child(div().flex_1().min_w_0().truncate()
-                    .text_color(rgb(if Some(i) == a.selected { termian_native::theme::ACCENT } else { termian_native::theme::TEXT }))
+                    .text_color(rgb(termian_native::theme::TEXT))
                     .child(suggestion_preview(&s.text)))
                 .child(div().flex_none().max_w(px(120.)).truncate().text_xs().font_family(termian_native::theme::UI_FONT).text_color(rgb(termian_native::theme::TEXT_MUTED)).child(source))
                 .on_mouse_down(MouseButton::Left, cx.listener(move |view, _, _, cx| {
@@ -1609,6 +1670,7 @@ impl TerminalView {
                 self.openssh = true;
                 self.closed = false;
                 self.login = None;
+                cx.emit(TerminalEvent::AssistantChanged);
                 window.focus(&self.focus);
             }
             Err(error) => {
@@ -1726,7 +1788,8 @@ impl Focusable for TerminalView {
 }
 
 /// Height of the tab bar above the terminal.
-pub const TOP_INSET: f32 = 44.;
+pub const SESSION_HEADER: f32 = 54.;
+pub const TOP_INSET: f32 = termian_native::theme::HEADER + SESSION_HEADER;
 
 impl Render for TerminalView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
@@ -1735,6 +1798,7 @@ impl Render for TerminalView {
                 label: &connection.label,
                 subtitle: format!("SSH {}:{}", connection.target.host, connection.target.port),
                 os: connection.os.as_deref(),
+                flag: connection.flag,
                 identities: &connection.identities,
             };
             let actions = LoginActions {
@@ -1757,8 +1821,11 @@ impl Render for TerminalView {
         }
         let viewport = window.viewport_size();
         let (width, height) = self.area.map_or((viewport.width, viewport.height - px(TOP_INSET)), |(w, h)| (px(w), px(h)));
-        let explorer_width = if self.explorer.is_open() { width.min(px(700.)) * 0.4 } else { px(0.) };
-        self.fit(width - explorer_width, height, window);
+        let explorer_width = if self.explorer.is_open() { px(self.dock_width.min((f32::from(width)*0.7).max(1.))) } else { px(0.) };
+        let usable = width - explorer_width;
+        let footer = height > px(250.) && usable > px(400.);
+        let footer_height = px(38.);
+        self.fit(usable - px(2.), height - px(2.) - if footer { footer_height } else { px(0.) }, window);
         let snapshot = self.frozen.clone().unwrap_or_else(|| self.terminal.snapshot());
         let focused = self.focus.is_focused(window);
         let cell_width = self.cell_width.unwrap_or(8.);
@@ -1776,7 +1843,7 @@ impl Render for TerminalView {
         let release = cx.listener(Self::on_mouse_up);
         let selection_wheel = cx.listener(Self::on_selection_wheel);
         let background = look.background;
-        let cursor_color: gpui::Hsla = rgb(look.cursor).into();
+        let cursor_color: gpui::Hsla = gpui::rgb(look.cursor).into();
         let grid = canvas(
             move |bounds, _, _| grid_origin.set(bounds.origin),
             move |bounds, (), window, _| {
@@ -1786,7 +1853,7 @@ impl Render for TerminalView {
                     for run in runs {
                         let span = grid.span(row, column, run.columns);
                         if run.bg != background {
-                            window.paint_quad(fill(span, rgb(run.bg)));
+                            window.paint_quad(fill(span, gpui::rgb(run.bg)));
                         }
                         column += run.columns;
                     }
@@ -1824,14 +1891,13 @@ impl Render for TerminalView {
         ).size_full();
 
         let popup = self.render_autocomplete(terminal_cursor.filter(|_| focused), cell_width, line_height, cx);
-        let popup_visible = popup.is_some();
         let terminal = div()
             .id("terminal")
             .track_focus(&self.focus)
             .when(focused, |pane| {
                 let context = if self.accepts_input() && !self.terminal.has_selection() { "Terminal raw_control" } else { "Terminal" };
                 pane.key_context(context)
-                    .on_key_down(cx.listener(move |view, event, window, cx| view.terminal_key_down(popup_visible, event, window, cx)))
+                    .on_key_down(cx.listener(Self::terminal_key_down))
                     .on_key_up(cx.listener(|view, _, _, _| view.quick_panel = None))
             })
             .on_action(cx.listener(|view, _: &CopyFromTerminal, _, cx| view.copy_selection(cx)))
@@ -1861,26 +1927,85 @@ impl Render for TerminalView {
             .size_full()
             .p(px(PADDING))
             .overflow_hidden()
-            .bg(rgb(look.background))
+            .rounded_t(px(17.)).when(!footer, |d| d.rounded_b(px(17.)))
+            .bg(gpui::rgb(look.background))
             .font_family(family)
             .font_weight(gpui::FontWeight(weight))
             .text_size(px(self.font_size()))
             .line_height(px(line_height))
+            .children(super::appearance::wallpaper(1))
+
             .child(grid)
             .children(popup)
             .children(self.render_search(window, cx))
+            .when_some(self.paste_review.as_ref(),|d,text|d.child(
+                div().id("paste-review").absolute().inset_0().occlude().bg(rgb(termian_native::theme::SURFACE)).text_color(rgb(termian_native::theme::TEXT))
+                    .p_4().flex().flex_col().gap_3().text_sm()
+                    .on_mouse_down(MouseButton::Left,|_,_,cx|cx.stop_propagation())
+                    .child(tr("Review paste. Newlines may run commands. Control codes were removed."))
+                    .child(div().id("paste-preview").flex_1().min_h_0().overflow_y_scroll().child(text.clone()))
+                    .child(div().flex().gap_2()
+                        .child(super::dialog::button("cancel-paste",tr("Cancel"),super::dialog::Kind::Regular,false).on_click(cx.listener(|v,_,_,cx|{v.paste_review=None;cx.notify()})))
+                        .child(super::dialog::button("confirm-paste",tr("Paste"),super::dialog::Kind::Accent,false).on_click(cx.listener(|v,_,_,cx|{if let Some(text)=v.paste_review.take(){v.insert_clipboard(text,cx)}cx.notify()}))))))
             .children(self.connected.as_ref().and_then(|progress| {
                 let connection = self.connection.as_ref()?;
-                Some(login_view::render_connected(&connection.label, format!("SSH {}:{}", connection.target.host, connection.target.port), connection.os.as_deref(), progress, window))
+                Some(login_view::render_connected(&connection.label, format!("SSH {}:{}", connection.target.host, connection.target.port), connection.os.as_deref(), connection.flag, progress, window))
             }));
-        if self.explorer.is_open() {
-            div().size_full().flex()
-                .child(self.render_explorer(explorer_width, cx))
-                .child(div().flex_1().min_w_0().h_full().child(terminal))
-                .into_any_element()
+        use termian_native::theme;
+        let (cols, rows) = self.terminal.size();
+        let status = if let Some(connection) = &self.connection {
+            let options = &connection.target.options;
+            let encoding = options.charset.as_deref().filter(|name| !name.is_empty()).unwrap_or("UTF-8");
+            if usable >= px(760.) {
+                format!("SSH-2    ·    {encoding}    ·    {}", options.term)
+            } else {
+                format!("SSH-2 · {encoding}")
+            }
         } else {
-            terminal.into_any_element()
-        }
+            tr("Terminal").to_owned()
+        };
+        let tool = |label: &'static str, image: &'static str, tab| {
+            div().id(label).flex_none().flex().items_center().gap_1().px_2().h(px(28.)).rounded_full()
+                .bg(rgb(theme::INPUT)).surface_feedback(theme::INPUT).text_color(rgb(theme::TEXT))
+                .child(gpui::svg().path(icon(image)).size(px(14.)).text_color(rgb(theme::TEXT_MUTED)))
+                .when(usable >= px(590.), |d| d.child(tr(label)))
+                .tooltip(move |_, cx| cx.new(|_| super::cloud::Tooltip(tr(label).into())).into())
+                .on_click(cx.listener(move |view, _, window, cx| {
+                    view.focus(window);
+                    cx.emit(TerminalEvent::QuickPanel(tab));
+                }))
+        };
+        div()
+            .size_full()
+            .flex()
+            .when(self.dock_left, |d| d.flex_row_reverse())
+            .on_mouse_move(cx.listener(|v, e: &MouseMoveEvent, _, cx| {
+                if let Some((x, width)) = v.dock_drag {
+                    if e.dragging() {
+                        let delta = f32::from(e.position.x) - x;
+                        v.dock_width = (width + if v.dock_left { delta } else { -delta }).clamp(240., 850.);
+                        cx.notify()
+                    } else {
+                        v.dock_drag = None
+                    }
+                }
+            }))
+            .child(div().flex_1().min_w_0().h_full().flex().flex_col().rounded(px(18.)).overflow_hidden()
+                .border_1().border_color(rgb(theme::HOVER))
+                .child(div().flex_1().min_h_0().child(terminal))
+                .when(footer, |d| d.child(div().flex_none().h(footer_height).flex().items_center().gap_2().px_2()
+                    .rounded_b(px(17.)).bg(rgb(theme::SURFACE)).text_size(px(11.)).text_color(rgb(theme::TEXT_MUTED))
+                    .child(gpui::svg().path(icon(if self.connection.is_some() { "privacy_lock" } else { "terminal" }))
+                        .size(px(14.)).text_color(rgb(theme::CONNECTING_TEXT)))
+                    .child(div().flex_1().min_w_0().truncate().child(status))
+                    .child(div().flex_none().px_2().child(format!("{cols} × {rows}")))
+                    .child(tool("Output", "brand", super::side_panel::Tab::Terminal))
+                    .child(tool("Snippets", "code", super::side_panel::Tab::Snippets))
+                    .child(tool("Commands", "history", super::side_panel::Tab::History)))))
+            .when(self.explorer.is_open(), |d| d
+                .child(div().id("dock-resize").w(px(6.)).h_full().cursor_col_resize().on_mouse_down(MouseButton::Left,cx.listener(move|v,e:&MouseDownEvent,_,cx|{v.dock_drag=Some((f32::from(e.position.x),f32::from(explorer_width)));cx.stop_propagation()})))
+                .child(self.render_explorer((explorer_width-px(6.)).max(px(1.)),cx)))
+            .into_any_element()
     }
 }
 
@@ -1931,7 +2056,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn autocomplete_cycles_and_inserts_only_the_suffix() {
+    fn autocomplete_click_inserts_only_the_suffix() {
         use termian_native::vault::{demo, ShellCommand};
         let mut vault = demo();
         vault.shell_history = ["echo one", "echo two", "echo two more", "echo a\r\necho b", "echo \x1b"]
@@ -1940,36 +2065,27 @@ mod tests {
         a.candidates = termian_native::autocomplete::Candidates::for_host(&vault, None).into();
         a.line.reset();
         a.line.insert("echo ");
-        let tab = gpui::Keystroke::parse("tab").unwrap();
-        let enter = gpui::Keystroke::parse("enter").unwrap();
         a.refresh(false);
-        assert_eq!(a.key(&tab), None);
+        assert!(a.shown.is_empty());
         a.enabled = true;
         a.refresh(false);
         assert_eq!(a.shown.len(), 3);
-        assert_eq!(a.key(&gpui::Keystroke::parse("shift-tab").unwrap()), None);
-        assert_eq!(a.key(&enter), None);
-        for index in [0, 1, 2, 0, 1] {
-            assert_eq!(a.key(&tab), Some(SuggestionAction::Cycle));
-            assert_eq!(a.selected, Some(index));
-        }
-        assert_eq!(a.key(&enter), Some(SuggestionAction::Accept(1)));
-        assert_eq!(a.accept(a.selected.unwrap(), false).unwrap(), b"two");
+        assert_eq!(a.accept(1, false).unwrap(), b"two");
         assert_eq!(a.line.text(), Some("echo two"));
-        assert_eq!(a.key(&enter), None);
-        assert_eq!(a.key(&tab), None);
-        a.refresh(false);
-        assert_eq!(a.shown.len(), 1);
-        assert_eq!(a.key(&enter), None);
-        assert_eq!(a.key(&tab), Some(SuggestionAction::Cycle));
-        assert_eq!(a.key(&enter), Some(SuggestionAction::Accept(0)));
-        a.line.insert(" m");
-        a.refresh(false);
-        assert_eq!(a.key(&enter), None);
+        assert!(a.shown.is_empty());
+        for key in ["tab", "enter"] {
+            a.line.reset();
+            a.line.insert("echo ");
+            a.refresh(false);
+            assert_eq!(a.shown.len(), 3);
+            a.line.key(key, None, false);
+            a.refresh(false);
+            assert!(a.shown.is_empty());
+            assert_eq!(a.accept(0, false), None);
+        }
         a.line.reset();
         a.line.insert("echo ");
         a.refresh(true);
-        assert_eq!(a.selected, None);
         assert_eq!(a.shown.len(), 4);
         assert_eq!(suggestion_preview(&a.shown[3].text), "echo a ↵ echo b");
         assert_eq!(a.accept(3, false), None);
@@ -1980,6 +2096,9 @@ mod tests {
     fn desktop_keystrokes_encode_control_and_meta_for_the_pty() {
         let terminal = Terminal::new(20, 2);
         let cases: &[(&str, Option<&str>, &[u8])] = &[
+            ("tab", None, b"\t"),
+            ("shift-tab", None, b"\x1b[Z"),
+            ("enter", None, b"\r"),
             ("ctrl-a", None, b"\x01"),
             ("ctrl-c", None, b"\x03"),
             ("ctrl-v", None, b"\x16"),

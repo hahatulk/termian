@@ -48,24 +48,27 @@ impl Queue {
         if copies.is_empty() {
             return Ok(());
         }
-        let mut next = self.entries.clone();
+        let mut next: Vec<QueuedCopy> = self.store.read_data()?.unwrap_or_default();
         next.extend_from_slice(copies);
-        self.save(next)
+        self.store.save_data(&next)?;
+        self.entries.extend_from_slice(copies);
+        Ok(())
     }
 
     pub fn remove(&mut self, ids: &[Uuid]) -> Result<(), String> {
-        let mut next = self.entries.clone();
+        let mut next: Vec<QueuedCopy> = self.store.read_data()?.unwrap_or_default();
         next.retain(|copy| !ids.contains(&copy.id));
-        if next.len() == self.entries.len() {
-            return Ok(());
-        }
-        self.save(next)
+        self.store.save_data(&next)?;
+        self.entries.retain(|copy| !ids.contains(&copy.id));
+        Ok(())
     }
 
-    fn save(&mut self, next: Vec<QueuedCopy>) -> Result<(), String> {
-        self.store.save_data(&next)?;
-        self.entries = next;
-        Ok(())
+    pub fn start_tab(&mut self) {
+        self.entries.clear();
+    }
+
+    pub fn take_over(&mut self, closed: &mut Self) {
+        self.entries.append(&mut closed.entries);
     }
 }
 
@@ -110,7 +113,14 @@ mod tests {
         relay.job.direction = Direction::Download;
         relay.job.planned.destination = Destination::Replace;
         let mut queue = Queue::open(&store).unwrap();
-        queue.add(&[upload.clone(), relay.clone()]).unwrap();
+        queue.add(std::slice::from_ref(&upload)).unwrap();
+        let mut tab = Queue::open(&store).unwrap();
+        tab.start_tab();
+        tab.add(std::slice::from_ref(&relay)).unwrap();
+        assert_eq!(tab.entries(), std::slice::from_ref(&relay));
+        assert_eq!(queue.entries(), std::slice::from_ref(&upload));
+        queue.take_over(&mut tab);
+        assert!(tab.entries().is_empty());
         queue.remove(&[upload.id]).unwrap();
 
         let mut restored = Queue::open(&store).unwrap();

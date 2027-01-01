@@ -1,9 +1,12 @@
 //! Termian native client. Pure models live here so they are testable without a window.
 
+include!(concat!(env!("OUT_DIR"), "/ui_format.rs"));
 pub mod autocomplete;
 pub mod assistant;
 pub mod cloud;
+pub mod country;
 pub mod edits;
+pub mod draft;
 pub mod editor_file;
 pub mod file_access;
 #[cfg(not(target_os = "android"))]
@@ -16,9 +19,9 @@ pub mod keys;
 pub mod known_hosts;
 pub mod legacy;
 pub mod listing;
+pub mod address_book;
 pub mod log_backup;
 pub mod log_comment;
-include!(concat!(env!("OUT_DIR"), "/ui_format.rs"));
 pub mod language;
 pub mod login;
 #[cfg(not(target_os = "android"))]

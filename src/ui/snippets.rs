@@ -5,7 +5,8 @@
 //! «Run» opens an SSH tab per target and types the script once it is ready.
 
 use termian_native::language::text as tr;
-use gpui::{div, prelude::*, px, rgb, svg, AnyElement, ClickEvent, Context, Div, FontWeight, KeyDownEvent, MouseButton, MouseDownEvent, Pixels, Point, SharedString, Stateful, Window};
+use crate::ui::appearance::rgb;
+use gpui::{div, prelude::*, px, svg, AnyElement, ClickEvent, Context, Div, FontWeight, KeyDownEvent, MouseButton, MouseDownEvent, Pixels, Point, SharedString, Stateful, Window};
 use termian_native::snippets::{self, Coverage, PackageChoice, LABEL_LIMIT, MAX_TARGETS};
 use termian_native::theme;
 use termian_native::vault::{GroupId, HostId, Snippet, SnippetPackage};
@@ -14,7 +15,7 @@ use super::pointer::PointerFeedback;
 use super::assets::icon;
 use super::dialog::{self, Key, Kind};
 use super::host_editor::{field_box, menu_panel, menu_row};
-use super::hosts::{card, host_tile, section_title, tile, tool_button};
+use super::hosts::{breadcrumb_row, card, section_title, tile, tool_button};
 use super::sections::{empty_state, page};
 use super::text_input::{self, Mode};
 use crate::Shell;
@@ -124,8 +125,8 @@ fn dots(id: &str) -> Stateful<Div> {
         .flex()
         .items_center()
         .justify_center()
-        .rounded_md()
-        .hover(|s| s.bg(rgb(theme::SURFACE_ACTIVE)))
+        .rounded(px(12.))
+        .hover(super::pointer::hover)
         .child(svg().path(icon("dots")).w(px(16.)).h(px(4.)).text_color(rgb(theme::TEXT)))
 }
 
@@ -159,8 +160,8 @@ fn checkbox(state: Coverage) -> Div {
         .border_color(rgb(if on { theme::ACCENT } else { theme::TEXT_MUTED }))
         .when(on, |d| d.bg(rgb(theme::ACCENT)))
         .map(|d| match state {
-            Coverage::All => d.child(svg().path(icon("check")).size(px(10.)).text_color(rgb(0xffffff))),
-            Coverage::Some => d.child(div().w(px(8.)).h(px(2.)).bg(rgb(0xffffff))),
+            Coverage::All => d.child(svg().path(icon("check")).size(px(10.)).text_color(rgb(theme::ON_ACCENT))),
+            Coverage::Some => d.child(div().w(px(8.)).h(px(2.)).bg(rgb(theme::ON_ACCENT))),
             Coverage::None => d,
         })
 }
@@ -173,7 +174,7 @@ fn host_row(id: String, tile: Div, title: String, subtitle: String) -> Stateful<
         .flex()
         .items_center()
         .gap(px(10.))
-        .rounded_lg()
+        .rounded(px(18.))
         .child(tile)
         .child(
             div()
@@ -206,7 +207,7 @@ impl Shell {
                     cx.notify();
                 }));
             body = body.child(
-                div().pt_5().flex().items_center().gap_2().text_sm().child(crumb).child(div().text_color(rgb(theme::TEXT_MUTED)).child("›")).child(div().text_color(rgb(theme::TEXT)).child(package.label.clone())),
+                breadcrumb_row().pt_3().child(crumb).child(div().text_color(rgb(theme::TEXT_MUTED)).child("›")).child(div().text_color(rgb(theme::TEXT)).child(package.label.clone())),
             );
         } else if !vault.packages.is_empty() {
             body = body.child(section_title(tr("Packages"))).child(self.cards("snippets").children(self.listed("snippets", &vault.packages, |p| p.label.as_str(), |p| p.id).into_iter().map(|p| self.render_package_card(p, cx))));
@@ -221,16 +222,7 @@ impl Shell {
         }
 
         let add = tool_button("new-snippet", "snippets", tr("NEW SNIPPET")).rounded_r_none().on_click(cx.listener(|shell, _, window, cx| shell.new_snippet(window, cx)));
-        let arrow = div()
-            .id("new-snippet-menu")
-            .surface_feedback(theme::INPUT)
-            .h(px(26.))
-            .px_2()
-            .flex()
-            .items_center()
-            .rounded_r_md()
-            .bg(rgb(theme::INPUT))
-            .child(svg().path(icon("caret_down")).size(px(10.)).text_color(rgb(theme::TEXT)))
+        let arrow = super::hosts::split_arrow("new-snippet-menu")
             .on_click(cx.listener(|shell, event: &ClickEvent, _, cx| {
                 let at = event.position();
                 shell.snippet_menu = Some(SnippetMenu { item: MenuItem::New, position: Point { x: at.x - px(20.), y: at.y + px(14.) }, confirm_remove: false });
@@ -254,11 +246,11 @@ impl Shell {
             .flex()
             .items_center()
             .justify_center()
-            .rounded_md()
+            .rounded(px(12.))
             .invisible()
             .group_hover(hover, |s| s.visible())
-            .hover(|s| s.bg(rgb(theme::INPUT)))
-            .child(svg().path(icon("edit")).size(px(12.)).text_color(rgb(theme::TEXT)))
+            .hover(super::pointer::hover)
+            .child(super::hosts::colored_icon("edit", 12.))
     }
 
     fn render_package_card(&self, package: &SnippetPackage, cx: &mut Context<Self>) -> Stateful<Div> {
@@ -558,7 +550,7 @@ impl Shell {
         let package_text = if on(Field::Package) && (editor.packages_open || chosen.is_none()) { editor.package_query.clone() } else { chosen.clone().unwrap_or_default() };
         let package = field_box(on(Field::Package))
             .id("snippet-package")
-            .child(svg().path(icon("snippets_package")).size(px(14.)).text_color(rgb(theme::TEXT_MUTED)))
+            .child(super::hosts::colored_icon("snippets_package", 14.))
             .child(div().flex_1().min_w_0().child(text_input::text(("snippet", Field::Package), &package_text, if chosen.is_some() && on(Field::Package) { chosen.as_deref().unwrap_or_default() } else { tr("Add a Package") }, on(Field::Package), Mode::Line, cx)))
             .when(chosen.is_some(), |d| {
                 d.child(
@@ -579,7 +571,7 @@ impl Shell {
         let package = text_input::field(package, ("snippet", Field::Package), Mode::Line, |shell, window, cx| shell.focus_snippet_field(Field::Package, window, cx), cx);
         let packages = (editor.packages_open && on(Field::Package)).then(|| {
             let choices = snippets::package_choices(&self.vault, &editor.package_query);
-            let mut list = div().id("snippet-package-list").max_h(px(220.)).overflow_y_scroll().p_1().rounded_md().bg(rgb(theme::SURFACE)).border_1().border_color(rgb(theme::SURFACE_ACTIVE)).shadow_lg();
+            let mut list = div().id("snippet-package-list").max_h(px(220.)).overflow_y_scroll().p_1().rounded(px(12.)).bg(rgb(theme::SURFACE)).border_1().border_color(rgb(theme::SURFACE_ACTIVE)).shadow_lg();
             if choices.is_empty() {
                 list = list.child(div().px_3().py_2().text_sm().text_color(rgb(theme::TEXT_MUTED)).child(tr("Create a new package by typing the name")));
             }
@@ -604,7 +596,7 @@ impl Shell {
             .overflow_y_scroll()
             .px_3()
             .py_2()
-            .rounded_md()
+            .rounded(px(12.))
             .bg(rgb(theme::INPUT))
             .border_1()
             .border_color(rgb(if script_on { theme::ACCENT } else { theme::INPUT }))
@@ -615,14 +607,13 @@ impl Shell {
         let script = text_input::field(script, ("snippet", Field::Script), Mode::Multiline, |shell, window, cx| shell.focus_snippet_field(Field::Script, window, cx), cx);
 
         let form = div()
-            .p(px(15.))
-            .pb(px(20.))
+            .p(px(12.))
             .flex()
             .flex_col()
             .gap(px(10.))
-            .rounded_lg()
+            .rounded(px(18.))
             .bg(rgb(theme::SURFACE))
-            .child(div().flex().items_center().gap_3().child(tile("snippets", theme::TILE_BLUE).size(px(36.)).rounded_lg()).child(label))
+            .child(div().flex().items_center().gap_3().child(tile("snippets", theme::TILE_BLUE).size(px(36.)).rounded(px(12.))).child(label))
             .child(div().relative().child(package).children(packages))
             .child(script);
 
@@ -633,7 +624,7 @@ impl Shell {
             .flex()
             .flex_col()
             .child(head)
-            .child(div().id("snippet-form-scroll").flex_1().overflow_y_scroll().p(px(15.)).flex().flex_col().gap(px(15.)).child(form).child(self.render_targets_card(snippet, saved, cx)))
+            .child(div().id("snippet-form-scroll").flex_1().overflow_y_scroll().p(px(12.)).flex().flex_col().gap(px(10.)).child(form).child(self.render_targets_card(snippet, saved, cx)))
             .children(menu)
     }
 
@@ -652,7 +643,7 @@ impl Shell {
             window.focus(&shell.editor_focus);
             cx.notify();
         };
-        let card = div().p(px(15.)).flex().flex_col().gap(px(10.)).rounded_lg().bg(rgb(theme::SURFACE));
+        let card = div().p(px(12.)).flex().flex_col().gap(px(10.)).rounded(px(18.)).bg(rgb(theme::SURFACE));
         let targets: Vec<_> = snippet.targets.iter().filter_map(|h| self.vault.host(*h)).collect();
         if targets.is_empty() {
             let placeholder = || host_row(String::new(), tile("new_host", theme::SURFACE_ACTIVE), tr("IP or Hostname").into(), "SSH".into()).bg(rgb(theme::BACKGROUND)).opacity(0.6);
@@ -670,7 +661,7 @@ impl Shell {
                 .child(div().flex_1().font_weight(FontWeight::BOLD).text_color(rgb(theme::TEXT)).child(tr("Targets")))
                 .child(div().id("snippet-edit-targets").rounded_sm().icon_feedback().text_sm().font_weight(FontWeight::BOLD).text_color(rgb(theme::ACCENT)).child(tr("Edit")).on_click(cx.listener(move |shell, _, window, cx| open_picker(shell, window, cx)))),
         )
-        .children(targets.into_iter().map(|h| host_row(format!("target-{}", h.id), host_tile(h), h.display_label().to_owned(), h.subtitle()).bg(rgb(theme::BACKGROUND))))
+        .children(targets.into_iter().map(|h| host_row(format!("target-{}", h.id), self.host_tile(h), h.display_label().to_owned(), h.subtitle()).bg(rgb(theme::BACKGROUND))))
     }
 
     // ── Targets picker ──────────────────────────────────────────────────
@@ -684,7 +675,7 @@ impl Shell {
             .flex()
             .items_center()
             .justify_center()
-            .rounded_md()
+            .rounded(px(12.))
             .bg(rgb(theme::SURFACE_ACTIVE))
             .child(svg().path(icon("arrow_left")).size(px(12.)).text_color(rgb(theme::TEXT)))
             .on_click(cx.listener(move |shell, _, _, cx| {
@@ -717,10 +708,11 @@ impl Shell {
             .child(div().flex_1().min_w_0().child(text_input::text(("snippet", Field::Search), &editor.search, tr("Search"), focused && editor.field == Field::Search, Mode::Line, cx)));
         let search = text_input::field(search, ("snippet", Field::Search), Mode::Line, |shell, window, cx| shell.focus_snippet_field(Field::Search, window, cx), cx);
 
+        let title = |label: &str| section_title(label).px(px(10.)).font_weight(FontWeight::BOLD);
         let mut list = div().flex().flex_col();
         if !searching {
             if let Some(group) = editor.picker_group {
-                let mut crumbs = div().pb_2().flex().items_center().gap_2().text_sm().child(
+                let mut crumbs = breadcrumb_row().pt_3().child(
                     div().id("targets-crumb-root").rounded_sm().icon_feedback().text_color(rgb(theme::ACCENT)).child(tr("All hosts")).on_click(cx.listener(|shell, _, _, cx| {
                         if let Some(editor) = &mut shell.snippet_editor {
                             editor.picker_group = None;
@@ -743,7 +735,7 @@ impl Shell {
             }
             let groups = self.vault.child_groups(editor.picker_group);
             if !groups.is_empty() {
-                list = list.child(div().px(px(10.)).pb(px(5.)).font_weight(FontWeight::BOLD).text_color(rgb(theme::TEXT)).child(tr("Groups")));
+                list = list.child(title(tr("Groups")));
                 for group in groups {
                     let id = group.id;
                     let count = self.vault.hosts_under(Some(id)).len();
@@ -756,7 +748,7 @@ impl Shell {
                         cx.notify();
                     }));
                     let row = host_row(format!("targets-group-{id}"), tile("group", theme::TILE_BLUE), group.label.clone(), format!("{count} {}", if count == 1 { tr("Host") } else { tr("Hosts") }))
-                        .hover(|s| s.bg(rgb(theme::SURFACE)))
+                        .hover(super::pointer::hover)
                         .child(svg().path(icon("caret_down")).size(px(10.)).text_color(rgb(theme::TEXT_MUTED)))
                         .on_click(cx.listener(move |shell, _, _, cx| {
                             if let Some(editor) = &mut shell.snippet_editor {
@@ -771,19 +763,19 @@ impl Shell {
         let mut hosts = if searching { self.vault.search(&editor.search) } else { self.vault.hosts_under(editor.picker_group) };
         hosts.retain(|host| host.settings.desktop.is_none());
         if !hosts.is_empty() {
-            list = list.child(div().px(px(10.)).pt(px(15.)).pb(px(5.)).font_weight(FontWeight::BOLD).text_color(rgb(theme::TEXT)).child(tr("Hosts")));
+            list = list.child(title(tr("Hosts")));
             for host in hosts {
                 let id = host.id;
                 let state = if editor.picked.contains(&id) { Coverage::All } else { Coverage::None };
-                let row = host_row(format!("targets-host-{id}"), host_tile(host), host.display_label().to_owned(), host.subtitle()).flex_1();
+                let row = host_row(format!("targets-host-{id}"), self.host_tile(host), host.display_label().to_owned(), host.subtitle()).flex_1();
                 list = list.child(
                     div()
                         .id(SharedString::from(format!("targets-pick-{id}")))
                         .flex()
                         .items_center()
                         .gap_1()
-                        .rounded_lg()
-                        .hover(|s| s.bg(rgb(theme::SURFACE)))
+                        .rounded(px(18.))
+                        .hover(super::pointer::hover)
                         .child(div().p_1().child(checkbox(state)))
                         .child(row)
                         .on_click(cx.listener(move |shell, _, _, cx| {
@@ -833,7 +825,7 @@ impl Shell {
                     shell.run_snippet(&title, &script, &targets, window, cx);
                 }))
             });
-            Some(div().flex().flex_col().gap(px(15.)).child(toggle).child(run).into_any_element())
+            Some(div().flex().flex_col().gap(px(10.)).child(toggle).child(run).into_any_element())
         };
 
         div()
@@ -841,9 +833,9 @@ impl Shell {
             .flex()
             .flex_col()
             .child(head)
-            .child(div().flex_none().p(px(15.)).child(search))
+            .child(div().flex_none().px_3().pt_3().child(search))
             .child(div().id("targets-scroll").flex_1().overflow_y_scroll().px(px(10.)).child(list))
-            .children(footer.map(|f| div().flex_none().p(px(15.)).border_t_1().border_color(rgb(theme::TITLE_BAR)).child(f)))
+            .children(footer.map(|f| div().flex_none().p(px(12.)).border_t_1().border_color(rgb(theme::TITLE_BAR)).child(f)))
     }
 
     // ── Package slider ──────────────────────────────────────────────────
@@ -914,11 +906,10 @@ impl Shell {
             .child(text_input::text("package-label", &editor.package.label, tr("Label *"), focused, Mode::Line, cx));
         let label = text_input::field(label, "package-label", Mode::Line, |shell, window, _| window.focus(&shell.editor_focus), cx);
         let form = div()
-            .p(px(15.))
-            .pb(px(20.))
-            .rounded_lg()
+            .p(px(12.))
+            .rounded(px(18.))
             .bg(rgb(theme::SURFACE))
-            .child(div().flex().items_center().gap_3().child(tile("snippets_package", theme::TILE_BLUE).size(px(36.)).rounded_lg()).child(label));
+            .child(div().flex().items_center().gap_3().child(tile("snippets_package", theme::TILE_BLUE).size(px(36.)).rounded(px(12.))).child(label));
         let menu = editor.menu_open.then(|| {
             div().absolute().top(px(56.)).right(px(50.)).child(menu_panel("package-menu").child(menu_row("package-menu-remove".into(), tr("Remove"), true, !saved).when(saved, |d| {
                 d.on_click(cx.listener(|shell, _, _, cx| {
@@ -943,7 +934,7 @@ impl Shell {
             .track_focus(&self.editor_focus)
             .on_key_down(cx.listener(Self::on_package_key))
             .child(head)
-            .child(div().flex_1().p(px(15.)).child(form))
+            .child(div().flex_1().p(px(12.)).child(form))
             .children(menu);
         Some(match confirm {
             Some(confirm) => div().absolute().inset_0().child(slider).child(confirm).into_any_element(),
@@ -1109,7 +1100,7 @@ impl Shell {
                 let editing = panel.editing.as_ref().filter(|(row, _)| *row == i).map(|(_, label)| label.clone());
                 let saved = panel.saved.contains(&i);
                 let action = |id: String, text: &str| {
-                    div().id(SharedString::from(id)).h(px(22.)).px_2().flex().items_center().justify_center().rounded_md().bg(rgb(theme::ACCENT)).text_xs().font_weight(FontWeight::SEMIBOLD).text_color(rgb(theme::ON_ACCENT)).child(text.to_owned())
+                    div().id(SharedString::from(id)).h(px(22.)).px_2().flex().items_center().justify_center().rounded(px(12.)).bg(rgb(theme::ACCENT)).text_xs().font_weight(FontWeight::SEMIBOLD).text_color(rgb(theme::ON_ACCENT)).child(text.to_owned())
                 };
                 let end = if editing.is_some() {
                     Some(action(format!("history-done-{i}"), tr("Done")).on_click(cx.listener(move |shell, _, _, cx| {
@@ -1144,7 +1135,7 @@ impl Shell {
                     .flex()
                     .items_center()
                     .gap_2()
-                    .hover(|s| s.bg(rgb(theme::SURFACE)))
+                    .hover(super::pointer::hover)
                     .child(
                         div()
                             .flex_1()

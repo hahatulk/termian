@@ -56,6 +56,8 @@ fn host_settings(host: &Value, config: &Value) -> Result<HostSettings, String> {
         .map(|route| serde_json::from_value(route.clone()).map_err(|_| "Invalid SSH route in the Vault snapshot."))
         .transpose()?.unwrap_or_default();
     Ok(HostSettings {
+        card: host.get("termian_card").filter(|c| !c.is_null()).map(|c| serde_json::from_value(c.clone()).map_err(|_| "Invalid server card.")).transpose()?.unwrap_or_default(),
+        gateway: None,
         desktop: config.get("termian_desktop")
             .map(|value| serde_json::from_value(value.clone()).map_err(|_| "Invalid desktop settings in the Vault snapshot."))
             .transpose()?,
@@ -242,6 +244,8 @@ pub fn export(vault: &Vault, now: &str) -> Value {
             "os_name": host.os.clone().unwrap_or_default(),
             "tags": host.tags,
             "group": reference(host.group),
+            "termian_card": (!settings.card.empty()).then_some(&settings.card),
+            "termian_jump": reference(settings.gateway),
             // Ctrl+H keeps the value it arrived with ("legacy" when set here).
             "backspace": if host.settings.ctrl_h_backspace {
                 vault.portable.get(&key("hosts", host.id)).and_then(|h| h.get("backspace")).and_then(Value::as_str).filter(|b| *b != "default").unwrap_or("legacy")
@@ -478,6 +482,13 @@ pub fn import(vault: &mut Vault, snapshot: &Value, matched: &Ids) -> Result<Valu
         portable.insert(key("hosts", id), raw);
     }
 
+    for host in &mut hosts {
+        let raw = &portable[&key("hosts",host.id)];
+        host.settings.gateway = find(&ids, "hosts", raw, "termian_jump");
+        if !raw["termian_jump"].is_null() && host.settings.gateway.is_none() {
+            host.settings.card.gateway_missing = true;
+        }
+    }
     let mut packages = Vec::new();
     for raw in list("snippetPackages") {
         let id = assign("snippetPackages", &raw, &mut pairs, &mut ids);
@@ -556,6 +567,14 @@ pub fn import(vault: &mut Vault, snapshot: &Value, matched: &Ids) -> Result<Valu
         vault.retired_host_id = vault.retired_host_id.max(highest);
     }
     vault.hosts = hosts;
+    for slot in &mut vault.quick_actions {
+        if let Some(id) = *slot {
+            if !snippets.iter().any(|s| s.id == id && vault.snippets.iter().any(|old| old.id == id && old.script == s.script)) {
+                *slot = None;
+            }
+        }
+    }
+
     vault.snippets = snippets;
     vault.packages = packages;
     vault.rules = rules;
@@ -796,9 +815,32 @@ mod tests {
     }
 
     #[test]
+    fn gateway_reference_follows_the_imported_host_id() {
+        let mut v = sample();
+        v.hosts[0].settings.gateway = Some(v.hosts[1].id);
+        let card = &mut v.hosts[0].settings.card;
+        card.environment = "DEV".into();
+        card.favorite = true;
+        card.projects.push(("app".into(), "/app".into()));
+        let snapshot = validate_snapshot(&export(&v, NOW)).unwrap();
+        let mut copy = Vault::default();
+        import(&mut copy, &snapshot, &Ids::new()).unwrap();
+        let web = copy.hosts.iter().find(|h| h.label == "web").unwrap();
+        let hop = copy.host(web.settings.gateway.unwrap()).unwrap();
+        assert_eq!(hop.label, v.hosts[1].label);
+        assert_eq!(web.settings.card, v.hosts[0].settings.card);
+        let target = crate::session::SshTarget::for_host(web, &copy);
+        let gateway = target.options.gateway.unwrap().unwrap();
+        assert_eq!(gateway.username, copy.credentials(hop).0);
+        assert_eq!(gateway.password, copy.credentials(hop).1);
+    }
+
+
+    #[test]
     fn host_settings_travel_in_the_legacy_fields() {
         let mut vault = sample();
         vault.hosts[0].settings = HostSettings {
+            card: Default::default(), gateway: None,
             desktop: None,
             ctrl_h_backspace: true,
             agent_forwarding: true,

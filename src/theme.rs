@@ -1,28 +1,18 @@
-//! Colour tokens. Values marked "bundle" are taken from the legacy UI bundle
-//! (legacy/src/ui/assets); the rest are sampled from screenshots until the
-//! matching tokens are found in the bundle.
-
 mod palette;
 pub use palette::*;
 
-/// Sampled.
-pub const TITLE_BAR: u32 = 0x151826;
-/// Sampled: group, key and identity icon tiles.
+pub const TITLE_BAR: u32 = SIDEBAR;
 pub const TILE_BLUE: u32 = 0x0c4a79;
-/// Sampled: Debian host tile.
 pub const TILE_DEBIAN: u32 = 0xd70a53;
-/// Sampled: Ubuntu host tile.
 pub const TILE_UBUNTU: u32 = 0xe95420;
-/// Bundle: `--dark-grey-3`, dialog header.
-pub const DIALOG_HEADER: u32 = 0x282b3d;
-/// Bundle: `--dark-grey-5`, rows inside dialogs.
-pub const DIALOG_ROW: u32 = 0x3e4257;
+pub const DIALOG_HEADER: u32 = SURFACE;
+pub const DIALOG_ROW: u32 = INPUT;
+pub const CONNECTING_TEXT: u32 = 0xafcbb3;
+pub const WARM: u32 = 0x263442;
+pub const HOVER: u32 = 0x36404b;
+pub const RAIL: f32 = 64.;
+pub const HEADER: f32 = 48.;
 
-/// Sampled: title and cross of a terminal tab while it connects.
-pub const CONNECTING_TEXT: u32 = 0x3dbd6e;
-
-/// Window colours on a terminal tab: legacy paints the tab bar, tabs and side
-/// panel from the terminal theme instead of the app's own colours.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Chrome {
     pub bar: u32,

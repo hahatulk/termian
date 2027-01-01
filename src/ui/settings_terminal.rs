@@ -6,7 +6,8 @@
 use termian_native::language::text as tr;
 use std::borrow::Cow;
 
-use gpui::{div, prelude::*, px, rgb, rgba, svg, AnyElement, App, Bounds, Context, Div, Element, ElementId, FontWeight, GlobalElementId, InspectorElementId, LayoutId, Pixels, SharedString, Stateful, Window};
+use crate::ui::appearance::rgb;
+use gpui::{div, prelude::*, px, rgba, svg, AnyElement, App, Bounds, Context, Div, Element, ElementId, FontWeight, GlobalElementId, InspectorElementId, LayoutId, Pixels, SharedString, Stateful, Window};
 use termian_native::terminal_settings::{self as ts, TerminalSettings, EMULATION_TYPES, FONT_FAMILIES, HIGHLIGHT_GROUPS, MAX_FONT_SIZE, MIN_FONT_SIZE};
 use termian_native::theme;
 
@@ -79,11 +80,11 @@ impl Shell {
     }
 }
 
-fn heading(text: &str) -> Div {
+pub(super) fn heading(text: &str) -> Div {
     div().text_size(px(14.)).font_weight(FontWeight::BOLD).line_height(px(24.)).text_color(rgb(theme::TEXT)).child(text.to_owned())
 }
 
-fn label(text: &str) -> Div {
+pub(super) fn label(text: &str) -> Div {
     div().text_size(px(12.)).font_weight(FontWeight::MEDIUM).text_color(rgb(theme::TEXT)).child(text.to_owned())
 }
 
@@ -134,8 +135,8 @@ impl Element for Switch {
             .p(px(2.))
             .rounded_full()
             .flex()
-            .bg(rgb(0x4a4e66).blend(accent))
-            .child(div().size(px(16.)).ml(px(t * 16.)).rounded_full().bg(rgb(0xffffff)))
+            .bg(rgb(theme::HOVER).blend(accent))
+            .child(div().size(px(16.)).ml(px(t * 16.)).rounded_full().bg(rgb(if self.0 { theme::ON_ACCENT } else { theme::TEXT_MUTED })))
             .into_any_element();
         (element.request_layout(window, cx), element)
     }
@@ -168,7 +169,7 @@ impl Element for Switch {
 
 /// `SettingsSwitch`: the label on the left, the switch on the right.
 pub(super) fn switch(id: &str, text: &str, on: bool) -> Stateful<Div> {
-    div().id(SharedString::from(id.to_owned())).mt(px(15.)).flex().items_center().justify_between().gap(px(10.)).rounded_md().icon_feedback().child(label(text)).child(toggle(on))
+    div().id(SharedString::from(id.to_owned())).mt(px(15.)).flex().items_center().justify_between().gap(px(10.)).mx(px(-6.)).px(px(5.)).rounded(px(8.)).icon_feedback().child(label(text)).child(toggle(on))
 }
 
 /// A value with a drop-down arrow, like the legacy `FiltersButton`.
@@ -218,20 +219,20 @@ impl SettingsWindow {
         self.shell.read(cx).vault.terminal.clone()
     }
 
-    fn change(&self, cx: &mut Context<Self>, change: impl FnOnce(&mut TerminalSettings) + 'static) {
+    pub(super) fn change(&self, cx: &mut Context<Self>, change: impl FnOnce(&mut TerminalSettings) + 'static) {
         self.shell.update(cx, |shell, cx| shell.update_terminal(change, cx));
     }
 
     /// A text field; `shown` is what it holds when not being typed into.
-    fn text_field(&self, field: Field, id: &str, shown: String, suffix: Option<String>, width: Option<f32>, cx: &mut Context<Self>) -> Stateful<Div> {
+    pub(super) fn text_field(&self, field: Field, id: &str, shown: String, suffix: Option<String>, width: Option<f32>, cx: &mut Context<Self>) -> Stateful<Div> {
         let typing = self.editing.as_ref().filter(|(f, _)| *f == field).map(|(_, text)| text.clone());
         let focused = typing.is_some();
         let text = typing.unwrap_or(shown.clone());
         let key = ("settings", &field);
         let input = div()
             .id(SharedString::from(id.to_owned()))
-            .h(px(36.)).px(px(10.)).flex().items_center().rounded(px(6.)).border_1()
-            .border_color(rgb(if focused { theme::ACCENT } else { 0x4a4e66 }))
+            .h(px(38.)).px(px(10.)).flex().items_center().rounded(px(14.)).border_1()
+            .border_color(rgb(if focused { theme::ACCENT } else { theme::HOVER }))
             .bg(rgb(theme::INPUT)).text_size(px(14.)).text_color(rgb(theme::TEXT))
             .when_some(width, |d, w| d.w(px(w)).justify_center())
             .when(width.is_none(), |d| d.w_full())
@@ -279,6 +280,18 @@ impl SettingsWindow {
 
     pub(super) fn commit_terminal_field(&mut self, field: Field, text: &str, cx: &mut Context<Self>) {
         match field {
+            Field::Color(i) => {
+                let hex = text.trim().trim_start_matches('#');
+                let color = super::appearance::parse_color(hex);
+                if hex.is_empty() || color.is_some() {
+                    self.change(cx, move |t| t.appearance.colors[i] = color);
+                }
+            }
+            Field::Adjustment(control) => {
+                if let Ok(value) = text.trim().parse::<u16>() {
+                    self.change(cx, move |t| control.set(t, value));
+                }
+            }
             Field::Scrollback => {
                 let digits: String = text.trim().trim_start_matches('-').chars().filter(char::is_ascii_digit).collect();
                 let value = digits.parse::<u64>().unwrap_or(0);
@@ -307,7 +320,7 @@ impl SettingsWindow {
         cx.notify();
     }
 
-    fn switch_row(&self, id: &str, text: &str, on: bool, set: fn(&mut TerminalSettings, bool), cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn switch_row(&self, id: &str, text: &str, on: bool, set: fn(&mut TerminalSettings, bool), cx: &mut Context<Self>) -> AnyElement {
         switch(id, text, on).on_click(cx.listener(move |settings, _, _, cx| settings.change(cx, move |t| set(t, !on)))).into_any_element()
     }
 
@@ -403,15 +416,14 @@ impl SettingsWindow {
         // As in legacy: the family in a full-width field, no label.
         let mut font = vec![div()
             .id("term-font")
-            .h(px(32.))
+            .h(px(40.))
             .px(px(12.))
             .flex()
             .items_center()
             .justify_between()
-            .rounded(px(4.))
-            .border_1()
-            .border_color(rgba(0xffffff33))
-            .icon_feedback()
+            .rounded(px(14.))
+            .bg(rgb(theme::INPUT))
+            .surface_feedback(theme::INPUT)
             .text_size(px(13.))
             .text_color(rgb(theme::TEXT))
             .child(t.font_family.clone())
@@ -447,7 +459,7 @@ impl SettingsWindow {
                 .font_weight(FontWeight::BOLD)
                 .text_color(rgb(theme::TEXT))
                 .when(disabled, |d| d.opacity(0.4))
-                .when(!disabled, |d| d.icon_feedback())
+                .when(!disabled, |d| d.surface_feedback(theme::DIALOG_ROW))
                 .child(text.to_owned())
         };
         font.push(
@@ -478,6 +490,8 @@ impl SettingsWindow {
                 .into_any_element(),
         );
 
+        font.push(self.adjustment(super::appearance::Adjustment::LineHeight, &t, cx));
+
         // Terminal theme
         let current = t.theme().name.clone();
         let themes = ts::themes().iter().map(|theme| {
@@ -497,12 +511,12 @@ impl SettingsWindow {
                         .h(px(54.))
                         .px(px(10.))
                         .rounded(px(6.))
-                        .bg(rgb(theme.background))
+                        .bg(gpui::rgb(theme.background))
                         .flex()
                         .flex_col()
                         .justify_center()
                         .gap(px(6.))
-                        .child(div().text_size(px(12.)).text_color(rgb(theme.foreground)).truncate().child(name.clone()))
+                        .child(div().text_size(px(12.)).text_color(gpui::rgb(theme.foreground)).truncate().child(name.clone()))
                         .child(div().flex().gap(px(3.)).children(theme.swatches().map(|color| div().size(px(8.)).rounded_full().bg(rgb(color))))),
                 )
                 .on_click(cx.listener(move |settings, _, _, cx| {
@@ -522,7 +536,7 @@ impl SettingsWindow {
             .flex()
             .items_center()
             .justify_between()
-            .rounded_md().icon_feedback()
+            .mx(px(-6.)).px(px(5.)).rounded(px(8.)).icon_feedback()
             .child(heading(tr("Keyword highlighting")))
             .child(toggle(t.keyword_highlighting))
             .on_click({
@@ -589,13 +603,13 @@ impl SettingsWindow {
             heading(tr("Local Terminal Path")).into_any_element(),
             div()
                 .id("term-shell")
-                .icon_feedback()
-                .mt(px(20.))
+                .mt(px(12.))
                 .pb(px(4.))
                 .flex()
                 .justify_between()
                 .border_b_1()
-                .border_color(rgb(0x4a4e66))
+                .border_color(rgb(theme::HOVER))
+                .icon_feedback()
                 .child(div().text_size(px(14.)).text_color(rgb(theme::TEXT)).truncate().child(selected_shell.clone()))
                 .child(arrow(shell_open))
                 .on_click(cx.listener(|settings, _, _, cx| settings.toggle_menu(Menu::Shell, cx)))
@@ -665,7 +679,7 @@ impl SettingsWindow {
                 .flex()
                 .items_center()
                 .justify_between()
-                .rounded_md().icon_feedback()
+                .mx(px(-6.)).px(px(5.)).rounded(px(8.)).icon_feedback()
                 .child(label(tr("Post-Quantum Key Exchange")))
                 .child(toggle(t.pqc_kex))
                 .on_click({
@@ -676,7 +690,7 @@ impl SettingsWindow {
             body_text(tr("Turn off if you're experiencing issues with legacy devices")).into_any_element(),
         ];
 
-        [section(general), section(font), section(theme_section), section(keywords), section(detect), section(shells), section(keepalive), section(scrollback), section(pqc).mb(px(60.))]
+        [self.appearance(&t, cx), section(general), section(font), section(theme_section), section(keywords), section(detect), section(shells), section(keepalive), section(scrollback), section(pqc).mb(px(16.))]
             .into_iter()
             .map(IntoElement::into_any_element)
             .collect()

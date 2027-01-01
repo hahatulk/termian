@@ -6,6 +6,7 @@
 use std::path::Path;
 
 use crate::store::CloudBackups;
+use crate::language::{self, text as tr, Language};
 
 use crate::cloud::{self, Condition};
 use crate::portable::{self, VaultDevice};
@@ -69,7 +70,7 @@ pub struct ChangeCategory {
 impl ChangeGroup {
     /// `Изменено · 2 записи`.
     pub fn title(&self) -> String {
-        format!("{} · {}", self.action, count_label(self.total))
+        format!("{} · {}", tr(self.action), count_label(self.total))
     }
 }
 
@@ -88,13 +89,23 @@ fn plural(n: usize) -> usize {
 }
 
 pub fn count_label(n: usize) -> String {
-    format!("{n} {}", ["запись", "записи", "записей"][plural(n)])
+    if language::current() == Language::Russian {
+        format!("{n} {}", ["запись", "записи", "записей"][plural(n)])
+    } else {
+        ui_format!("Records: {}", "Записей: {}", n)
+    }
 }
 
 /// `5 записей · 2 группы`, the legacy overview line.
 pub fn overview(groups: &[ChangeGroup]) -> String {
     let total: usize = groups.iter().map(|g| g.total).sum();
-    format!("{} · {} {}", count_label(total), groups.len(), ["группа", "группы", "групп"][plural(groups.len())])
+    let count = groups.len();
+    let label = if language::current() == Language::Russian {
+        format!("{count} {}", ["группа", "группы", "групп"][plural(count)])
+    } else {
+        ui_format!("Groups: {}", "Групп: {}", count)
+    };
+    format!("{} · {label}", count_label(total))
 }
 
 fn collection_label(kind: &str, n: usize) -> &'static str {
@@ -113,7 +124,15 @@ fn collection_label(kind: &str, n: usize) -> &'static str {
         "settings" => ["Настройки", "Настройки", "Настройки"],
         _ => ["Запись", "Записи", "Записей"],
     };
-    forms[plural(n)]
+    if language::current() == Language::Russian {
+        forms[plural(n)]
+    } else {
+        tr(match kind {
+            "identities" => "Identity",
+            "sshKeys" => "SSH key",
+            _ => forms[0],
+        })
+    }
 }
 
 fn group(items: impl IntoIterator<Item = (&'static str, &'static str, String, String, String)>) -> Vec<ChangeGroup> {
@@ -128,8 +147,8 @@ fn group(items: impl IntoIterator<Item = (&'static str, &'static str, String, St
         };
         let (group, kinds) = &mut groups[index];
         group.total += 1;
-        let label = if label.is_empty() { "ранее сохранённая запись".to_owned() } else { label };
-        let detail = detail.trim().trim_start_matches('(').trim_end_matches(')').to_owned();
+        let label = if label.is_empty() { tr("Previously saved record").to_owned() } else { label };
+        let detail = tr(detail.trim().trim_start_matches('(').trim_end_matches(')')).to_owned();
         match kinds.iter_mut().find(|(k, _)| *k == kind) {
             Some((_, records)) => records.push((label, detail)),
             None => kinds.push((kind, vec![(label, detail)])),
@@ -181,7 +200,7 @@ impl Preview {
 /// server lockout (legacy `isCredentialError`).
 pub fn is_credential_error(message: &str) -> bool {
     let message = message.to_lowercase();
-    ["токен доступа", "отклонил авторизацию", "неверных попыток авторизации", "неверный пароль шифрования", "неверных паролей"].iter().any(|p| message.contains(p))
+    ["http 401", "http 403", "http 429", "токен доступа", "отклонил авторизацию", "неверных попыток авторизации", "неверный пароль шифрования", "неверных паролей"].iter().any(|p| message.contains(p))
 }
 
 /// The sync state behind the header buttons.
@@ -373,16 +392,16 @@ pub fn prepare_logs(vault: &mut Vault, logs_dir: &Path, active: &std::collection
         Ok(outcome) => {
             crate::log_backup::prepare_catalog(vault, &outcome.ready, active);
             if outcome.pending_snapshot {
-                Some("Журналы будут отправлены при следующей синхронизации после создания снимка.".into())
+                Some(tr("Logs will be uploaded on the next sync after the snapshot is created.").into())
             } else if outcome.unsupported {
-                Some("Сервер не поддерживает отправку логов.".into())
+                Some(tr("The server does not support log uploads.").into())
             } else if outcome.skipped > 0 {
-                Some(format!("Логов больше 34 МиБ пропущено: {}", outcome.skipped))
+                Some(ui_format!("Logs over 34 MiB skipped: {}", "Пропущено журналов больше 34 МиБ: {}", outcome.skipped))
             } else {
                 None
             }
         }
-        Err(error) => Some(format!("Не удалось отправить логи: {}", config.redact(&error))),
+        Err(error) => Some(ui_format!("Could not upload logs: {}", "Не удалось отправить журналы: {}", tr(&config.redact(&error)))),
     }
 }
 
@@ -405,15 +424,19 @@ pub fn sync(vault: &mut Vault, backups: &CloudBackups) -> Result<String, String>
                 vault.sync_state = outcome.state;
                 let mut parts = Vec::new();
                 if outcome.from_local > 0 {
-                    parts.push(format!("отправлено изменений: {}", outcome.from_local));
+                    parts.push(ui_format!("Changes sent: {}", "Отправлено изменений: {}", outcome.from_local));
                 }
                 if outcome.from_remote > 0 {
-                    parts.push(format!("получено изменений: {}", outcome.from_remote));
+                    parts.push(ui_format!("Changes received: {}", "Получено изменений: {}", outcome.from_remote));
                 }
                 if outcome.resolved_conflicts > 0 {
-                    parts.push(format!("разрешено конфликтов: {}", outcome.resolved_conflicts));
+                    parts.push(ui_format!("Conflicts resolved: {}", "Разрешено конфликтов: {}", outcome.resolved_conflicts));
                 }
-                let text = if parts.is_empty() { "Данные уже синхронизированы".to_owned() } else { format!("Синхронизировано: {}", parts.join(", ")) };
+                let text = if parts.is_empty() {
+                    tr("Data is already in sync").to_owned()
+                } else {
+                    format!("{} · {}", tr("Sync complete"), parts.join(" · "))
+                };
                 return Ok(text);
             }
             Err(error) if attempt < 2 && error.contains(cloud::REVISION_CHANGED) => attempt += 1,
@@ -442,7 +465,7 @@ pub fn upload_checked(vault: &mut Vault, preview: UploadPreview) -> Result<Strin
     }
     client.upload(&snapshot, preview.condition).map_err(|e| config.redact(&e))?;
     vault.sync_state = Some(sync::State { server: config.sync_key(), local: sync::digests_of(Some(&snapshot)), remote: sync::digests_of(Some(&snapshot)), ids });
-    Ok("Данные загружены".into())
+    Ok(tr("Data uploaded").into())
 }
 
 #[cfg(test)]
@@ -472,7 +495,7 @@ pub fn download_checked(vault: &mut Vault, backups: &CloudBackups, preview: Uplo
     let snapshot = sync::validate_snapshot(&remote.snapshot)?;
     backups.save(vault)?;
     import_download(vault, &snapshot, config.sync_key())?;
-    Ok("Данные загружены и применены".into())
+    Ok(tr("Data downloaded and applied").into())
 }
 
 pub fn fetch_new_vault(config: &cloud::CloudConfig) -> Result<Vault, String> {
@@ -601,7 +624,7 @@ mod tests {
         assert_eq!(*stored.lock().unwrap(), rotated);
         local.cloud = Some(next);
         let backups = tempfile::tempdir().unwrap();
-        assert_eq!(sync(&mut local, &test_backups(backups.path())).unwrap(), "Данные уже синхронизированы");
+        assert_eq!(sync(&mut local, &test_backups(backups.path())).unwrap(), "Data is already in sync");
     }
 
     #[test]
@@ -644,13 +667,13 @@ mod tests {
             device.hosts[0].username = Some("service".into());
             device.hosts[0].password = Some("host fixture".into());
         }
-        assert_eq!(sync(&mut a, &test_backups(backups.path())).unwrap(), "Синхронизировано: отправлено изменений: 3");
-        assert!(sync(&mut b, &test_backups(backups.path())).unwrap().contains("получено изменений: 3"));
+        assert_eq!(sync(&mut a, &test_backups(backups.path())).unwrap(), "Sync complete · Changes sent: 3");
+        assert!(sync(&mut b, &test_backups(backups.path())).unwrap().contains("Changes received: 3"));
         assert_eq!(labels(&b), ["db", "web"]);
         assert!(b.hosts.iter().all(|host| host.identity.is_none() && host.password.as_deref() == Some("host fixture")));
         assert_eq!(std::fs::read_dir(backups.path().join("self-cloud-backups/device")).unwrap().count(), 1, "a backup before the import");
         sync(&mut a, &test_backups(backups.path())).unwrap();
-        assert_eq!(sync(&mut a, &test_backups(backups.path())).unwrap(), "Данные уже синхронизированы");
+        assert_eq!(sync(&mut a, &test_backups(backups.path())).unwrap(), "Data is already in sync");
     }
 
     #[test]
@@ -742,7 +765,7 @@ mod tests {
         let Preview::Conflicts(conflicts) = preview(&b).unwrap() else { panic!("expected a conflict") };
         assert_eq!(conflicts[0].label, "web");
         assert_eq!(b.hosts[0].address, "b.lan");
-        assert!(sync(&mut b, &test_backups(backups.path())).unwrap().contains("разрешено конфликтов: 1"));
+        assert!(sync(&mut b, &test_backups(backups.path())).unwrap().contains("Conflicts resolved: 1"));
         assert_eq!(b.hosts[0].address, "a.lan");
     }
 
@@ -798,13 +821,13 @@ mod tests {
             change(false, "hosts", "new", "added"),
         ]);
         assert_eq!(groups.len(), 2);
-        assert_eq!((groups[0].direction, groups[0].title()), ("На устройстве", "Изменено · 3 записи".to_owned()));
-        assert_eq!(groups[0].categories[0].label, "Хоста");
-        assert_eq!(groups[0].categories[1].records[0].0, "ранее сохранённая запись");
-        assert_eq!((groups[1].direction, groups[1].categories[0].label), ("В облаке", "Хост"));
-        assert_eq!(overview(&groups), "4 записи · 2 группы");
-        assert_eq!(count_label(11), "11 записей");
-        assert_eq!(count_label(21), "21 запись");
+        assert_eq!((groups[0].direction, groups[0].title()), ("На устройстве", "Modified · Records: 3".to_owned()));
+        assert_eq!(groups[0].categories[0].label, "Host");
+        assert_eq!(groups[0].categories[1].records[0].0, "Previously saved record");
+        assert_eq!((groups[1].direction, groups[1].categories[0].label), ("В облаке", "Host"));
+        assert_eq!(overview(&groups), "Records: 4 · Groups: 2");
+        assert_eq!(count_label(11), "Records: 11");
+        assert_eq!(count_label(21), "Records: 21");
         let conflict = ConflictInfo { credentials_conflict: false, kind: "hosts".into(), label: "web".into(), detail: "(адрес)".into(), text: String::new() };
         let groups = group_conflicts(&[conflict]);
         assert_eq!((groups[0].direction, groups[0].action, groups[0].categories[0].records[0].1.as_str()), ("Обе стороны", "Конфликт", "адрес"));

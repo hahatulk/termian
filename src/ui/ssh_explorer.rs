@@ -1,11 +1,12 @@
 #[path = "ssh_explorer/actions.rs"]
 mod actions;
 use actions::{Command, Tools};
+use crate::ui::appearance::rgb;
 use gpui::{ExternalPaths, MouseButton};
 use std::collections::{HashMap, HashSet};
 
 use gpui::{
-    div, prelude::*, px, rgb, svg, AnyElement, Context, Div, Pixels, SharedString, Stateful,
+    div, prelude::*, px, svg, AnyElement, Context, Div, Pixels, SharedString, Stateful,
 };
 use termian_native::files::{self, Entry};
 use termian_native::language::text as tr;
@@ -202,6 +203,53 @@ impl TerminalView {
         cx.notify();
     }
 
+    fn dock_local(&mut self, path: std::path::PathBuf, cx: &mut Context<Self>) {
+        match files::list_local(&path.to_string_lossy()) {
+            Ok(entries) => {
+                self.local_entries = entries;
+                self.local_folder = Some(path)
+            }
+            Err(error) => self.explorer.error = Some(error),
+        }
+        cx.notify()
+    }
+    fn local_dock(&self, dir: &std::path::Path, cx: &mut Context<Self>) -> Div {
+        let parent = dir.parent().map(|p| p.to_owned());
+        div()
+            .h(gpui::relative(0.35))
+            .flex()
+            .flex_col()
+            .gap_1()
+            .child(div().id("local-up").truncate().cursor_pointer().child(format!("↑ {}", dir.display())).on_click(cx.listener(
+                move |v, _, _, cx| {
+                    if let Some(p) = &parent {
+                        v.dock_local(p.clone(), cx)
+                    }
+                },
+            )))
+            .child(div().id("local-files").flex_1().min_h_0().overflow_y_scroll().children(self.local_entries.iter().enumerate().map(
+                |(i, e)| {
+                    let path = dir.join(&e.name);
+                    let folder = e.is_dir;
+                    div()
+                        .id(("local-file", i))
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .py_1()
+                        .icon_feedback()
+                        .child(crate::ui::hosts::colored_icon(if folder { "folder" } else { "upload" }, 15.))
+                        .child(div().truncate().child(e.name.clone()))
+                        .on_click(cx.listener(move |v, _, _, cx| {
+                            if folder {
+                                v.dock_local(path.clone(), cx)
+                            } else if let Some(dest) = v.explorer.path.clone() {
+                                v.explorer_upload(std::slice::from_ref(&path), &dest, cx)
+                            }
+                        }))
+                },
+            )))
+    }
     pub(super) fn render_explorer(&self, width: Pixels, cx: &mut Context<Self>) -> Div {
         let chrome = self.chrome();
         let button = |id, image, label| button(id, image, label, chrome.text);
@@ -247,6 +295,11 @@ impl TerminalView {
                     .font_weight(gpui::FontWeight::SEMIBOLD)
                     .child(tr("SSH Explorer")),
             )
+            .child(button("dock-left",if self.dock_left{"arrow_right"}else{"arrow_left"},"Switch side")
+                .on_click(cx.listener(|v,_,_,cx|{v.dock_left=!v.dock_left;cx.notify()})))
+            .child(button("dock-local","local","Local files").on_click(cx.listener(|v,_,_,cx|{
+                if v.local_folder.take().is_none(){if let Some(home)=dirs::home_dir(){v.dock_local(home,cx)}}cx.notify()
+            })))
             .child(self.explorer_button(Command::Menu, "dots", cx))
             .child(button("ssh-explorer-refresh", "sync", "Refresh").on_click(
                 cx.listener(|view, _, _, cx| {
@@ -270,8 +323,8 @@ impl TerminalView {
                 .h(px(34.))
                 .px_1()
                 .gap_1()
-                .rounded_md()
-                .bg(rgb(chrome.input))
+                .rounded_full()
+                .bg(rgb(termian_native::theme::BACKGROUND))
                 .children(up)
                 .child(
                     div()
@@ -324,10 +377,9 @@ impl TerminalView {
             .gap_2()
             .text_sm()
             .text_color(rgb(chrome.text))
-            .border_r_1()
-            .border_color(rgb(chrome.divider))
-            .bg(rgb(chrome.panel))
-            .child(header)
+            .rounded(px(22.))
+            .bg(rgb(termian_native::theme::CONNECTING))
+            .child(header.rounded(px(16.)).bg(rgb(termian_native::theme::SURFACE)).p_1())
             .children(location)
             .child(self.explorer_toolbar(cx))
             .children(
@@ -337,6 +389,7 @@ impl TerminalView {
                     .map(|error| status(tr(error).to_owned())),
             )
             .child(tree)
+            .children(self.local_folder.as_deref().map(|dir| self.local_dock(dir, cx)))
             .child(self.explorer_footer(cx))
     }
 
@@ -399,9 +452,9 @@ impl TerminalView {
             .flex()
             .items_center()
             .gap_1()
-            .rounded_md()
-            .when(selected, |d| d.bg(rgb(chrome.tab_active)))
-            .icon_feedback()
+            .rounded(px(12.))
+            .when(selected, |d| d.bg(rgb(chrome.tab_active)).surface_feedback(chrome.tab_active))
+            .when(!selected, |d| d.icon_feedback())
             .child(
                 div()
                     .w(px(12.))
@@ -427,7 +480,7 @@ impl TerminalView {
                     .flex_1()
                     .min_w_0()
                     .truncate()
-                    .child(entry.name.clone()),
+                    .child(entry.link_target.as_ref().map_or_else(|| entry.name.clone(), |t| format!("{} → {t}", entry.name))),
             )
             .child(
                 div()
@@ -521,7 +574,7 @@ fn button(id: &'static str, image: &'static str, label: &'static str, color: u32
         .flex()
         .items_center()
         .justify_center()
-        .rounded_md()
+        .rounded(px(12.))
         .icon_feedback()
         .child(svg().path(icon(image)).size(px(16.)).text_color(rgb(color)))
         .tooltip(move |_, cx| cx.new(|_| Tooltip(tr(label).into())).into())

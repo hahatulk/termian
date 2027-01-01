@@ -147,7 +147,7 @@ impl Shell {
     fn close_active_tab(&mut self, cx: &mut Context<Self>) {
         let tab = self.tabs.active().clone();
         match tab.kind {
-            TabKind::Session { .. } => self.close_terminal_tab(tab.id),
+            TabKind::Session { .. }|TabKind::Desktop(_)|TabKind::Transfer(_) => self.close_terminal_tab(tab.id,cx),
             _ => self.tabs.close(tab.id),
         }
         cx.notify();
@@ -164,10 +164,11 @@ impl Shell {
         self.focus_active(window, cx);
     }
 
-    /// A terminal tab takes the keyboard; other tabs give it to the window.
     fn focus_active(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        match self.focused_view(self.tabs.active().id) {
+        let id = self.tabs.active().id;
+        match self.focused_view(id) {
             Some(view) => view.read(cx).focus(window),
+            None if self.desktops.contains_key(&id) => window.focus(&self.desktops[&id].focus),
             None => window.focus(&self.root_focus),
         }
         cx.notify();

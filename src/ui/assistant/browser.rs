@@ -1,6 +1,7 @@
-use super::{dialog, masked_question, tr, Field, Kind, Shell};
+use super::{icon_button, masked_question, menu_action, tr, Field, Shell};
+use crate::ui::appearance::rgb;
 use crate::ui::{pointer::PointerFeedback, sftp::entry_icon};
-use gpui::{div, prelude::*, px, rgb, Context, Div};
+use gpui::{div, prelude::*, px, Context, Div};
 use termian_native::{
     files::{self, Entry},
     theme,
@@ -50,17 +51,23 @@ impl Folder {
     pub(super) fn render(&self, chrome: theme::Chrome, cx: &Context<Shell>) -> Div {
         let id = self.id;
         let button =
-            |key: &str, label: &'static str, action: Action| {
-                dialog::button(key, tr(label), Kind::Regular, false).on_click(cx.listener(
-                    move |shell, _, window, cx| shell.folder_action(id, &action, window, cx),
-                ))
+            |key: &str, icon: &str, label: &'static str, action: Action| {
+                icon_button(key, icon, label).on_click(cx.listener(move |shell, _, window, cx| {
+                    shell.folder_action(id, &action, window, cx)
+                }))
             };
         let mut nav = div().flex().flex_wrap().gap_1();
         if let Some(parent) = files::parent(&self.path) {
-            nav = nav.child(button("folder-up", "Parent folder", Action::Open(parent)));
+            nav = nav.child(button(
+                "folder-up",
+                "arrow_up",
+                "Parent folder",
+                Action::Open(parent),
+            ));
         }
         nav = nav.child(button(
             "folder-refresh",
+            "chat_refresh",
             "Refresh",
             Action::Open(self.path.clone()),
         ));
@@ -72,7 +79,8 @@ impl Folder {
             .flex()
             .flex_col()
             .max_h(px(210.))
-            .p(px(2.)).overflow_y_scroll();
+            .p(px(2.))
+            .overflow_y_scroll();
         if self.entries.is_empty() {
             rows = rows.child(div().p_2().text_xs().child(tr("Folder is empty")));
         }
@@ -91,7 +99,7 @@ impl Folder {
                     .items_center()
                     .gap_2()
                     .p_1()
-                    .rounded_md()
+                    .rounded(px(8.))
                     .surface_feedback(chrome.input)
                     .child(entry_icon(entry))
                     .child(div().flex_1().min_w_0().child(entry.name.clone()))
@@ -112,6 +120,7 @@ impl Folder {
         if self.page > 0 {
             pages = pages.child(button(
                 "folder-prev",
+                "chat_back",
                 "Previous page",
                 Action::Page(self.page - 1),
             ));
@@ -119,6 +128,7 @@ impl Folder {
         if (self.page + 1) * PAGE < self.entries.len() {
             pages = pages.child(button(
                 "folder-next",
+                "chat_forward",
                 "Next page",
                 Action::Page(self.page + 1),
             ));
@@ -128,7 +138,7 @@ impl Folder {
             .flex()
             .flex_col()
             .gap_1()
-            .rounded_md()
+            .rounded(px(12.))
             .p_2()
             .bg(rgb(chrome.input))
             .child(div().text_xs().child(format!(
@@ -140,11 +150,13 @@ impl Folder {
             .child(nav)
             .child(rows)
             .child(pages)
-            .child(button(
-                "folder-names",
-                "Add this page to message",
-                Action::AddNames,
-            ))
+            .child(
+                menu_action("folder-names", "chat_attach", "Add this page to message").on_click(
+                    cx.listener(move |shell, _, window, cx| {
+                        shell.folder_action(id, &Action::AddNames, window, cx)
+                    }),
+                ),
+            )
     }
 }
 
@@ -165,6 +177,7 @@ impl Shell {
         let id = Uuid::new_v4();
         view.update(cx, |v, _| {
             v.assistant.chat.files_open = true;
+            v.assistant.field = Field::RemotePath;
             v.assistant.reading = Some(id);
             v.assistant.chat.error = None;
         });
@@ -188,7 +201,7 @@ impl Shell {
                                 entries,
                                 page: 0,
                             });
-                            a.chat.scroll.scroll_to_bottom();
+                            a.chat.files_scroll.set_offset(Default::default());
                         }
                         Err(e) => a.chat.error = Some(e),
                     }
@@ -239,8 +252,7 @@ impl Shell {
                     a.chat.question.push_str(&masked_question(&names, &a.token));
                     a.field = Field::Question;
                     a.chat.files_open = false;
-                    a.chat.preview = true;
-                    a.chat.scroll.scroll_to_bottom();
+                    a.chat.follow_latest();
                 });
                 window.focus(&self.panel_focus);
             }

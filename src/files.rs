@@ -8,6 +8,7 @@ pub struct Entry {
     pub name: String,
     pub is_dir: bool,
     pub is_link: bool,
+    pub link_target: Option<String>,
     pub size: u64,
     /// Seconds since the Unix epoch.
     pub modified: Option<i64>,
@@ -360,6 +361,7 @@ pub fn list_local(path: &str) -> Result<Vec<Entry>, String> {
                 name: item.file_name().to_string_lossy().into_owned(),
                 is_dir: meta.is_dir(),
                 is_link: link,
+                link_target: if link { std::fs::read_link(item.path()).ok().map(|p| p.to_string_lossy().into_owned()) } else { None },
                 size: meta.len(),
                 modified: meta
                     .modified()
@@ -419,7 +421,7 @@ mod tests {
     use super::*;
 
     fn entry(name: &str, is_dir: bool, size: u64, modified: i64) -> Entry {
-        Entry { name: name.into(), is_dir, is_link: false, size, modified: Some(modified), mode: None, owner: None }
+        Entry { name: name.into(), is_dir, is_link: false, link_target: None, size, modified: Some(modified), mode: None, owner: None }
     }
 
     fn names(panel: &Panel) -> Vec<&str> {
@@ -580,4 +582,17 @@ mod tests {
         assert!(entries[1].is_dir);
         assert!(list_local("/nonexistent/termian").is_err());
     }
+}
+
+pub fn sensitive(name: &str) -> bool {
+    let name = name.to_ascii_lowercase();
+    name == ".ssh"
+        || name == ".gnupg"
+        || name == ".aws"
+        || name.starts_with(".env")
+        || name.contains("secret")
+        || name.contains("credentials")
+        || name.contains("password")
+        || name.starts_with("id_") && !name.ends_with(".pub")
+        || [".pem", ".key", ".ppk", ".p12", ".pfx", ".kdbx", ".jks", ".keystore", ".netrc", ".npmrc"].iter().any(|s| name.ends_with(s))
 }

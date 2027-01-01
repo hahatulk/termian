@@ -49,7 +49,7 @@ final class MobileThemes {
             LinearLayout sample = app.column();
             sample.setGravity(Gravity.CENTER);
             sample.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
-            sample.setBackground(app.style.shape(0xff000000 | theme.optInt("background"), 6));
+            sample.setBackground(app.style.shape(0xff000000 | theme.optInt("background"), 16));
             TextView prompt = app.style.text("Aa", 13, 0xff000000 | theme.optInt("foreground"), 500);
             prompt.setTypeface(Typeface.MONOSPACE);
             sample.addView(prompt);

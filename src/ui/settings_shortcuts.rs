@@ -5,7 +5,8 @@
 //! pane rows take modifiers only. Editing a preset makes «<name> copy».
 
 use termian_native::language::text as tr;
-use gpui::{div, prelude::*, px, rgb, rgba, AnyElement, Context, Div, FontWeight, Keystroke, ModifiersChangedEvent, SharedString, Window};
+use crate::ui::appearance::rgb;
+use gpui::{div, prelude::*, px, rgba, AnyElement, Context, Div, FontWeight, Keystroke, ModifiersChangedEvent, SharedString, Window};
 use termian_native::shortcuts::{self, ShortcutSettings, ACTIONS};
 use termian_native::theme;
 
@@ -44,7 +45,7 @@ fn caps(shortcut: &str) -> Div {
             .items_center()
             .justify_center()
             .rounded(px(4.))
-            .bg(rgb(0x41455c))
+            .bg(rgb(theme::INPUT))
             .text_size(px(if word { 8. } else { 13. }))
             .font_weight(FontWeight::MEDIUM)
             .text_color(rgb(theme::TEXT_MUTED))
@@ -143,11 +144,11 @@ impl SettingsWindow {
         div()
             .id(SharedString::from(format!("shortcut-{kind}")))
             .h(px(40.))
-            .px(px(20.))
+            .px(px(12.))
             .flex()
             .items_center()
             .when(editing, |d| d.bg(rgb(theme::SURFACE_ACTIVE)))
-            .when(!editing, |d| d.hover(|s| s.bg(rgb(theme::SURFACE))))
+            .when(!editing, |d| d.hover(super::pointer::hover))
             .cursor_pointer()
             .child(
                 div()
@@ -183,7 +184,7 @@ impl SettingsWindow {
             .min_w(px(160.))
             .pb(px(4.))
             .border_b_1()
-            .border_color(rgb(if typing.is_some() { theme::ACCENT } else { 0x4a4e66 }))
+            .border_color(rgb(if typing.is_some() { theme::ACCENT } else { theme::HOVER }))
             .flex()
             .items_center()
             .text_size(px(16.))
@@ -211,7 +212,7 @@ impl SettingsWindow {
             .items_center()
             .justify_center()
             .rounded(px(6.))
-            .hover(|s| s.bg(rgb(theme::SURFACE)))
+            .hover(super::pointer::hover)
             .child(super::settings_terminal::arrow(menu_open))
             .on_click(cx.listener(|settings, _, _, cx| {
                 settings.commit_edit(cx);
@@ -239,7 +240,7 @@ impl SettingsWindow {
                     .text_size(px(14.))
                     .text_color(rgb(theme::TEXT))
                     .cursor_pointer()
-                    .hover(|s| s.bg(rgba(0xffffff14)))
+                    .hover(super::pointer::hover)
                     .child(if choice == "Disabled" { tr("Disabled").to_owned() } else { choice.clone() })
                     .child(
                         div()
@@ -293,7 +294,7 @@ impl SettingsWindow {
                                 settings.remove_scheme = None;
                                 cx.notify();
                             })))
-                            .child(action_button("shortcut-remove-confirm", tr("Remove"), false, false).bg(rgb(theme::ERROR)).border_color(rgb(theme::ERROR)).on_click(cx.listener(
+                            .child(super::dialog::button("shortcut-remove-confirm", tr("Remove"), super::dialog::Kind::Error, false).on_click(cx.listener(
                                 move |settings, _, _, cx| {
                                     settings.remove_scheme = None;
                                     let scheme = scheme.clone();
@@ -305,13 +306,13 @@ impl SettingsWindow {
             );
         }
 
-        let mut out = vec![div().px(px(20.)).pt(px(30.)).children(header).into_any_element()];
+        let mut out = vec![div().px(px(12.)).pt(px(10.)).children(header).into_any_element()];
         let Some((_, scheme)) = current else { return out };
 
         out.push(
             div()
                 .mt(px(15.))
-                .px(px(20.))
+                .px(px(12.))
                 .h(px(36.))
                 .flex()
                 .items_center()

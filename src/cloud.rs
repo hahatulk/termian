@@ -3,6 +3,7 @@
 //! password, in the same envelope as the legacy client (legacy/src/rust/native.rs):
 //! scrypt (N=16384, r=8, p=1) → AES-256-GCM, JSON `{version, salt, iv, tag, ciphertext}`.
 
+use crate::language::text as tr;
 use std::io::Read;
 use std::time::Duration;
 
@@ -262,17 +263,28 @@ pub enum Condition {
 }
 
 fn status_error(context: &str, code: u16, retry_after: Option<&str>) -> String {
-    match code {
-        401 | 403 => format!("{context}: сервер отклонил авторизацию (HTTP {code}). Проверьте токен и логин/пароль Basic auth в настройках своего облака"),
+    let context = tr(context);
+    let detail = match code {
+        401 | 403 => ui_format!(
+            "Authentication failed (HTTP {}). Check your token and Basic auth credentials in cloud settings.",
+            "Ошибка авторизации (HTTP {}). Проверьте токен, логин и пароль Basic auth в настройках облака.", code
+        ),
         429 => {
-            let wait = retry_after
-                .and_then(|value| value.trim().parse::<u64>().ok())
-                .map(|s| if s < 90 { format!(" Повторите через {s} с") } else { format!(" Повторите через {} мин", s.div_ceil(60)) })
-                .unwrap_or_default();
-            format!("{context}: слишком много неверных попыток авторизации, сервер временно заблокировал доступ.{wait}")
+            let mut message = tr("Too many failed sign-ins. Access is temporarily blocked (HTTP 429).").to_owned();
+            if let Some(seconds) = retry_after.and_then(|value| value.trim().parse::<u64>().ok()) {
+                let wait = if seconds < 90 {
+                    ui_format!("Retry in {} s.", "Повторите через {} с.", seconds)
+                } else {
+                    ui_format!("Retry in {} min.", "Повторите через {} мин.", seconds.div_ceil(60))
+                };
+                message.push(' ');
+                message.push_str(&wait);
+            }
+            message
         }
-        _ => format!("{context}: HTTP {code}"),
-    }
+        _ => format!("HTTP {code}"),
+    };
+    format!("{context}: {detail}")
 }
 
 fn strong_etag(response: &ureq::Response) -> Option<String> {
@@ -374,12 +386,12 @@ impl Cloud {
         match self.request_to("DELETE", &endpoint).call() {
             Ok(response) if (200..300).contains(&response.status()) => {
                 let result = counts(response)?;
-                if result.failed != 0 { return Err(format!("Удалено: {}. Ошибок: {}.", result.removed, result.failed)); }
+                if result.failed != 0 { return Err(ui_format!("Deleted: {}. Errors: {}.", "Удалено: {}. Ошибок: {}.", result.removed, result.failed)); }
                 Ok(LogsRemoved::Removed(result.removed))
             }
             Err(ureq::Error::Status(404 | 405, _)) => Ok(LogsRemoved::Unsupported),
             Err(ureq::Error::Status(500, response)) => match counts(response) {
-                Ok(result) => Err(format!("Удалено: {}. Ошибок: {}.", result.removed, result.failed)),
+                Ok(result) => Err(ui_format!("Deleted: {}. Errors: {}.", "Удалено: {}. Ошибок: {}.", result.removed, result.failed)),
                 Err(_) => Err("Сервер не смог очистить журналы.".into()),
             },
             Ok(response) => Err(status_error("Очистка логов в облаке", response.status(), None)),
@@ -586,7 +598,7 @@ pub(crate) mod tests {
         assert_eq!(cloud.delete_logs(0).unwrap(), LogsRemoved::Removed(0));
         assert!(stored.lock().unwrap().is_none(), "the snapshot is untouched");
         let wrong = CloudConfig { token: "other".into(), ..config(&url) }.validate().unwrap();
-        assert!(wrong.delete_logs(0).unwrap_err().contains("отклонил авторизацию"));
+        assert!(wrong.delete_logs(0).unwrap_err().contains("HTTP 401"));
     }
 
     #[test]
@@ -615,7 +627,7 @@ pub(crate) mod tests {
     fn a_wrong_token_or_password_is_reported() {
         let (url, _) = server();
         let wrong_token = CloudConfig { token: "other".into(), ..config(&url) }.validate().unwrap();
-        assert!(wrong_token.fetch().unwrap_err().contains("сервер отклонил авторизацию (HTTP 401)"));
+        assert!(wrong_token.fetch().unwrap_err().contains("Authentication failed (HTTP 401)"));
         let cloud = config(&url).validate().unwrap();
         cloud.upload(&serde_json::json!({}), Condition::Any).unwrap();
         let wrong_password = CloudConfig { passphrase: "another long passphrase".into(), ..config(&url) }.validate().unwrap();

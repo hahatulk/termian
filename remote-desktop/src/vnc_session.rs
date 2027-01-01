@@ -1,7 +1,7 @@
 use crate::{
     clipboard::Content,
     profile::{Profile, VncTransport},
-    viewer::{Input, Output},
+    viewer::{Input, Output, PasteQueue},
 };
 use anyhow::{bail, ensure, Context, Result};
 use eframe::egui::{Color32, ColorImage};
@@ -178,6 +178,27 @@ async fn client(
         .finish()?)
 }
 
+async fn type_text(vnc: &VncClient, text: &str) -> Result<()> {
+    let mut chars = text.chars().peekable();
+    while let Some(ch) = chars.next() {
+        let symbol = match ch {
+            '\r' => {
+                chars.next_if_eq(&'\n');
+                0xff0d
+            }
+            '\n' => 0xff0d,
+            '\t' => 0xff09,
+            ch if ch.is_control() => continue,
+            ch if u32::from(ch) <= 255 => u32::from(ch),
+            ch => 0x01000000 | u32::from(ch),
+        };
+        for down in [true, false] {
+            vnc.input(X11Event::KeyEvent((symbol, down).into())).await?;
+        }
+    }
+    Ok(())
+}
+
 pub async fn run(
     p: Profile,
     password: Zeroizing<String>,
@@ -214,6 +235,7 @@ pub async fn run(
     let mut image = ColorImage::new([1, 1], Color32::BLACK);
     let mut buttons = 0u8;
     let mut dirty = false;
+    let mut paste = PasteQueue::default();
     let mut tick = interval(Duration::from_millis(33));
     tick.set_missed_tick_behavior(MissedTickBehavior::Skip);
     loop {
@@ -240,6 +262,9 @@ pub async fn run(
                 _=>{}
             },
             _=tick.tick()=>{
+                if let Some(key) = paste.next_key() {
+                    type_text(&vnc, key).await?;
+                }
                 if dirty{out.frame(image.clone());dirty=false;}
                 vnc.input(X11Event::Refresh).await?;
             }
@@ -253,10 +278,8 @@ pub async fn run(
                     }
                     Some(Input::Key{symbol,down,..}) if symbol!=0=>vnc.input(X11Event::KeyEvent((symbol,down).into())).await?,
                     Some(Input::Clipboard(Content::Text(s))) if p.clipboard=>vnc.input(X11Event::CopyText(s)).await?,
-                    Some(Input::Text(s))=>for ch in s.chars(){
-                        let sym=if u32::from(ch)<=255{ch as u32}else{0x01000000|ch as u32};
-                        for down in [true,false]{vnc.input(X11Event::KeyEvent((sym,down).into())).await?;}
-                    }
+                    Some(Input::Text(s))=>type_text(&vnc,&s).await?,
+                    Some(Input::PasteText(s))=>paste.push(s),
                     _=>{}
                 }
             }

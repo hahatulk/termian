@@ -5,8 +5,9 @@
 use termian_native::language::text as tr;
 use std::time::{Duration, Instant};
 
+use crate::ui::appearance::rgb;
 use gpui::{
-    div, percentage, prelude::*, px, rgb, svg, Animation, AnimationExt, AnyElement, Context, Div, FocusHandle, KeyDownEvent, SharedString, Stateful,
+    div, percentage, prelude::*, px, svg, Animation, AnimationExt, AnyElement, Context, Div, FocusHandle, KeyDownEvent, SharedString, Stateful,
     Transformation, Window,
 };
 use termian_native::login::{Answer, HostKeyDecision, IdentityChoice, LoginProgress, LoginState, LoginUi, ProgressFrame, Question};
@@ -18,10 +19,9 @@ use super::dialog::{self, Kind};
 use super::hosts::os_tile;
 use super::pointer::PointerFeedback;
 
-/// Blue of the progress bar in the legacy screen.
-const PROGRESS: u32 = 0x3d8af7;
+const PROGRESS: u32 = theme::ACCENT;
 /// Red of a failed connection: bar, points and the log heading.
-const FAILED: u32 = 0xe5484d;
+const FAILED: u32 = theme::ERROR;
 const WIDTH: f32 = 384.;
 /// Diameter of a progress point.
 const STEP: f32 = 24.;
@@ -31,6 +31,7 @@ pub struct LoginTarget<'a> {
     /// `SSH 192.168.1.180:22`
     pub subtitle: String,
     pub os: Option<&'a str>,
+    pub flag: Option<u8>,
     /// Offered on the Username question; empty hides the list.
     pub identities: &'a [IdentityChoice],
 }
@@ -60,11 +61,11 @@ fn button(id: &str, label: &str, primary: bool, enabled: bool) -> Stateful<Div> 
     div()
         .id(SharedString::from(id.to_owned()))
         .px_4()
-        .h(px(36.))
+        .h(px(40.))
         .flex()
         .items_center()
         .justify_center()
-        .rounded_md()
+        .rounded_full()
         .font_weight(gpui::FontWeight::SEMIBOLD)
         .text_color(rgb(if primary { theme::ON_ACCENT } else { theme::TEXT }))
         .bg(rgb(background))
@@ -81,7 +82,7 @@ fn step(name: &str, color: u32) -> Div {
         .items_center()
         .justify_center()
         .bg(rgb(color))
-        .child(svg().path(icon(name)).size(px(12.)).text_color(rgb(0xffffff)))
+        .child(svg().path(icon(name)).size(px(12.)).text_color(rgb(if color == theme::SURFACE_ACTIVE { theme::TEXT } else { theme::ON_ACCENT })))
 }
 
 fn paragraph(text: impl Into<SharedString>) -> Div {
@@ -97,7 +98,7 @@ fn log_line(line: &str) -> Div {
 /// Text field for passwords and other typed answers.
 fn input_field(id: &str, focus: &FocusHandle, focused: bool) -> Stateful<Div> {
     div().id(SharedString::from(id.to_owned())).track_focus(focus).w_full().h(px(40.)).px_3()
-        .flex().items_center().rounded_md().bg(rgb(theme::INPUT)).border_1()
+        .flex().items_center().rounded(px(14.)).bg(rgb(theme::INPUT)).border_1()
         .border_color(rgb(if focused { theme::ACCENT } else { theme::INPUT }))
 }
 
@@ -123,7 +124,7 @@ pub fn edit<V: 'static>(state: &mut LoginState, event: &KeyDownEvent, cx: &mut C
     }
 }
 
-const CONNECTED: u32 = 0x4cae63;
+const CONNECTED: u32 = theme::CONNECTING_TEXT;
 
 fn progress_bar(state: &LoginState, window: &Window) -> Div {
     if state.error.is_some() {
@@ -167,14 +168,14 @@ fn progress_track(frame: &ProgressFrame) -> Div {
     div().relative().w_full().h(px(STEP)).child(track)
 }
 
-pub fn render_connected(label: &str, subtitle: String, os: Option<&str>, progress: &LoginProgress, window: &Window) -> AnyElement {
+pub fn render_connected(label: &str, subtitle: String, os: Option<&str>, flag: Option<u8>, progress: &LoginProgress, window: &Window) -> AnyElement {
     let frame = frame(progress, window);
     let header = div()
         .w_full()
         .flex()
         .items_center()
         .gap_3()
-        .child(os_tile(os).size(px(40.)).flex_none())
+        .child(super::hosts::flag_tile(os_tile(os), flag, 40.))
         .child(div().flex_1().min_w_0().flex().flex_col().child(div().truncate().text_color(rgb(theme::TEXT)).child(label.to_owned())).child(div().truncate().text_xs().text_color(rgb(theme::TEXT_MUTED)).child(subtitle)))
         .child(button("connected-logs", tr("Show logs"), false, false));
     div()
@@ -184,7 +185,7 @@ pub fn render_connected(label: &str, subtitle: String, os: Option<&str>, progres
         .justify_center()
         .bg(rgb(theme::TITLE_BAR))
         .opacity(frame.opacity)
-        .child(div().w_full().max_w(px(WIDTH)).min_w_0().pt(px(110.)).flex().flex_col().child(header).child(div().w_full().pt_5().child(progress_track(&frame))))
+        .child(div().w_full().max_w(px(WIDTH)).min_w_0().pt(px(30.)).flex().flex_col().child(header).child(div().w_full().pt_5().child(progress_track(&frame))))
         .into_any_element()
 }
 
@@ -214,7 +215,7 @@ pub fn render<V: 'static>(
         .flex()
         .items_center()
         .gap_3()
-        .child(os_tile(target.os).size(px(40.)).flex_none())
+        .child(super::hosts::flag_tile(os_tile(target.os), target.flag, 40.))
         .child(
             div()
                 .flex_1()
@@ -226,7 +227,7 @@ pub fn render<V: 'static>(
         )
         .when(!state.asks_username(), |d| d.child(header_button));
 
-    let bar = progress_bar(state, window).mt_5();
+    let bar = progress_bar(state, window).mt_3();
 
     let log_box = |extra: Option<&String>| {
         div()
@@ -234,9 +235,9 @@ pub fn render<V: 'static>(
             .w_full()
             .max_h(px(260.))
             .overflow_y_scroll()
-            .px(px(24.))
-            .py(px(20.))
-            .rounded_lg()
+            .px(px(14.))
+            .py(px(12.))
+            .rounded(px(20.))
             .bg(rgb(theme::SURFACE))
             .text_sm()
             .text_color(rgb(theme::TEXT))
@@ -249,7 +250,7 @@ pub fn render<V: 'static>(
     let close_button = |id: &str| button(id, tr("Close"), false, true).on_click(cx.listener(move |view, _, window, cx| close(view, window, cx)));
     let start_over = || button("login-retry", tr("Start over"), true, true).on_click(cx.listener(move |view, _, window, cx| retry(view, window, cx)));
 
-    let mut body = div().w_full().pt_6().flex().flex_col().gap_4();
+    let mut body = div().w_full().pt_3().flex().flex_col().gap_4();
     let title = |text: &str| div().text_lg().font_weight(gpui::FontWeight::SEMIBOLD).text_color(rgb(theme::TEXT_MUTED)).child(text.to_owned());
 
     if let Some(error) = &state.error {
@@ -278,7 +279,7 @@ pub fn render<V: 'static>(
             .child(close_button("login-close").flex_1().min_w_0().h(px(42.)).px_2())
             .child(button("login-retry", tr("Retry"), true, true)
                 .flex_1().min_w_0().h(px(42.)).px_2().gap_2().flex_row_reverse()
-                .child(svg().path(icon("sync")).size(px(14.)).flex_none().text_color(rgb(0xffffff)))
+                .child(svg().path(icon("sync")).size(px(14.)).flex_none().text_color(rgb(theme::ON_ACCENT)))
                 .on_click(cx.listener(move |view, _, window, cx| retry(view, window, cx))));
         let secondary = |id, label| dialog::button(id, label, Kind::Text, false)
             .h(px(32.)).px_2().text_sm().text_color(rgb(theme::TEXT_MUTED));
@@ -363,7 +364,7 @@ pub fn render<V: 'static>(
     let failed = state.error.is_some();
     let content = div().w_full().max_w(px(WIDTH)).min_w_0()
         .when(failed, |d| d.pb_4())
-        .pt(px(110.)).flex().flex_col().child(header).child(bar).child(body);
+        .pt(px(30.)).flex().flex_col().child(header).child(bar).child(body);
     let content = if super::motion::enabled() {
         content.with_animation(
             "login-in",
@@ -407,7 +408,7 @@ fn username_question<V: 'static>(
         .px_3()
         .flex()
         .items_center()
-        .rounded_md()
+        .rounded(px(14.))
         .border_1()
         .border_color(rgb(if typing { theme::ACCENT } else { theme::SURFACE_ACTIVE }))
         .text_color(rgb(theme::TEXT))
@@ -454,14 +455,14 @@ fn username_question<V: 'static>(
             .flex()
             .items_center()
             .gap_3()
-            .rounded_lg()
+            .rounded(px(20.))
             .bg(rgb(theme::SURFACE))
-            .hover(|d| d.bg(rgb(theme::SURFACE_ACTIVE)))
+            .hover(|s| s.bg(super::pointer::hover_on(theme::SURFACE)))
             .child(
                 div()
                     .size(px(32.))
                     .flex_none()
-                    .rounded_md()
+                    .rounded(px(14.))
                     .bg(rgb(theme::TILE_BLUE))
                     .flex()
                     .items_center()
@@ -494,8 +495,8 @@ fn username_question<V: 'static>(
                     .px_2()
                     .rounded_l_none()
                     .border_l_1()
-                    .border_color(rgb(0x3d8c50))
-                    .child(svg().path(icon("caret_down")).size(px(12.)).text_color(rgb(0xffffff)))
+                    .border_color(rgb(theme::SURFACE_ACTIVE))
+                    .child(svg().path(icon("caret_down")).size(px(12.)).text_color(rgb(theme::ON_ACCENT)))
                     .when(!empty, |d| d.on_click(cx.listener(move |view, _, _, cx| ui(view, LoginUi::ToggleContinueMenu, cx)))),
             )
             .when(state.continue_menu && !empty, |d| {
@@ -506,7 +507,7 @@ fn username_question<V: 'static>(
                         .right_0()
                         .mb_1()
                         .p_1()
-                        .rounded_md()
+                        .rounded(px(14.))
                         .bg(rgb(theme::DIALOG_ROW))
                         .shadow_lg()
                         .child(
@@ -517,7 +518,7 @@ fn username_question<V: 'static>(
                                 .rounded_sm()
                                 .text_sm()
                                 .text_color(rgb(theme::TEXT))
-                                .hover(|d| d.bg(rgb(theme::SURFACE_ACTIVE)))
+                                .hover(super::pointer::hover)
                                 .child(tr("Continue"))
                                 .on_click(cx.listener(move |view, _, window, cx| submit(view, window, cx))),
                         ),

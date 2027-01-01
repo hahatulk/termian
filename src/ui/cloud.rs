@@ -8,7 +8,8 @@ use termian_native::language::text as tr;
 use std::collections::HashSet;
 use std::time::Duration;
 
-use gpui::{div, prelude::*, px, rgb, svg, AnimationExt, AnyElement, Context, Div, FocusHandle, FontWeight, KeyDownEvent, SharedString, Stateful, Window};
+use crate::ui::appearance::rgb;
+use gpui::{div, prelude::*, px, svg, AnimationExt, AnyElement, Context, Div, FocusHandle, FontWeight, KeyDownEvent, SharedString, Stateful, Window};
 use termian_native::log_backup;
 use termian_native::self_cloud::{self, ConfigChanges, Header, Preview, Status};
 use termian_native::theme;
@@ -295,7 +296,7 @@ fn button(id: &str, label: &str, primary: bool, disabled: bool) -> Stateful<Div>
         .flex()
         .items_center()
         .justify_center()
-        .rounded(px(6.))
+        .rounded(px(12.))
         .border_1()
         .border_color(rgb(if primary { theme::ACCENT } else { BORDER }))
         .bg(rgb(if primary { theme::ACCENT } else { theme::SURFACE_ACTIVE }))
@@ -308,7 +309,7 @@ fn button(id: &str, label: &str, primary: bool, disabled: bool) -> Stateful<Div>
 }
 
 fn notice(text: &str) -> Div {
-    div().px(px(12.)).py(px(10.)).rounded(px(6.)).border_1().border_color(rgb(BORDER)).bg(rgb(PANEL)).text_xs().text_color(rgb(theme::TEXT)).child(text.to_owned())
+    div().px(px(12.)).py(px(10.)).rounded(px(12.)).border_1().border_color(rgb(BORDER)).bg(rgb(PANEL)).text_xs().text_color(rgb(theme::TEXT)).child(text.to_owned())
 }
 
 fn muted(text: impl Into<SharedString>) -> Div {
@@ -714,7 +715,7 @@ impl Shell {
         if !configured(&self.vault) { return None; }
         let header = &self.cloud.header;
         let title = header.sync_title(clock);
-        let sync_icon = svg().path(icon("cloud_sync")).size(px(18.)).text_color(rgb(theme::TEXT));
+        let sync_icon = svg().path(icon("cloud_sync")).size(px(18.)).text_color(rgb(super::hosts::icon_color("cloud_sync")));
         Some(div().id("cloud-sync").relative().size(px(30.)).flex().items_center().justify_center().rounded_md()
             .icon_feedback()
             .tooltip(move |_, cx| cx.new(|_| Tooltip(title.clone())).into())
@@ -741,7 +742,7 @@ impl Shell {
         let mode = if secret { Mode::Secret } else { Mode::Line };
         let input = div()
             .id(SharedString::from(format!("cloud-field-{field:?}")))
-            .w_full().min_w_0().h(px(36.)).px(px(11.)).flex_none().flex().items_center().rounded(px(6.)).border_1()
+            .w_full().min_w_0().h(px(36.)).px(px(11.)).flex_none().flex().items_center().rounded(px(12.)).border_1()
             .border_color(rgb(if focused { theme::ACCENT } else { BORDER }))
             .bg(rgb(theme::SURFACE_ACTIVE)).text_size(px(13.)).font_weight(FontWeight::NORMAL)
             .when(!enabled || *busy, |d| d.opacity(0.5))
@@ -779,7 +780,7 @@ impl Shell {
                 .flex()
                 .flex_col()
                 .gap(px(12.))
-                .rounded(px(6.))
+                .rounded(px(12.))
                 .border_1()
                 .border_color(rgb(theme::INPUT))
                 .child(div().text_xs().font_weight(FontWeight::SEMIBOLD).text_color(rgb(theme::TEXT)).child(tr("HTTP Basic auth")))
@@ -846,7 +847,7 @@ impl Shell {
             .p(px(12.))
             .max_h(px(330.))
             .overflow_y_scroll()
-            .rounded(px(8.))
+            .rounded(px(14.))
             .border_1()
             .border_color(rgb(BORDER))
             .bg(rgb(PANEL))
@@ -897,7 +898,7 @@ impl Shell {
                         div().flex().gap(px(8.)).child(div().w(px(150.)).flex_none().text_size(px(11.)).text_color(rgb(theme::TEXT_MUTED)).child(label)).child(div().flex_1().min_w_0().child(names))
                     });
                     div()
-                        .rounded(px(7.))
+                        .rounded(px(16.))
                         .border_1()
                         .border_color(rgb(BORDER))
                         .bg(rgb(GROUP))
@@ -976,7 +977,7 @@ impl Shell {
                 Out::Success(text) => (text, self_cloud::TONE_OK),
                 Out::Error(text) => (text, ERROR_TONE),
             };
-            div().text_xs().text_color(rgb(tone)).child(text)
+            div().text_xs().text_color(rgb(tone)).child(tr(&text).to_owned())
         });
         let height = window.viewport_size().height;
         let padding = px(24.).min(height / 8.);
@@ -990,7 +991,7 @@ impl Shell {
             .overflow_y_scroll()
             .flex()
             .flex_col()
-            .rounded(px(12.))
+            .rounded(px(26.))
             .border_1()
             .border_color(rgb(BORDER))
             .bg(rgb(theme::BACKGROUND))
@@ -1003,8 +1004,8 @@ impl Shell {
             .child(
                 div()
                     .flex_none()
-                    .px(px(24.))
-                    .pt(px(24.))
+                    .px(px(16.))
+                    .pt(px(16.))
                     .pb(px(18.))
                     .flex()
                     .items_start()
@@ -1015,7 +1016,7 @@ impl Shell {
                             .flex()
                             .items_center()
                             .gap(px(12.))
-                            .child(div().size(px(38.)).flex_none().rounded(px(9.)).bg(rgb(theme::SURFACE_ACTIVE)).flex().items_center().justify_center().child(svg().path(icon("upload")).size(px(22.)).text_color(rgb(theme::ACCENT))))
+                            .child(div().size(px(38.)).flex_none().rounded(px(14.)).bg(rgb(theme::SURFACE_ACTIVE)).flex().items_center().justify_center().child(super::hosts::colored_icon("upload", 22.)))
                             .child(div().text_size(px(17.)).font_weight(FontWeight::SEMIBOLD).child(title.to_owned())),
                     )
                     .child(
@@ -1025,18 +1026,18 @@ impl Shell {
                             .flex()
                             .items_center()
                             .justify_center()
-                            .rounded(px(5.))
+                            .rounded_full()
                             .when(!busy, |d| d.icon_feedback())
                             .when(busy, |d| d.opacity(0.45))
                             .child(svg().path(icon("close")).size(px(14.)).text_color(rgb(theme::TEXT_MUTED)))
                             .on_click(cx.listener(|shell, _, window, cx| shell.close_cloud(window, cx))),
                     ),
             )
-            .child(div().flex_none().px(px(24.)).pb(px(20.)).flex().flex_col().gap(px(16.)).children(fields).children(out))
+            .child(div().flex_none().px(px(16.)).pb(px(12.)).flex().flex_col().gap(px(16.)).children(fields).children(out))
             .child(
                 div()
                     .flex_none()
-                    .px(px(24.))
+                    .px(px(16.))
                     .py(px(16.))
                     .flex()
                     .flex_wrap()
@@ -1052,7 +1053,7 @@ impl Shell {
                             .px(px(12.))
                             .flex()
                             .items_center()
-                            .rounded(px(6.))
+                            .rounded(px(12.))
                             .text_xs()
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(rgb(theme::TEXT_MUTED))

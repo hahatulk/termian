@@ -59,6 +59,7 @@ pub fn open_remote(path: String, label: String, request: impl Fn(Request) -> Rep
 
 fn open_with(path: String, label: Option<String>, request: impl Fn(Request) -> Reply + Send + 'static, cx: &mut App) -> io::Result<()> {
     let mut child = Command::new(std::env::current_exe()?)
+        .env("TERMIAN_WINDOW_PALETTE", crate::ui::appearance::window_palette())
         .arg("--code-editor")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())

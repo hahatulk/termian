@@ -6,7 +6,8 @@
 use termian_native::language::text as tr;
 use std::time::Duration;
 
-use gpui::{div, prelude::*, px, rgb, svg, Context, Div, FontWeight, KeyDownEvent, SharedString, Stateful, Window};
+use crate::ui::appearance::rgb;
+use gpui::{div, prelude::*, px, svg, Context, Div, FontWeight, KeyDownEvent, SharedString, Stateful, Window};
 use termian_native::serial::{self, FlowControl, Parity, SerialOptions, BAUD_RATES, DATA_BITS, STOP_BITS};
 use termian_native::session_log::SessionLog;
 use termian_native::theme;
@@ -87,6 +88,7 @@ impl TerminalView {
                 self.terminal.feed(format!("\x1b[2mConnection to \"{}\" established\x1b[0m\r\n", options.path).as_bytes());
                 window.focus(&self.focus);
                 cx.emit(TerminalEvent::SerialConnected(options.label()));
+                self.serial_path = Some(options.path);
             }
             Err(error) => {
                 if let Some(form) = self.serial_form.as_mut() {
@@ -147,7 +149,7 @@ impl TerminalView {
         let focused = form.field == field && self.login_focus.is_focused(window);
         let key = ("serial", field);
         let input = div().id(SharedString::from(format!("serial-input-{label}")))
-            .w(px(WIDTH)).h(px(40.)).px_3().flex().items_center().rounded_md()
+            .w(px(WIDTH)).h(px(40.)).px_3().flex().items_center().rounded(px(12.))
             .bg(rgb(theme::INPUT)).border_1().border_color(rgb(if focused { theme::ACCENT } else { theme::INPUT }))
             .child(div().flex_1().child(text_input::text(key, value, "", focused, Mode::Line, cx)))
             .child(svg().path(icon("caret_down")).size(px(10.)).text_color(rgb(theme::TEXT_MUTED)));
@@ -177,7 +179,7 @@ impl TerminalView {
             return None;
         }
         let field = form.field;
-        let mut list = div().id("serial-suggestions").w(px(WIDTH)).max_h(px(220.)).overflow_y_scroll().p_1().rounded_md().bg(rgb(theme::SURFACE)).border_1().border_color(rgb(theme::SURFACE_ACTIVE));
+        let mut list = div().id("serial-suggestions").w(px(WIDTH)).max_h(px(220.)).overflow_y_scroll().p_1().rounded(px(12.)).bg(rgb(theme::SURFACE)).border_1().border_color(rgb(theme::SURFACE_ACTIVE));
         for (i, item) in items.into_iter().enumerate() {
             let value = item.clone();
             list = list.child(menu_row(format!("serial-choice-{i}"), &item, false, false).on_click(cx.listener(move |view, _, _, cx| {
@@ -212,7 +214,7 @@ impl TerminalView {
                     .px_3()
                     .flex()
                     .items_center()
-                    .rounded_md()
+                    .rounded(px(12.))
                     .bg(rgb(if active { theme::ACCENT } else { theme::INPUT }))
                     .surface_feedback(if active { theme::ACCENT } else { theme::INPUT })
                     .text_color(rgb(if active { theme::ON_ACCENT } else { theme::TEXT }))
@@ -242,7 +244,7 @@ impl TerminalView {
             .id("serial-advanced")
             .w(px(WIDTH))
             .p(px(10.))
-            .rounded_lg()
+            .rounded(px(18.))
             .bg(rgb(theme::SURFACE))
             .surface_feedback(theme::SURFACE)
             .flex()
@@ -295,7 +297,7 @@ impl TerminalView {
                 .bg(rgb(theme::BACKGROUND))
                 .flex()
                 .justify_center()
-                .child(div().w(px(WIDTH)).pt(px(60.)).pb(px(30.)).flex().flex_col().gap(px(20.)).text_sm().child(body).children(error).child(actions)),
+                .child(div().w(px(WIDTH)).max_w_full().py(px(16.)).flex().flex_col().gap(px(12.)).text_sm().child(body).children(error).child(actions)),
         )
     }
 }

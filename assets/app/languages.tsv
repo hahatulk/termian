@@ -338,6 +338,10 @@ Language	Язык	Sprache	Idioma	Langue	语言
 Last day	Последние сутки	Letzter Tag	Último día	Dernières 24 heures	最近一天
 Last hour	Последний час	Letzte Stunde	La última hora	Dernière heure	最近一小时
 Last week	Последняя неделя	Letzte Woche	La semana pasada	7 derniers jours	最近一周
+the last hour	за последний час	die letzte Stunde	la última hora	la dernière heure	最近一小时
+the last day	за последние сутки	die letzten 24 Stunden	las últimas 24 horas	ces dernières 24 heures	最近一天
+the last week	за последнюю неделю	die letzten 7 Tage	los últimos 7 días	ces 7 derniers jours	最近一周
+all time	за всё время	den gesamten Zeitraum	todo el período	toute la période	所有时间
 Later	Позже	Später	Más tarde	Plus tard	稍后
 Latest	Стабильные	Neueste Version	Última versión	Version la plus récente	最新
 Leave the field empty if the snapshot has no password.	Если снимок зашифрован пустым паролем, оставьте поле пустым.	Lassen Sie das Feld leer, wenn der Snapshot kein Passwort hat.	Deje el campo vacío si la instantánea no tiene contraseña.	Laissez le champ vide si l'instantané n'a pas de mot de passe.	如果快照未设置密码，请留空。
@@ -708,9 +712,11 @@ On-screen keyboard	Экранная клавиатура	Bildschirmtastatur	Tecl
 Direct keys	Прямая передача клавиш	Direkte Tastenübertragung	Teclas directas	Touches directes	直接发送按键
 Mac characters	Символы Mac	Mac-Zeichen	Caracteres del Mac	Caractères du Mac	Mac 字符
 Local characters	Локальные символы	Lokale Zeichen	Caracteres locales	Caractères locaux	本地字符
+Type characters using the local keyboard layout.	Вводить символы в локальной раскладке.	Zeichen mit dem lokalen Tastaturlayout eingeben.	Escribir caracteres con la distribución del teclado local.	Saisir les caractères avec la disposition du clavier local.	使用本地键盘布局输入字符。
 Send key presses including Shift using the remote keyboard layout.	Передавать нажатия клавиш, включая Shift, в раскладке удалённого компьютера.	Tastenanschläge einschließlich Umschalt mit dem Tastaturlayout des Remotecomputers senden.	Enviar pulsaciones, incluida Mayús, con la distribución del teclado remoto.	Envoyer les frappes, y compris Maj, avec la disposition du clavier distant.	按远程键盘布局发送按键，包括 Shift。
 File transfer is unavailable on this RDP server.	На этом RDP-сервере передача файлов недоступна.	Auf diesem RDP-Server ist keine Dateiübertragung möglich.	La transferencia de archivos no está disponible en este servidor RDP.	Le transfert de fichiers est indisponible sur ce serveur RDP.	此 RDP 服务器不支持文件传输。
 Open the destination folder in Windows.	Откройте нужную папку в Windows.	Zielordner in Windows öffnen.	Abre la carpeta de destino en Windows.	Ouvrez le dossier de destination dans Windows.	在 Windows 中打开目标文件夹。
+Paste text	Вставить текст	Text einfügen	Pegar texto	Coller le texte	粘贴文本
 Paste file	Вставить файл	Datei einfügen	Pegar archivo	Coller le fichier	粘贴文件
 Stop sharing	Прекратить доступ	Freigabe beenden	Dejar de compartir	Arrêter le partage	停止共享
 Upload folder	Загрузить папку	Ordner hochladen	Subir carpeta	Téléverser un dossier	上传文件夹
@@ -915,6 +921,15 @@ Hide file options	Скрыть выбор файла	Dateioptionen ausblenden	Oc
 Message (Shift+Enter for a new line)	Сообщение (Shift+Enter для новой строки)	Nachricht (Shift+Enter für eine neue Zeile)	Mensaje (Shift+Enter para insertar una línea nueva)	Message (Shift+Enter pour une nouvelle ligne)	消息（Shift+Enter 换行）
 Output truncated at 16 KiB.	Вывод ограничен первыми 16 КиБ.	Ausgabe bei 16 KiB abgeschnitten.	La salida se ha truncado a 16 KiB.	Sortie tronquée à 16 Kio.	输出已截断至 16 KiB。
 Continue using this command output:	Продолжи работу с учётом вывода команды:	Mit dieser Befehlsausgabe fortfahren:	Continuar con esta salida del comando:	Poursuivez à partir de cette sortie de commande :	使用以下命令输出继续：
+Command log	Журнал команд	Befehlsprotokoll	Registro de comandos	Journal des commandes	命令日志
+Include in log	Включить в журнал	Ins Protokoll aufnehmen	Incluir en el registro	Inclure dans le journal	加入日志
+Exit code	Код выхода	Exit-Code	Código de salida	Code de sortie	退出码
+Status unknown	Статус неизвестен	Status unbekannt	Estado desconocido	État inconnu	状态未知
+Running…	Команда выполняется…	Wird ausgeführt…	En ejecución…	Exécution en cours…	正在运行…
+Skipped	Пропущено	Übersprungen	Omitido	Ignorée	已跳过
+Send log	Отправить журнал	Protokoll senden	Enviar registro	Envoyer le journal	发送日志
+Runs in a separate SSH channel.	Команда выполнится в отдельном канале SSH.	Der Befehl läuft in einem eigenen SSH-Kanal.	El comando se ejecutará en un canal SSH independiente.	La commande s'exécutera dans un canal SSH distinct.	此命令将在单独的 SSH 通道中运行。
+Continue using this command log:	Продолжи работу с учётом журнала команд:	Mit diesem Befehlsprotokoll fortfahren:	Continúa con este registro de comandos:	Poursuivez à partir de ce journal des commandes :	根据以下命令日志继续：
 Command output for review	Проверьте вывод команды	Befehlsausgabe zur Überprüfung	Salida del comando para revisión	Sortie de commande à vérifier	待核对的命令输出
 No output	Вывод пуст	Keine Ausgabe	No hay salida	Pas de sortie	无输出
 Send result and continue	Отправить результат и продолжить	Ergebnis senden und fortfahren	Enviar resultado y continuar	Envoyer le résultat et continuer	发送结果并继续
@@ -1122,3 +1137,244 @@ Cancelled	Отменено	Abgebrochen	Cancelado	Annulé	已取消
 Edit in another app	Изменить в другом приложении	In anderer App bearbeiten	Editar en otra aplicación	Modifier dans une autre application	在其他应用中编辑
 Stop following terminal directory	Не следовать за терминалом	Terminalordner nicht mehr folgen	Dejar de seguir el directorio del terminal	Ne plus suivre le dossier du terminal	停止跟随终端目录
 Folder changed.	Папка изменилась.	Der Ordner hat sich geändert.	La carpeta ha cambiado.	Le dossier a changé.	文件夹已更改。
+Hide	Скрыть	Ausblenden	Ocultar	Masquer	隐藏
+Shell history	История команд	Shell-Verlauf	Historial de comandos	Historique des commandes	命令历史
+Tunnels	Туннели	Tunnel	Túneles	Tunnels	隧道
+Task	Задача	Aufgabe	Tarea	Tâche	任务
+Connection	Подключение	Verbindung	Conexión	Connexion	连接
+Server data	Данные сервера	Serverdaten	Datos del servidor	Données du serveur	服务器数据
+Collect summary	Снять сводку	Zusammenfassung abrufen	Obtener resumen	Recueillir un résumé	收集摘要
+Previous request	Прошлый запрос	Letzte Anfrage	Solicitud anterior	Requête précédente	上次请求
+Review request	Проверить запрос	Anfrage prüfen	Revisar solicitud	Vérifier la requête	检查请求
+Back to task	К задаче	Zur Aufgabe	Volver a la tarea	Retour à la tâche	返回任务
+System instructions	Системные инструкции	Systemanweisungen	Instrucciones del sistema	Instructions système	系统指令
+Check the text for private data before sending.	Перед отправкой проверьте, нет ли в тексте личных данных.	Prüfen Sie den Text vor dem Senden auf private Daten.	Revise si hay datos privados antes de enviar el texto.	Vérifiez que le texte ne contient pas de données privées avant l'envoi.	发送前请检查文本中是否有隐私数据。
+Nothing is sent until you review the request.	Данные уйдут модели только после проверки и подтверждения.	Die Daten werden erst nach Prüfung und Bestätigung gesendet.	Los datos se enviarán tras su revisión y confirmación.	Les données seront envoyées après vérification et confirmation.	检查并确认后才会发送数据。
+Could not collect server data	Не удалось собрать данные сервера	Serverdaten konnten nicht abgerufen werden	No se pudieron obtener los datos del servidor	Impossible de recueillir les données du serveur	无法收集服务器数据
+Connect to a Linux server over SSH to collect a summary. You can ask a question without a connection.	Для сводки подключитесь к серверу Linux по SSH. Задать вопрос можно и без подключения.	Für die Zusammenfassung verbinden Sie sich per SSH mit einem Linux-Server. Fragen sind auch ohne Verbindung möglich.	Para obtener un resumen, conéctese a un servidor Linux por SSH. Puede hacer preguntas sin conexión.	Connectez-vous à un serveur Linux par SSH pour obtenir un résumé. Vous pouvez poser une question sans connexion.	通过 SSH 连接 Linux 服务器即可收集摘要。未连接时也可以提问。
+Counts only	Только счётчики	Nur Zähler	Solo contadores	Compteurs uniquement	仅计数
+Technologies only	Только технологии	Nur Technologien	Solo tecnologías	Technologies uniquement	仅技术栈
+No data	Нет данных	Keine Daten	Sin datos	Aucune donnée	暂无数据
+Command	Команда	Befehl	Comando	Commande	命令
+Edit command	Изменить команду	Befehl bearbeiten	Editar comando	Modifier la commande	编辑命令
+Commands	Команды	Befehle	Comandos	Commandes	命令
+Diagnostics	Диагностика	Diagnose	Diagnóstico	Diagnostic	诊断
+Metrics	Метрики	Messwerte	Métricas	Métriques	指标
+Services	Службы	Dienste	Servicios	Services	服务
+Projects	Проекты	Projekte	Proyectos	Projets	项目
+Load average	Средняя нагрузка	Mittlere Last	Carga media	Charge moyenne	平均负载
+Available RAM	Доступно ОЗУ	Verfügbarer RAM	RAM disponible	RAM disponible	可用内存
+Free space on /	Свободно на /	Freier Platz auf /	Espacio libre en /	Espace libre sur /	根目录可用空间
+Running containers	Запущено контейнеров	Laufende Container	Contenedores en ejecución	Conteneurs actifs	运行中的容器
+Failed services	Служб со сбоем	Fehlgeschlagene Dienste	Servicios con errores	Services en échec	失败的服务
+Errors in the last hour (up to 1000)	Ошибок за час (до 1000)	Fehler der letzten Stunde (bis 1000)	Errores en la última hora (hasta 1000)	Erreurs en une heure (1000 max.)	过去一小时的错误数（最多 1000）
+General diagnostics	Общая диагностика	Allgemeine Diagnose	Diagnóstico general	Diagnostic général	常规诊断
+What needs attention on this server? What should I check first?	На что обратить внимание в сводке? Что проверить в первую очередь?	Was fällt auf diesem Server auf? Was sollte ich zuerst prüfen?	¿Qué requiere atención en el servidor? ¿Qué compruebo primero?	Que faut-il surveiller sur ce serveur ? Que vérifier en premier ?	服务器有哪些问题？应先检查什么？
+Server load	Нагрузка	Serverlast	Carga del servidor	Charge du serveur	服务器负载
+What could limit performance? How can I check it?	Что может замедлять сервер? Как это проверить?	Was könnte die Leistung begrenzen? Wie prüfe ich das?	¿Qué podría limitar el rendimiento? ¿Cómo lo compruebo?	Qu'est-ce qui pourrait limiter les performances ? Comment le vérifier ?	哪些因素可能影响性能？如何检查？
+Application failures	Сбои приложений	Anwendungsfehler	Fallos de aplicaciones	Pannes d'applications	应用故障
+What might have caused the failure? Check the services, containers and error count.	Что могло вызвать сбой? Проверь состояние служб, контейнеров и число ошибок.	Was könnte den Ausfall verursacht haben? Prüfe Dienste, Container und Fehlerzahl.	¿Qué pudo provocar el fallo? Revisa los servicios, los contenedores y la cantidad de errores.	Quelle est la cause possible de la panne ? Vérifie les services, les conteneurs et le nombre d'erreurs.	什么可能导致故障？请检查服务、容器和错误数。
+SSH login failed	SSH не пускает	SSH-Anmeldung fehlgeschlagen	Error de acceso SSH	Échec de connexion SSH	SSH 登录失败
+SSH refuses my login. What should I check?	Не могу войти по SSH. Что проверить?	SSH lehnt meine Anmeldung ab. Was sollte ich prüfen?	SSH rechaza mi inicio de sesión. ¿Qué compruebo?	SSH refuse ma connexion. Que vérifier ?	无法通过 SSH 登录，应检查什么？
+How do I find out why a container keeps restarting?	Как выяснить, почему контейнер постоянно перезапускается?	Wie finde ich heraus, warum ein Container ständig neu startet?	¿Cómo averiguo por qué un contenedor se reinicia continuamente?	Comment savoir pourquoi un conteneur redémarre sans cesse ?	如何找出容器反复重启的原因？
+Slow SFTP	Медленный SFTP	Langsames SFTP	SFTP lento	SFTP lent	SFTP 速度慢
+How do I find the cause of slow SFTP transfers?	Как найти причину медленной передачи файлов по SFTP?	Wie finde ich die Ursache langsamer SFTP-Übertragungen?	¿Cómo averiguo por qué las transferencias SFTP son lentas?	Comment trouver la cause de la lenteur des transferts SFTP ?	如何查找 SFTP 传输缓慢的原因？
+Ping	Проверить пинг	Ping	Ping	Ping	Ping
+Host replied	Хост ответил	Host hat geantwortet	El host respondió	L'hôte a répondu	主机已响应
+Could not resolve host	Не удалось определить IP хоста	Host konnte nicht aufgelöst werden	No se pudo resolver el host	Impossible de résoudre l'hôte	无法解析主机
+No reply	Нет ответа	Keine Antwort	Sin respuesta	Aucune réponse	无响应
+Copy summary	Скопировать сводку	Zusammenfassung kopieren	Copiar resumen	Copier le résumé	复制摘要
+Share for 15 minutes	Открыть доступ на 15 минут	Für 15 Minuten freigeben	Compartir durante 15 minutos	Partager pendant 15 minutes	共享 15 分钟
+Revoke access	Отозвать доступ	Zugriff widerrufen	Revocar acceso	Révoquer l'accès	撤销访问
+Summary available for 15 minutes	Сводка доступна 15 минут	Zusammenfassung für 15 Minuten verfügbar	Resumen disponible durante 15 minutos	Résumé disponible pendant 15 minutes	摘要可在 15 分钟内读取
+Access revoked	Доступ отозван	Zugriff widerrufen	Acceso revocado	Accès révoqué	访问已撤销
+Could not update the shared summary	Не удалось изменить доступ к сводке	Freigabe konnte nicht geändert werden	No se pudo actualizar el resumen compartido	Échec de la mise à jour du résumé partagé	无法更新共享摘要
+Summary for an agent	Сводка для агента	Zusammenfassung für einen Agenten	Resumen para un agente	Résumé pour un agent	代理摘要
+Local MCP clients can read one shared summary. Sharing replaces the previous file. Revoking access deletes it.	Локальные клиенты MCP видят одну сводку. Публикация заменит общий файл, отзыв доступа удалит его.	Lokale MCP-Clients können eine Zusammenfassung lesen. Eine neue Freigabe ersetzt die Datei, ein Widerruf löscht sie.	Los clientes MCP locales pueden leer un resumen compartido. Al compartir se sustituye el archivo anterior y al revocar el acceso se elimina.	Les clients MCP locaux peuvent lire un résumé partagé. Le partage remplace le fichier précédent. La révocation le supprime.	本地 MCP 客户端可读取一份共享摘要。共享会替换上次的文件，撤销访问会删除该文件。
+No recovery actions available	Нет доступных действий для восстановления	Keine Wiederherstellungsschritte verfügbar	No hay acciones de recuperación disponibles	Aucune action de récupération disponible	暂无可用的恢复操作
+Status verified	Состояние проверено	Status geprüft	Estado verificado	État vérifié	已验证状态
+Status not confirmed. Refresh the summary.	Не удалось подтвердить состояние. Обновите сводку.	Status nicht bestätigt. Aktualisieren Sie die Zusammenfassung.	Estado sin confirmar. Actualice el resumen.	État non confirmé. Actualisez le résumé.	未确认状态。请刷新摘要。
+Refresh the summary before running this command.	Перед выполнением команды обновите сводку.	Aktualisieren Sie vor der Ausführung die Zusammenfassung.	Actualice el resumen antes de ejecutar el comando.	Actualisez le résumé avant d'exécuter la commande.	运行命令前请刷新摘要。
+This starts a service or starts or restarts a container. Check the target.	Проверьте цель: команда запустит службу, запустит или перезапустит контейнер.	Prüfen Sie das Ziel. Der Befehl startet einen Dienst oder startet einen Container neu oder zum ersten Mal.	Compruebe el destino. El comando inicia un servicio, o inicia o reinicia un contenedor.	Vérifiez la cible. La commande démarre un service ou démarre ou redémarre un conteneur.	此操作将启动服务，或启动或重启容器。请核对目标。
+Review command	Проверить команду	Befehl prüfen	Revisar comando	Vérifier la commande	检查命令
+Accent	Акцент	Akzent	Acento	Accent	强调色
+After	После	Nachher	Después	Après	之后
+Appearance	Оформление	Darstellung	Apariencia	Apparence	外观
+Application theme	Тема приложения	App-Design	Tema de la aplicación	Thème de l'application	应用主题
+Auto country	Определять страну	Land erkennen	Detectar país	Détecter le pays	自动检测国家
+Background	Фон	Hintergrund	Fondo	Arrière-plan	背景
+Before	До	Vorher	Antes	Avant	之前
+Brightness	Яркость	Helligkeit	Brillo	Luminosité	亮度
+CPU cores	Ядра CPU	CPU-Kerne	Núcleos de CPU	Coeurs CPU	CPU 核心数
+Cannot open image	Не удалось открыть изображение	Bild kann nicht geöffnet werden	No se pudo abrir la imagen	Impossible d'ouvrir l'image	无法打开图片
+Cards	Карточки	Karten	Tarjetas	Cartes	卡片
+Clear	Очистить	Leeren	Borrar	Effacer	清除
+Collapse all	Свернуть все	Alle zuklappen	Contraer todo	Tout réduire	全部折叠
+Compact server list	Компактный список серверов	Kompakte Serverliste	Lista compacta de servidores	Liste compacte des serveurs	紧凑服务器列表
+Compare server health before and after recovery. Explain remaining problems.	Сравни состояние сервера до и после восстановления. Объясни оставшиеся проблемы.	Vergleiche den Serverzustand vor und nach der Wiederherstellung. Erkläre verbleibende Probleme.	Compara el estado del servidor antes y después de la recuperación. Explica los problemas pendientes.	Compare l'état du serveur avant et après la récupération. Explique les problèmes restants.	比较恢复前后的服务器状态，解释遗留问题。
+Connecting…	Подключение…	Verbindungsaufbau…	Conectando…	Connexion…	正在连接…
+Connection closed	Соединение закрыто	Verbindung geschlossen	Conexión cerrada	Connexion fermée	连接已关闭
+Connection closed. Outcome unknown.	Соединение закрыто. Результат неизвестен.	Verbindung geschlossen. Ergebnis unbekannt.	Conexión cerrada. Resultado desconocido.	Connexion fermée. Résultat inconnu.	连接已关闭，结果未知。
+Copy output	Скопировать вывод	Ausgabe kopieren	Copiar salida	Copier la sortie	复制输出
+Country code	Код страны	Ländercode	Código de país	Code pays	国家代码
+Create	Создать	Erstellen	Crear	Créer	创建
+Create symbolic link	Создать символическую ссылку	Symbolischen Link erstellen	Crear enlace simbólico	Créer un lien symbolique	创建符号链接
+Delete tree	Удалить с серверами	Ordner mit Hosts löschen	Eliminar árbol	Supprimer l'arborescence	删除目录树
+Direct SSH copy	Прямая копия по SSH	Direkt über SSH kopieren	Copia directa por SSH	Copie SSH directe	通过 SSH 直接复制
+Disable animations	Отключить анимации	Animationen ausschalten	Desactivar animaciones	Désactiver les animations	禁用动画
+Disk	Диск	Speicherplatz	Disco	Disque	磁盘
+Disk (GiB)	Диск (ГиБ)	Speicher (GiB)	Disco (GiB)	Disque (Gio)	磁盘 (GiB)
+Edited. Reassess the risk.	Команда изменена. Оцените риск заново.	Bearbeitet. Risiko neu bewerten.	Comando modificado. Vuelve a evaluar el riesgo.	Commande modifiée. Réévaluez le risque.	命令已修改，请重新评估风险。
+Expand all	Развернуть все	Alle aufklappen	Expandir todo	Tout développer	全部展开
+Expired	Срок истёк	Abgelaufen	Caducado	Expiré	已过期
+Favorites	Избранное	Favoriten	Favoritos	Favoris	收藏
+Hide flag	Скрыть флаг	Flagge ausblenden	Ocultar bandera	Masquer le drapeau	隐藏国旗
+High risk: restart the unhealthy container. Active requests can be lost. There is no automatic rollback. Restore the previous deployment if needed.	Высокий риск. При перезапуске контейнера могут пропасть активные запросы. Автоотката нет. При необходимости верните предыдущую версию.	Hohes Risiko. Beim Neustart können Anfragen verloren gehen. Kein automatischer Rollback. Bei Bedarf vorherige Version wiederherstellen.	Riesgo alto. El reinicio puede perder solicitudes activas. No hay reversión automática. Restaura la versión anterior si es necesario.	Risque élevé. Le redémarrage peut interrompre des requêtes. Pas de retour automatique. Restaurez la version précédente si nécessaire.	高风险。重启异常容器可能丢失活动请求。无法自动回滚，必要时恢复上一版本。
+Image…	Изображение…	Bild…	Imagen…	Image…	图片…
+Include in plan	Добавить в план	In den Plan aufnehmen	Incluir en el plan	Ajouter au plan	加入计划
+Input fields	Поля ввода	Eingabefelder	Campos de entrada	Champs de saisie	输入框
+Interface wallpaper	Обои интерфейса	App-Hintergrundbild	Fondo de la interfaz	Fond de l'interface	界面壁纸
+Keep hosts	Оставить серверы	Hosts behalten	Conservar servidores	Garder les hôtes	保留主机
+Keep hosts moves them out of the folder. Delete tree removes all nested hosts and folders. Undo: Ctrl+Z (12 s).	Можно перенести серверы из папки или удалить всю ветку с серверами и подпапками. Отмена: Ctrl+Z в течение 12 секунд.	Hosts behalten verschiebt sie aus dem Ordner. Beim Löschen des Baums werden auch Unterordner und Hosts gelöscht. Rückgängig: Ctrl+Z (12 s).	Conservar mueve los servidores fuera de la carpeta. Eliminar el árbol borra todas las subcarpetas y servidores. Deshacer: Ctrl+Z (12 s).	Garder déplace les hôtes hors du dossier. Supprimer l'arborescence efface aussi les sous-dossiers et les hôtes. Annuler : Ctrl+Z (12 s).	保留主机会将其移出文件夹。删除目录树会删除所有子文件夹和主机。12 秒内可用 Ctrl+Z 撤销。
+Light theme	Светлая тема	Helles Design	Tema claro	Thème clair	浅色主题
+Line height	Высота строки	Zeilenhöhe	Altura de línea	Hauteur de ligne	行高
+Local SOCKS5 or remote Firefox (Xpra)	Локальный SOCKS5 или удалённый Firefox (Xpra)	Lokales SOCKS5 oder Firefox über Xpra	SOCKS5 local o Firefox remoto (Xpra)	SOCKS5 local ou Firefox distant (Xpra)	本地 SOCKS5 或远程 Firefox (Xpra)
+Local files	Локальные файлы	Lokale Dateien	Archivos locales	Fichiers locaux	本地文件
+Manual	Вручную	Manuell	Manual	Manuel	手动
+Medium risk: start the failed service. Check dependencies first. To undo, stop the same service.	Средний риск. Перед запуском службы проверьте зависимости. Для отката остановите службу.	Mittleres Risiko. Vor dem Start Abhängigkeiten prüfen. Zum Rückgängigmachen den Dienst stoppen.	Riesgo medio. Comprueba dependencias antes de iniciar el servicio. Para revertir, detenlo.	Risque moyen. Vérifiez les dépendances avant le démarrage du service. Pour annuler, arrêtez-le.	中风险。启动失败的服务前请检查依赖项。停止服务可撤销。
+Medium risk: start the stopped container. Check its exit logs first. To undo, stop the same container.	Средний риск. Перед запуском контейнера проверьте журнал выхода. Для отката остановите контейнер.	Mittleres Risiko. Vor dem Start Containerprotokolle prüfen. Zum Rückgängigmachen den Container stoppen.	Riesgo medio. Comprueba los registros antes de iniciar el contenedor. Para revertir, detenlo.	Risque moyen. Vérifiez les journaux avant de démarrer le conteneur. Pour annuler, arrêtez-le.	中风险。启动已停止的容器前先检查退出日志。停止容器可撤销。
+Missing gateway	Шлюз не найден	Gateway fehlt	Falta la puerta de enlace	Passerelle introuvable	未找到网关
+Move to root	В корень	Ins Stammverzeichnis	Mover a la raíz	Déplacer à la racine	移至根目录
+Move up one level	На уровень выше	Eine Ebene nach oben	Subir un nivel	Remonter d'un niveau	上移一级
+Panel transparency	Прозрачность панелей	Paneltransparenz	Transparencia del panel	Transparence des panneaux	面板透明度
+Panels	Панели	Bereiche	Paneles	Panneaux	面板
+Pin	Закрепить	Anheften	Fijar	Épingler	固定
+Open side panel	Открыть боковую панель	Seitenleiste öffnen	Abrir panel lateral	Ouvrir le panneau latéral	打开侧边栏
+Close side panel	Закрыть боковую панель	Seitenleiste schließen	Cerrar panel lateral	Fermer le panneau latéral	关闭侧边栏
+Quick actions	Быстрые действия	Schnellaktionen	Acciones rápidas	Actions rapides	快捷操作
+Right-click a snippet to assign it.	Чтобы назначить сниппет, нажмите на него правой кнопкой мыши.	Zum Zuweisen mit der rechten Maustaste auf ein Snippet klicken.	Haz clic derecho en un fragmento para asignarlo.	Faites un clic droit sur un extrait pour l'affecter.	右键点击代码片段即可分配。
+Command macro	Макрос команд	Befehlsmakro	Macro de comandos	Macro de commandes	命令宏
+Start recording	Начать запись	Aufnahme starten	Iniciar grabación	Démarrer l'enregistrement	开始录制
+Replay	Воспроизвести	Wiedergeben	Reproducir	Rejouer	回放
+New theme	Новая тема	Neues Design	Tema nuevo	Nouveau thème	新主题
+Quick actions: assign a snippet from its menu.	Быстрые действия: назначьте сниппет через его меню.	Schnellaktionen: Snippet im Menü zuweisen.	Acciones rápidas: asigna un fragmento desde su menú.	Actions rapides : attribuez un extrait depuis son menu.	快速操作：在代码片段菜单中分配。
+RAM (GiB)	ОЗУ (ГиБ)	RAM (GiB)	RAM (GiB)	RAM (Gio)	内存 (GiB)
+Reconnecting…	Повторное подключение…	Erneuter Verbindungsaufbau…	Reconectando…	Reconnexion…	正在重新连接…
+Recovery plan	План восстановления	Wiederherstellungsplan	Plan de recuperación	Plan de récupération	恢复计划
+Remote desktop connection closed	Подключение к рабочему столу закрыто	Remotedesktopverbindung geschlossen	Conexión de escritorio remoto cerrada	Connexion au bureau distant fermée	远程桌面连接已关闭
+Requires SSH key access from the source. Copy stops if the destination exists.	На исходном сервере нужен доступ по ключу SSH. Если целевой файл существует, копирование остановится.	SSH-Schlüsselzugriff vom Quellserver erforderlich. Bei vorhandener Zieldatei stoppt der Vorgang.	Se requiere acceso por clave SSH desde el origen. La copia se detiene si el destino existe.	Une clé SSH est nécessaire sur la source. La copie s'arrête si la destination existe.	源服务器需要 SSH 密钥访问权限。目标已存在时停止复制。
+Reset	Сбросить	Zurücksetzen	Restablecer	Réinitialiser	重置
+Restore SSH	Вернуть SSH	SSH wiederherstellen	Restaurar SSH	Restaurer SSH	恢复 SSH
+Resume via tmux	Возвращаться в tmux	Mit tmux fortsetzen	Reanudar con tmux	Reprendre avec tmux	通过 tmux 恢复
+Review paste. Newlines may run commands. Control codes were removed.	Проверьте текст. Перенос строки может запустить команду. Управляющие символы удалены.	Text prüfen. Zeilenumbrüche können Befehle ausführen. Steuerzeichen wurden entfernt.	Revisa el texto. Los saltos de línea pueden ejecutar comandos. Se quitaron los caracteres de control.	Vérifiez le texte. Les retours à la ligne peuvent exécuter des commandes. Les caractères de contrôle ont été retirés.	请核对粘贴内容。换行可能执行命令。控制字符已移除。
+Review plan	Проверить план	Plan prüfen	Revisar plan	Vérifier le plan	检查计划
+Review with AI	Разобрать с ИИ	Mit KI prüfen	Analizar con IA	Analyser avec l'IA	用 AI 分析
+Risk	Риск	Risiko	Riesgo	Risque	风险
+Run selected steps	Выполнить выбранные шаги	Ausgewählte Schritte ausführen	Ejecutar pasos elegidos	Exécuter les étapes choisies	执行所选步骤
+Saturation	Насыщенность	Sättigung	Saturación	Saturation	饱和度
+Secondary text	Вторичный текст	Sekundärtext	Texto secundario	Texte secondaire	次要文字
+Selection	Выделение	Auswahl	Selección	Sélection	选区
+Separate window	Отдельное окно	Separates Fenster	Ventana aparte	Fenêtre séparée	单独窗口
+Steps checked	Проверено шагов	Geprüfte Schritte	Pasos comprobados	Étapes vérifiées	已检查步骤
+Stopped at the first unverified step.	Выполнение остановлено на первом шаге без подтверждения результата.	Beim ersten unbestätigten Schritt gestoppt.	Se detuvo en el primer paso sin verificar.	Arrêt à la première étape non vérifiée.	已在第一个无法验证的步骤停止。
+Switch side	Сменить сторону	Seite wechseln	Cambiar lado	Changer de côté	切换侧边
+System	Системная	System	Sistema	Système	跟随系统
+Terminal wallpaper	Обои терминала	Terminal-Hintergrundbild	Fondo del terminal	Fond du terminal	终端壁纸
+Text	Текст	Text	Texto	Texte	文字
+The upload may include private keys or secrets.	В загружаемых файлах могут быть приватные ключи или другие секреты.	Der Upload kann private Schlüssel oder andere Geheimnisse enthalten.	La subida puede incluir claves privadas u otros secretos.	L'envoi peut inclure des clés privées ou des secrets.	上传的文件可能包含私钥或其他机密。
+Trust and save	Доверять и сохранить	Vertrauen und speichern	Confiar y guardar	Faire confiance et enregistrer	信任并保存
+Trust once	Доверять один раз	Einmal vertrauen	Confiar una vez	Faire confiance une fois	仅本次信任
+Unencrypted connection. Anyone on the network path can read passwords and commands.	Соединение не зашифровано. Пароли и команды видны тем, кто может перехватить трафик.	Unverschlüsselte Verbindung. Passwörter und Befehle sind auf dem Netzwerkweg lesbar.	Conexión sin cifrar. Quien intercepte el tráfico podrá leer contraseñas y comandos.	Connexion non chiffrée. Les mots de passe et les commandes sont lisibles sur le réseau.	连接未加密，沿途可读取密码和命令。
+Unknown risk. Review before running.	Риск неизвестен. Проверьте команду перед запуском.	Risiko unbekannt. Vor dem Start prüfen.	Riesgo desconocido. Revisa antes de ejecutar.	Risque inconnu. Vérifiez avant d'exécuter.	风险未知，执行前请检查。
+Unpin	Открепить	Lösen	Desfijar	Détacher	取消固定
+Use this host's saved credentials for this connection?	Использовать сохранённые реквизиты этого сервера?	Gespeicherte Zugangsdaten dieses Hosts verwenden?	¿Usar las credenciales guardadas del servidor?	Utiliser les identifiants enregistrés pour cet hôte ?	使用此主机已保存的凭据吗？
+VNC is unencrypted. This connection uses the saved password.	VNC не шифрует трафик. Будет использован сохранённый пароль.	VNC ist unverschlüsselt. Das gespeicherte Passwort wird verwendet.	VNC no está cifrado. Se usará la contraseña guardada.	VNC n'est pas chiffré. Le mot de passe enregistré sera utilisé.	VNC 未加密，将使用已保存的密码。
+Verify the RDP certificate fingerprint before connecting.	Сверьте отпечаток сертификата RDP перед подключением.	Vor dem Verbinden den Fingerabdruck des RDP-Zertifikats prüfen.	Comprueba la huella del certificado RDP antes de conectar.	Vérifiez l'empreinte du certificat RDP avant la connexion.	连接前请核对 RDP 证书指纹。
+Wallpaper blur	Размытие обоев	Unschärfe des Hintergrundbildes	Desenfoque del fondo	Flou du fond	壁纸模糊
+Wallpaper intensity	Интенсивность обоев	Deckkraft des Hintergrundbildes	Intensidad del fondo	Intensité du fond	壁纸强度
+Changes received: {}	Получено изменений: {}	Empfangene Änderungen: {}	Cambios recibidos: {}	Modifications reçues : {}	已接收的更改：{}
+Changes sent: {}	Отправлено изменений: {}	Gesendete Änderungen: {}	Cambios enviados: {}	Modifications envoyées : {}	已发送的更改：{}
+Conflicts resolved: {}	Разрешено конфликтов: {}	Gelöste Konflikte: {}	Conflictos resueltos: {}	Conflits résolus : {}	已解决的冲突：{}
+Could not upload logs: {}	Не удалось отправить журналы: {}	Protokolle konnten nicht hochgeladen werden: {}	No se pudieron enviar los registros: {}	Impossible d'envoyer les journaux : {}	无法上传日志：{}
+Data downloaded and applied	Данные загружены и применены	Daten heruntergeladen und angewendet	Datos descargados y aplicados	Données téléchargées et appliquées	数据已下载并应用
+Data is already in sync	Данные уже синхронизированы	Daten sind bereits synchronisiert	Los datos ya están sincronizados	Les données sont déjà synchronisées	数据已同步
+Data uploaded	Данные отправлены в облако	Daten hochgeladen	Datos enviados	Données envoyées	数据已上传
+Deleted on this device, modified in the cloud	удалено на устройстве, изменено в облаке	Auf diesem Gerät gelöscht, in der Cloud geändert	Eliminado en este dispositivo, modificado en la nube	Supprimé sur cet appareil, modifié dans le cloud	已在本机删除，在云端修改
+Groups: {}	Групп: {}	Gruppen: {}	Grupos: {}	Groupes : {}	分组：{}
+Logs over 34 MiB skipped: {}	Пропущено журналов больше 34 МиБ: {}	Übersprungene Protokolle über 34 MiB: {}	Registros de más de 34 MiB omitidos: {}	Journaux de plus de 34 Mio ignorés : {}	跳过的大于 34 MiB 的日志：{}
+Logs will be uploaded on the next sync after the snapshot is created.	Журналы будут отправлены при следующей синхронизации после создания снимка.	Die Protokolle werden nach Erstellung des Snapshots bei der nächsten Synchronisierung hochgeladen.	Los registros se enviarán en la siguiente sincronización tras crear la instantánea.	Les journaux seront envoyés à la prochaine synchronisation après la création de l'instantané.	快照创建后将在下次同步时上传日志。
+Modified on both sides	изменено на обеих сторонах	Auf beiden Seiten geändert	Modificado en ambos lados	Modifié des deux côtés	两端均已修改
+Modified on this device, deleted in the cloud	изменено на устройстве, удалено в облаке	Auf diesem Gerät geändert, in der Cloud gelöscht	Modificado en este dispositivo, eliminado en la nube	Modifié sur cet appareil, supprimé dans le cloud	已在本机修改，在云端删除
+No data in the cloud yet	В облаке ещё нет данных	Noch keine Daten in der Cloud	Aún no hay datos en la nube	Pas encore de données dans le cloud	云端暂无数据
+Previously saved record	ранее сохранённая запись	Zuvor gespeicherter Eintrag	Registro guardado anteriormente	Entrée enregistrée précédemment	之前保存的记录
+Proxy	Прокси	Proxy	Proxy	Proxy	代理
+Record	Запись	Eintrag	Registro	Entrée	记录
+Records: {}	Записей: {}	Einträge: {}	Registros: {}	Entrées : {}	记录：{}
+SSH configuration	SSH-конфигурация	SSH-Konfiguration	Configuración SSH	Configuration SSH	SSH 配置
+Set up your cloud first	Сначала настройте своё облако	Zuerst die Cloud einrichten	Configura primero tu nube	Configurez d'abord votre cloud	请先设置云端
+Telnet configuration	Telnet-конфигурация	Telnet-Konfiguration	Configuración de Telnet	Configuration Telnet	Telnet 配置
+The cloud snapshot changed during sync	Снимок в облаке изменился во время синхронизации	Der Cloud-Snapshot wurde während der Synchronisierung geändert	La instantánea de la nube cambió durante la sincronización	L'instantané cloud a changé pendant la synchronisation	同步期间云端快照已更改
+The server does not support log uploads.	Сервер не поддерживает отправку журналов.	Der Server unterstützt keine Protokoll-Uploads.	El servidor no admite la carga de registros.	Le serveur ne prend pas en charge l'envoi de journaux.	服务器不支持上传日志。
+Workspace template	Шаблон рабочей области	Arbeitsbereichsvorlage	Plantilla de espacio de trabajo	Modèle d'espace de travail	工作区模板
+Name, address or group	Имя, адрес или группа	Name, Adresse oder Gruppe	Nombre, dirección o grupo	Nom, adresse ou groupe	名称、地址或组
+Servers	Серверы	Server	Servidores	Serveurs	服务器
+Ungrouped	Без группы	Ohne Gruppe	Sin grupo	Sans groupe	未分组
+Effort	Усилие	Aufwand	Esfuerzo	Effort	推理强度
+Extra high	Очень высокое	Sehr hoch	Muy alto	Très élevé	极高
+High	Высокое	Hoch	Alto	Élevé	高
+Low	Низкое	Niedrig	Bajo	Faible	低
+Max	Максимальное	Maximal	Máximo	Maximal	最高
+Medium	Среднее	Mittel	Medio	Moyen	中
+Minimal	Минимальное	Minimal	Mínimo	Minimal	极低
+Thinking · {}s	Думает · {} с	Denkt nach · {} s	Pensando · {} s	Réflexion · {} s	思考中 · {} 秒
+Thinking…	Думает…	Denkt nach…	Pensando…	Réflexion…	思考中…
+Thought for {}s	Думал {} с	{} s nachgedacht	Pensó durante {} s	Réflexion de {} s	已思考 {} 秒
+Waiting for server · {}s	Ожидание сервера · {} с	Warten auf den Server · {} s	Esperando al servidor · {} s	Attente du serveur · {} s	等待服务器 · {} 秒
+Assistant	Ассистент	Assistent	Asistente	Assistant	助手
+Full screen	Во весь экран	Vollbild	Pantalla completa	Plein écran	全屏
+Host keys	Ключи SSH	Hostschlüssel	Claves SSH	Clés SSH	主机密钥
+Output	Вывод	Ausgabe	Salida	Sortie	输出
+Authentication failed (HTTP {}). Check your token and Basic auth credentials in cloud settings.	Ошибка авторизации (HTTP {}). Проверьте токен, логин и пароль Basic auth в настройках облака.	Anmeldung fehlgeschlagen (HTTP {}). Token und Basic-Auth-Zugangsdaten in den Cloud-Einstellungen prüfen.	Error de autenticación (HTTP {}). Comprueba el token y las credenciales de autenticación básica en los ajustes de la nube.	Échec de l'authentification (HTTP {}). Vérifiez le jeton et les identifiants Basic auth dans les paramètres du cloud.	身份验证失败 (HTTP {})。请在云设置中检查令牌和基本身份验证凭据。
+Cloud download	Загрузка из облака	Cloud-Download	Descarga de la nube	Téléchargement depuis le cloud	从云端下载
+Cloud upload	Отправка в облако	Cloud-Upload	Subida a la nube	Envoi vers le cloud	上传到云端
+Delete cloud logs	Очистка логов в облаке	Cloud-Protokolle löschen	Eliminar registros de la nube	Supprimer les journaux du cloud	清除云端日志
+Deleted: {}. Errors: {}.	Удалено: {}. Ошибок: {}.	Gelöscht: {}. Fehler: {}.	Eliminados: {}. Errores: {}.	Supprimés : {}. Erreurs : {}.	已删除：{}。错误：{}。
+Invalid Basic auth password	Недопустимый пароль Basic auth	Ungültiges Basic-Auth-Passwort	Contraseña de autenticación básica no válida	Mot de passe Basic auth non valide	基本身份验证密码无效
+Invalid Basic auth username	Недопустимый логин Basic auth	Ungültiger Basic-Auth-Benutzername	Usuario de autenticación básica no válido	Identifiant Basic auth non valide	基本身份验证用户名无效
+Invalid access token	Недопустимый токен	Ungültiges Zugriffstoken	Token de acceso no válido	Jeton d'accès non valide	访问令牌无效
+Invalid server address	Недопустимый адрес сервера	Ungültige Serveradresse	Dirección de servidor no válida	Adresse du serveur non valide	服务器地址无效
+Missing snapshot revision.	Нет ревизии снимка.	Snapshot-Version fehlt.	Falta la revisión de la instantánea.	Révision de l'instantané manquante.	缺少快照版本。
+Remove credentials, query parameters and fragments from the address.	Адрес не должен содержать учетные данные, запрос или фрагмент	Anmeldedaten, Abfrageparameter und Fragmente aus der Adresse entfernen.	Quita las credenciales, los parámetros de consulta y los fragmentos de la dirección.	Retirez les identifiants, les paramètres de requête et les fragments de l'adresse.	请从地址中删除凭据、查询参数和片段。
+Retry in {} min.	Повторите через {} мин.	In {} Min. erneut versuchen.	Reintenta en {} min.	Réessayez dans {} min.	请在 {} 分钟后重试。
+Retry in {} s.	Повторите через {} с.	In {} s erneut versuchen.	Reintenta en {} s.	Réessayez dans {} s.	请在 {} 秒后重试。
+Session log download	Загрузка лога сессии	Sitzungsprotokoll herunterladen	Descargar registro de sesión	Téléchargement du journal de session	下载会话日志
+Session log upload	Отправка лога сессии	Sitzungsprotokoll hochladen	Subir registro de sesión	Envoi du journal de session	上传会话日志
+Some passwords and keys could not be read from the old profile. Download the cloud snapshot first.	Не все пароли и ключи из профиля старого клиента удалось прочитать. Сначала нажмите «Получить», чтобы взять данные из облака.	Einige Passwörter und Schlüssel aus dem alten Profil konnten nicht gelesen werden. Zuerst den Cloud-Snapshot herunterladen.	No se pudieron leer algunas contraseñas y claves del perfil anterior. Descarga primero la instantánea de la nube.	Certains mots de passe et clés de l'ancien profil n'ont pas pu être lus. Téléchargez d'abord l'instantané du cloud.	无法读取旧配置中的部分密码和密钥。请先下载云端快照。
+The cloud snapshot changed during sync (HTTP 412)	Снимок в облаке изменился во время синхронизации (HTTP 412)	Der Cloud-Schnappschuss hat sich während der Synchronisierung geändert (HTTP 412)	La instantánea de la nube cambió durante la sincronización (HTTP 412)	L'instantané du cloud a changé pendant la synchronisation (HTTP 412)	同步过程中云端快照发生了变化 (HTTP 412)
+The server could not delete the logs.	Сервер не смог очистить журналы.	Der Server konnte die Protokolle nicht löschen.	El servidor no pudo eliminar los registros.	Le serveur n'a pas pu supprimer les journaux.	服务器无法删除日志。
+The server did not confirm safe snapshot creation.	Сервер не подтвердил безопасное создание снимка.	Der Server hat die sichere Erstellung des Snapshots nicht bestätigt.	El servidor no confirmó la creación segura de la instantánea.	Le serveur n'a pas confirmé la création sécurisée de l'instantané.	服务器未确认安全创建快照。
+The server did not return a snapshot revision. Upload canceled.	Сервер не вернул ревизию снимка. Запись отменена.	Der Server hat keine Snapshot-Version zurückgegeben. Upload abgebrochen.	El servidor no devolvió la revisión de la instantánea. Subida cancelada.	Le serveur n'a pas renvoyé la révision de l'instantané. Envoi annulé.	服务器未返回快照版本。已取消上传。
+The server returned an invalid log cleanup result.	Сервер вернул неверный результат очистки.	Der Server hat ein ungültiges Ergebnis für die Protokollbereinigung zurückgegeben.	El servidor devolvió un resultado de limpieza no válido.	Le serveur a renvoyé un résultat de nettoyage non valide.	服务器返回的日志清理结果无效。
+Too many failed sign-ins. Access is temporarily blocked (HTTP 429).	Слишком много неудачных попыток входа. Сервер временно заблокировал доступ (HTTP 429).	Zu viele fehlgeschlagene Anmeldungen. Zugriff vorübergehend gesperrt (HTTP 429).	Demasiados intentos fallidos. Acceso bloqueado temporalmente (HTTP 429).	Trop de tentatives de connexion. Accès temporairement bloqué (HTTP 429).	登录失败次数过多，访问已被暂时阻止 (HTTP 429)。
+Update the server to upload logs.	Обновите сервер для отправки журналов.	Server aktualisieren, um Protokolle hochzuladen.	Actualiza el servidor para subir registros.	Mettez à jour le serveur pour envoyer des journaux.	请更新服务器以上传日志。
+Use HTTPS. HTTP is allowed only on local networks.	Используйте HTTPS (HTTP разрешен только для локальной сети)	HTTPS verwenden. HTTP ist nur im lokalen Netzwerk zulässig.	Usa HTTPS. HTTP solo se permite en redes locales.	Utilisez HTTPS. HTTP est autorisé uniquement sur les réseaux locaux.	请使用 HTTPS。仅本地网络允许 HTTP。
+Check the cloud preview again.	Проверьте изменения в облаке ещё раз.	Cloud-Vorschau erneut prüfen.	Vuelve a consultar la vista previa de la nube.	Vérifiez à nouveau l'aperçu du cloud.	请重新检查云端预览。
+Jump to latest	К последнему сообщению	Zur letzten Nachricht	Ir al último mensaje	Aller au dernier message	跳到最新消息
+How can I help?	Чем помочь?	Wie kann ich helfen?	¿En qué puedo ayudarte?	Comment puis-je vous aider ?	有什么可以帮忙的？
+Ask a question…	Задайте вопрос…	Frage stellen…	Haz una pregunta…	Posez une question…	输入问题…
+Terminal output is shared only when you add it to a message.	Ассистент получит вывод терминала, только если вы добавите его в сообщение.	Die Terminalausgabe wird nur geteilt, wenn Sie sie einer Nachricht hinzufügen.	La salida del terminal solo se comparte si la añades a un mensaje.	La sortie du terminal est partagée uniquement si vous l'ajoutez à un message.	只有将终端输出添加到消息时才会分享。
+Assistant settings	Настройки ассистента	Assistenz-Einstellungen	Ajustes del asistente	Paramètres de l'assistant	助手设置
+Could not load assistant settings.	Не удалось загрузить настройки ассистента.	Die Assistenz-Einstellungen konnten nicht geladen werden.	No se pudieron cargar los ajustes del asistente.	Impossible de charger les paramètres de l'assistant.	无法加载助手设置。
+Could not save assistant settings.	Не удалось сохранить настройки ассистента.	Die Assistenz-Einstellungen konnten nicht gespeichert werden.	No se pudieron guardar los ajustes del asistente.	Impossible d'enregistrer les paramètres de l'assistant.	无法保存助手设置。
+Choose a model	Выбрать модель	Modell auswählen	Elegir modelo	Choisir un modèle	选择模型
+Search or enter a model ID	Поиск или ID модели	Modell-ID suchen oder eingeben	Buscar o escribir un ID de modelo	Rechercher ou saisir un ID de modèle	搜索或输入模型 ID
+Use model ID	Использовать ID	Modell-ID verwenden	Usar ID de modelo	Utiliser l'ID du modèle	使用模型 ID
+Chat history	История чатов	Chatverlauf	Historial de chats	Historique des discussions	聊天记录
+Continue chat	Продолжить чат	Chat fortsetzen	Continuar chat	Reprendre la discussion	继续聊天
+Chats are saved on this device. You can turn off autosave in chat history.	Чаты сохраняются на этом устройстве. Автосохранение можно отключить в истории чатов.	Chats werden auf diesem Gerät gespeichert. Im Chatverlauf können Sie die automatische Speicherung ausschalten.	Los chats se guardan en este dispositivo. Puedes desactivar el guardado automático en el historial.	Les discussions sont enregistrées sur cet appareil. Vous pouvez désactiver l'enregistrement automatique dans l'historique.	聊天记录保存在此设备上。你可以在聊天记录中关闭自动保存。
+Enter an API key to load models.	Для загрузки списка моделей введите ключ API.	Geben Sie einen API-Schlüssel ein, um Modelle zu laden.	Introduce una clave de API para cargar los modelos.	Saisissez une clé API pour charger les modèles.	输入 API 密钥以加载模型列表。
+File transfer	Передача файлов	Dateiübertragung	Transferencia de archivos	Transfert de fichiers	文件传输
+Exit full screen	Выйти из полноэкранного режима	Vollbild beenden	Salir de pantalla completa	Quitter le plein écran	退出全屏
+Select a tab with an active connection.	Выберите вкладку с активным подключением.	Wählen Sie einen Tab mit einer aktiven Verbindung.	Selecciona una pestaña con una conexión activa.	Sélectionnez un onglet avec une connexion active.	请选择已连接的标签页。
+Hide SFTP	Скрыть SFTP	SFTP ausblenden	Ocultar SFTP	Masquer SFTP	隐藏 SFTP
+Connect to a Linux server over SSH to collect a summary.	Для сводки подключитесь к серверу Linux по SSH.	Für die Zusammenfassung verbinden Sie sich per SSH mit einem Linux-Server.	Para obtener un resumen, conéctese a un servidor Linux por SSH.	Connectez-vous à un serveur Linux par SSH pour obtenir un résumé.	通过 SSH 连接 Linux 服务器即可收集摘要。

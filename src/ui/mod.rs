@@ -1,3 +1,5 @@
+pub(crate) mod appearance;
+
 mod assistant;
 pub mod assets;
 pub mod cloud;

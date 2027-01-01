@@ -7,7 +7,11 @@
 use termian_native::language::text as tr;
 use std::collections::HashSet;
 
-use gpui::{div, prelude::*, px, rgb, svg, AnyElement, ClickEvent, ClipboardItem, Context, Div, FocusHandle, FontWeight, KeyDownEvent, MouseButton, MouseDownEvent, Pixels, Point, SharedString, Window};
+use crate::ui::appearance::rgb;
+use gpui::{
+    div, prelude::*, px, svg, AnyElement, ClickEvent, ClipboardItem, Context, Div, FocusHandle, FontWeight, KeyDownEvent, MouseButton,
+    MouseDownEvent, Pixels, Point, SharedString, Window,
+};
 use termian_native::terminal_settings::{self, FONT_FAMILIES, MAX_FONT_SIZE, MIN_FONT_SIZE};
 use termian_native::theme;
 use termian_native::vault::{Snippet, ShellCommand};
@@ -30,7 +34,7 @@ pub enum Tab {
     History,
     Passwords,
     Theme,
-    Assistant,
+    Hosts,
 }
 
 #[derive(Default)]
@@ -46,7 +50,6 @@ pub struct SidePanel {
     saved: Vec<usize>,
     font_open: bool,
     fonts_list_open: bool,
-    autocomplete_open: bool,
 }
 
 /// Snippets and packages matching the search, as legacy filters them:
@@ -56,8 +59,33 @@ fn matches(snippet: &Snippet, needle: &str) -> bool {
     needle.is_empty() || snippet.display_label().to_lowercase().contains(needle) || snippet.script.to_lowercase().contains(needle)
 }
 
+fn panel_button(id: &str, label: &str, chrome: theme::Chrome, disabled: bool) -> gpui::Stateful<Div> {
+    div().id(SharedString::from(id.to_owned()))
+        .min_h(px(30.)).min_w_0().px_2().py_1()
+        .flex().items_center().justify_center().text_center()
+        .rounded(px(9.)).bg(rgb(chrome.input))
+        .text_size(px(12.)).line_height(px(17.)).font_weight(FontWeight::MEDIUM)
+        .when(!disabled, |d| d.surface_feedback(chrome.input))
+        .when(disabled, |d| d.opacity(0.5))
+        .child(label.to_owned())
+}
+
+fn panel_group(chrome: theme::Chrome) -> Div {
+    div().flex_none().min_w_0().flex().flex_col().gap_2().p(px(10.))
+        .rounded(px(13.)).border_1().border_color(rgb(chrome.divider)).bg(rgb(chrome.tab))
+}
+
+fn panel_label(label: &'static str) -> Div {
+    div().text_size(px(13.)).font_weight(FontWeight::SEMIBOLD).child(tr(label))
+}
+
 impl Shell {
     pub fn toggle_side_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.assistant_open(cx) {
+            self.toggle_assistant(window, cx);
+            self.side_panel.get_or_insert_with(Default::default);
+            return;
+        }
         self.side_panel = match self.side_panel.take() {
             Some(_) => None,
             None => Some(SidePanel::default()),
@@ -70,17 +98,36 @@ impl Shell {
         cx.notify();
     }
 
-    /// The title bar button, shown on terminal tabs.
+    pub(crate) fn render_assistant_button(&self, wide: bool, cx: &mut Context<Self>) -> AnyElement {
+        let available = self.assistant_available(cx);
+        let active = self.assistant_open(cx);
+        div().id("session-assistant").h(px(32.)).flex_none().px_2().flex().gap_2().items_center()
+            .rounded_full().border_1().text_size(px(13.))
+            .when(active, |d| d.bg(rgb(theme::SURFACE_ACTIVE)).surface_feedback(theme::SURFACE_ACTIVE))
+            .when(available && !active, |d| d.icon_feedback())
+            .when(!available, |d| d.opacity(0.35))
+            .child(svg().path(icon("assistant")).size(px(18.)).text_color(rgb(theme::ACCENT)))
+            .when(wide, |d| d.child(tr("Assistant")))
+            .tooltip(move |_, cx| {
+                let label = if available { "AI assistant" } else { "Select a tab with an active connection." };
+                cx.new(|_| super::cloud::Tooltip(tr(label).into())).into()
+            })
+            .when(available, |d| d.on_click(cx.listener(|shell, _, window, cx| shell.toggle_assistant(window, cx))))
+            .into_any_element()
+    }
+
     pub fn render_side_panel_button(&self, cx: &mut Context<Self>) -> AnyElement {
+        let open = self.side_panel.is_some() && !self.assistant_open(cx);
         div()
             .id("side-panel-toggle")
             .size(px(30.))
             .flex()
             .items_center()
             .justify_center()
-            .rounded_md()
+            .rounded(px(12.))
             .icon_feedback()
-            .child(svg().path(icon("side_panel")).w(px(18.)).h(px(14.)).text_color(rgb(if self.side_panel.is_some() { theme::TEXT } else { theme::TEXT_MUTED })))
+            .child(svg().path(icon("side_panel")).w(px(18.)).h(px(14.)).text_color(rgb(if open { theme::TEXT } else { theme::TEXT_MUTED })))
+            .tooltip(move |_, cx| cx.new(|_| super::cloud::Tooltip(tr(if open { "Close side panel" } else { "Open side panel" }).into())).into())
             .on_click(cx.listener(|shell, _, window, cx| shell.toggle_side_panel(window, cx)))
             .into_any_element()
     }
@@ -123,10 +170,6 @@ impl Shell {
     }
 
     fn on_side_panel_key(&mut self, event: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
-        if self.side_panel.as_ref().is_some_and(|p| p.tab == Tab::Assistant) {
-            self.assistant_key(event, cx);
-            return;
-        }
         let Some(panel) = &mut self.side_panel else { return };
         // ↑/↓ step through the themes, as in the legacy list.
         if panel.tab == Tab::Theme {
@@ -177,68 +220,85 @@ impl Shell {
     }
 
     pub(super) fn panel_colors(&self, cx: &gpui::App) -> theme::Chrome {
-        self.chrome(cx).unwrap_or_else(|| theme::Chrome::from_terminal(theme::BACKGROUND))
+        self.chrome(cx).unwrap_or_else(|| super::appearance::chrome(theme::BACKGROUND))
     }
 
     pub fn render_side_panel(&self, window: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         let chrome = self.panel_colors(cx);
         let panel = self.side_panel.as_ref()?;
-        let tab = |id: &str, name: &str, which: Tab, cx: &mut Context<Self>| {
-            let active = panel.tab == which;
-            // Legacy: small icon buttons in a row on the left.
-            div()
-                .id(SharedString::from(id.to_owned()))
-                .size(px(30.))
-                .flex()
-                .items_center()
-                .justify_center()
-                .rounded_md()
-                .when(active, |d| d.bg(rgb(chrome.tab_active)))
-                .surface_feedback(if active { chrome.tab_active } else { chrome.panel })
-                .child(svg().path(icon(name)).size(px(16.)).text_color(rgb(if active { theme::TEXT } else { theme::TEXT_MUTED })))
-                .on_click(cx.listener(move |shell, _, window, cx| {
+        let tabs = [
+            ("panel-tab-terminal", "brand", "Output", Tab::Terminal),
+            ("panel-tab-snippets", "code", "Snippets", Tab::Snippets),
+            ("panel-tab-history", "history", "Commands", Tab::History),
+            ("panel-tab-passwords", "key", "Password", Tab::Passwords),
+            ("panel-tab-theme", "theme", "Themes", Tab::Theme),
+            ("panel-tab-hosts", "servers", "Servers", Tab::Hosts),
+        ].into_iter().map(|(id, name, label, tab)| {
+            let active = panel.tab == tab;
+            div().id(id).size(px(30.)).flex_none().flex().items_center().justify_center()
+                .rounded(px(9.))
+                .when(active, |d| d.bg(rgb(chrome.tab_active)).surface_feedback(chrome.tab_active))
+                .when(!active, |d| d.icon_feedback())
+                .child(super::hosts::colored_icon(name, 17.))
+                .tooltip(move |_, cx| cx.new(|_| super::cloud::Tooltip(tr(label).into())).into())
+                .on_click(cx.listener(move |shell, _, _, cx| {
                     if let Some(panel) = &mut shell.side_panel {
-                        panel.tab = which;
-                        if which == Tab::Assistant {
-                            window.focus(&shell.panel_focus);
-                        }
+                        panel.tab = tab;
                         panel.menu = None;
                         panel.saving = None;
                     }
                     cx.notify();
                 }))
-        };
-        let tabs = div().flex().gap(px(6.)).child(tab("panel-tab-terminal", "navigate", Tab::Terminal, cx)).child(tab("panel-tab-snippets", "snippets", Tab::Snippets, cx)).child(tab("panel-tab-history", "logs", Tab::History, cx)).child(tab("panel-tab-passwords", "keychain", Tab::Passwords, cx)).child(tab("panel-tab-theme", "theme", Tab::Theme, cx)).child(tab("panel-tab-assistant", "agent", Tab::Assistant, cx).tooltip(|_, cx| cx.new(|_| super::cloud::Tooltip(tr("AI assistant").into())).into()));
+        });
+        let close = div().id("close-side-panel").size(px(30.)).flex_none()
+            .flex().items_center().justify_center().rounded(px(9.)).icon_feedback()
+            .child(svg().path(icon("chat_close")).size(px(18.)).text_color(rgb(chrome.text)))
+            .tooltip(|_, cx| cx.new(|_| super::cloud::Tooltip(tr("Close side panel").into())).into())
+            .on_click(cx.listener(|shell, _, window, cx| shell.toggle_side_panel(window, cx)));
+        let header = div().h(px(46.)).flex_none().px_2().flex().items_center().gap(px(3.))
+            .border_b_1().border_color(rgb(chrome.divider))
+            .children(tabs).child(div().flex_1()).child(close);
         let body = match panel.tab {
-            Tab::Terminal => div().flex_1().min_h_0().child(div().id("terminal-panel-scroll").h_full().p(px(2.)).overflow_y_scroll()
-                .child(self.render_panel_terminal(panel, cx))),
+            Tab::Terminal => div().flex_1().min_h_0().child(
+                div().id("terminal-panel-scroll").h_full().p(px(2.)).overflow_y_scroll()
+                    .child(self.render_panel_terminal(panel, cx)),
+            ),
             Tab::Snippets => self.render_panel_snippets(panel, &self.panel_focus, window, cx),
             Tab::History => self.render_panel_history(panel, cx),
             Tab::Passwords => self.render_panel_passwords(cx),
             Tab::Theme => self.render_panel_theme(panel, cx),
-            Tab::Assistant => self.render_assistant(window, cx),
+            Tab::Hosts => div().flex_1().min_h_0().child(div().id("live-hosts").h_full().p(px(2.))
+                .overflow_y_scroll().flex().flex_col().gap_1().children(
+                self.vault.hosts.iter().map(|h| {
+                    let id = h.id;
+                    super::hosts::card(format!("side-host-{id}").into(), self.host_tile(h), h.display_label().into(), h.destination())
+                        .flex_none().h(px(54.)).px_2().bg(rgb(chrome.tab))
+                        .on_click(cx.listener(move |sh, _, w, cx| sh.connect_host(id, w, cx)))
+                }),
+            )),
         };
         let menu = panel.menu.map(|(id, at)| self.render_panel_menu(id, at, cx));
         let reveal = super::motion::page(body, ("side-panel-page", panel.tab as usize));
+        let content = div()
+            .flex_1().min_w_0().h_full().flex().flex_col()
+            .rounded(px(18.)).border_1().border_color(rgb(chrome.divider))
+            .bg(rgb(chrome.panel)).text_color(rgb(chrome.text))
+            .text_size(px(13.)).line_height(px(19.))
+            .child(header)
+            .child(div().flex_1().min_h_0().p_2().flex().flex_col().child(reveal));
         Some(
             div()
                 .id("side-panel")
                 .track_focus(&self.panel_focus)
                 .on_key_down(cx.listener(Self::on_side_panel_key))
-                .w(px(WIDTH))
-                .h_full()
-                .flex_none()
-                .p(px(10.))
-                .flex()
-                .flex_col()
-                .gap(px(12.))
-                .bg(rgb(chrome.panel))
-                .text_color(rgb(chrome.text))
-                .border_l_1()
-                .border_color(rgb(chrome.divider))
-                .text_sm()
-                .child(tabs)
-                .child(reveal)
+                .w(px(self.panel_width)).h_full().flex_none().relative().flex()
+                .child(div().id("resize-panel").w(px(8.)).h_full().flex_none().cursor_col_resize()
+                    .hover(|d| d.bg(rgb(chrome.tab_active)))
+                    .on_mouse_down(MouseButton::Left, cx.listener(|sh, _, _, cx| {
+                        sh.panel_resize = true;
+                        cx.stop_propagation();
+                    })))
+                .child(content)
                 .children(menu)
                 .into_any_element(),
         )
@@ -248,39 +308,29 @@ impl Shell {
         let chrome = self.panel_colors(cx);
         let needle = panel.search.trim().to_lowercase();
         let focused = focus.is_focused(window) && panel.saving.is_none();
-        let new = div()
-            .id("panel-new-snippet")
-            .surface_feedback(chrome.input)
-            .h(px(30.))
-            .px_2()
-            .flex()
-            .items_center()
-            .gap_1()
-            .rounded_md()
-            .bg(rgb(chrome.input))
-            .text_xs()
-            .font_weight(FontWeight::BOLD)
-            .text_color(rgb(theme::TEXT))
-            .child(svg().path(icon("snippets")).size(px(14.)).text_color(rgb(theme::TEXT)))
-            .child(tr("New Snippet"))
+        let new = div().id("panel-new-snippet").flex_none().size(px(34.))
+            .flex().items_center().justify_center().rounded(px(10.))
+            .bg(rgb(chrome.input)).surface_feedback(chrome.input)
+            .child(svg().path(icon("plus")).size(px(15.)).text_color(rgb(chrome.text)))
+            .tooltip(|_, cx| cx.new(|_| super::cloud::Tooltip(tr("New Snippet").into())).into())
             .on_click(cx.listener(|shell, _, window, cx| shell.panel_edit_snippet(None, window, cx)));
         let empty = panel.search.is_empty();
         let search = div()
             .id("panel-search")
-            .flex_1()
-            .h(px(30.))
+            .flex_1().min_w_0()
+            .h(px(34.))
             .px_2()
             .flex()
             .items_center()
             .gap_2()
-            .rounded_md()
+            .rounded(px(12.))
             .bg(rgb(chrome.input))
             .border_1()
             .border_color(rgb(if focused { theme::ACCENT } else { chrome.input }))
             .child(svg().path(icon("search")).size(px(12.)).text_color(rgb(theme::TEXT_MUTED)))
             .child(text_input::text("panel-search", &panel.search, tr("Search"), focused, Mode::Line, cx));
         let search = text_input::field(search, "panel-search", Mode::Line, |shell, window, _| window.focus(&shell.panel_focus), cx);
-        let header = div().flex().gap_2().when(empty, |d| d.child(new)).child(search);
+        let header = div().flex_none().flex().gap_2().child(search).when(empty, |d| d.child(new));
 
         let mut list = div().id("panel-snippets").flex_1().p(px(2.)).overflow_y_scroll().flex().flex_col().gap(px(4.));
         let mut any = false;
@@ -296,15 +346,16 @@ impl Shell {
             list = list.child(
                 div()
                     .id(SharedString::from(format!("panel-package-{id}")))
+                    .flex_none().bg(rgb(chrome.tab)).surface_feedback(chrome.tab)
                     .px_2()
                     .py(px(8.))
                     .flex()
                     .items_center()
                     .gap_2()
-                    .rounded_md()
-                    .hover(move |s| s.bg(rgb(chrome.tab)))
-                    .child(svg().path(icon("snippets_package")).size(px(16.)).text_color(rgb(theme::TEXT)))
-                    .child(div().flex_1().min_w_0().flex().flex_col().child(div().truncate().text_color(rgb(theme::TEXT)).child(package.label.clone())).child(div().text_xs().text_color(rgb(theme::TEXT_MUTED)).child(format!("{count} {}", if count == 1 { "snippet" } else { "snippets" }))))
+                    .rounded(px(12.))
+                    .child(super::hosts::colored_icon("snippets_package", 16.))
+                    .child(div().flex_1().min_w_0().truncate().font_weight(FontWeight::SEMIBOLD).child(package.label.clone()))
+                    .child(div().text_xs().text_color(rgb(chrome.muted)).child(count.to_string()))
                     .child(
                         svg()
                             .path(icon("caret_down"))
@@ -357,15 +408,16 @@ impl Shell {
         let selected = panel.selected == Some(id);
         div()
             .id(SharedString::from(format!("panel-snippet-{id}")))
+            .flex_none()
             .when(nested, |d| d.ml(px(16.)))
             .px_2()
             .py(px(8.))
             .flex()
             .flex_col()
             .gap_1()
-            .rounded_md()
+            .rounded(px(12.))
             .when(selected, |d| d.bg(rgb(chrome.tab_active)))
-            .hover(move |s| s.bg(rgb(chrome.tab)))
+            .when(!selected, |d| d.icon_feedback())
             .child(div().truncate().text_color(rgb(theme::TEXT)).child(snippet.display_label().to_owned()))
             .child(
                 div()
@@ -398,7 +450,21 @@ impl Shell {
     fn render_panel_menu(&self, id: u64, at: Point<Pixels>, cx: &mut Context<Self>) -> AnyElement {
         let script = self.vault.snippet(id).map(|s| s.script.clone()).unwrap_or_default();
         let (run, all, paste, copy) = (script.clone(), script.clone(), script.clone(), script);
+        let chrome = self.panel_colors(cx);
         let items = menu_panel("panel-snippet-menu")
+            .child(div().px_2().py_1().text_xs().text_color(rgb(chrome.muted)).child(tr("Quick actions")))
+            .child(div().flex().gap_1().p_1().children((0..6).map(|i|{
+                panel_button(&format!("assign-{i}"), &(i+1).to_string(), chrome, false).px_1().flex_1()
+                    .on_click(cx.listener(move|sh,_,_,cx|{
+                        if sh.vault.snippet(id).is_none(){return}
+                        sh.vault.quick_actions[i]=Some(id);
+                        sh.save_vault();
+                        if let Some(panel) = &mut sh.side_panel {
+                            panel.menu = None
+                        }
+                        cx.notify();
+                    }))
+            })))
             .child(menu_row("panel-menu-run".into(), tr("Run"), false, false).on_click(cx.listener(move |shell, _, window, cx| shell.panel_send(&run, true, window, cx))))
             .child(menu_row("panel-menu-edit".into(), tr("Edit"), false, false).on_click(cx.listener(move |shell, _, window, cx| shell.panel_edit_snippet(Some(id), window, cx))))
             .child(menu_row("panel-menu-all".into(), tr("Run in all tabs"), false, false).on_click(cx.listener(move |shell, _, _, cx| shell.run_in_all_tabs(&all, cx))))
@@ -411,9 +477,7 @@ impl Shell {
                 cx.notify();
             })))
             .child(
-                menu_row("panel-menu-more".into(), "View more", false, false)
-                    .child(div().flex_1())
-                    .child(div().text_xs().text_color(rgb(theme::TEXT_MUTED)).child("Click"))
+                menu_row("panel-menu-more".into(), tr("More"), false, false)
                     .on_click(cx.listener(move |shell, _, _, cx| {
                         if let Some(panel) = &mut shell.side_panel {
                             panel.selected = if panel.selected == Some(id) { None } else { Some(id) };
@@ -440,6 +504,9 @@ impl Shell {
     }
 
     pub(super) fn open_quick_panel(&mut self, tab: Tab, cx: &mut Context<Self>) {
+        if let Some(view) = self.active_terminal() {
+            view.update(cx, |v, _| v.assistant_open = false);
+        }
         let panel = self.side_panel.get_or_insert_with(Default::default);
         panel.tab = tab;
         panel.menu = None;
@@ -449,8 +516,8 @@ impl Shell {
 
     fn render_panel_passwords(&self, cx: &mut Context<Self>) -> Div {
         let chrome = self.panel_colors(cx);
-        let body = div().flex().flex_col().gap_2()
-            .child(div().font_weight(FontWeight::SEMIBOLD).child(tr("Password")));
+        let body = div().flex().flex_col().gap_2().p(px(2.))
+            .child(panel_label("Password"));
         let Some(view) = self.active_terminal().filter(|v| v.read(cx).assistant_ssh().is_some()) else {
             return body.child(tr("Connect to an SSH host first."));
         };
@@ -472,9 +539,9 @@ impl Shell {
         for (index, (id, label, username)) in choices.into_iter().enumerate() {
             let target = view.clone();
             list = list.child(div().id(("paste-password", index)).flex_none()
-                .flex().items_center().gap_2().px_3().py_2().rounded_md()
+                .flex().items_center().gap_2().px_3().py_2().rounded(px(12.))
                 .bg(rgb(chrome.tab)).surface_feedback(chrome.tab)
-                .child(svg().path(icon("keychain")).size(px(16.)).flex_none().text_color(rgb(chrome.muted)))
+                .child(super::hosts::colored_icon("key", 17.))
                 .child(div().flex_1().min_w_0().flex().flex_col()
                     .child(div().truncate().child(label))
                     .children(username.map(|name| div().truncate().text_xs().text_color(rgb(chrome.muted)).child(name))))
@@ -498,19 +565,19 @@ impl Shell {
             .child(tr("Paste only at a password prompt with echo disabled."))).child(list)
     }
 
-    fn cpu_button(&self, panel: &SidePanel, cx: &mut Context<Self>) -> Option<AnyElement> {
-        use super::dialog::{button, Kind};
+    fn cpu_button(&self, panel: &SidePanel, cx: &Context<Self>) -> Option<AnyElement> {
         let view = self.active_terminal()?;
         view.read(cx).assistant_ssh()?;
         let generation = view.read(cx).generation;
         let id = view.entity_id();
         let label = panel.cpu.as_ref().filter(|(v, g, _)| (*v, *g) == (id, generation))
             .map_or(tr("Measure CPU (Linux)"), |(_, _, text)| text.as_str());
-        Some(button("measure-cpu", label, Kind::Regular, label == "CPU…")
+        Some(panel_button("measure-cpu", label, self.panel_colors(cx), label == "CPU…")
             .on_click(cx.listener(move |shell, _, _, cx| {
                 if shell.active_terminal().as_ref() != Some(&view) || view.read(cx).generation != generation { return; }
                 let Some(session) = view.read(cx).assistant_ssh() else { return };
                 let Some(panel) = shell.side_panel.as_mut() else { return };
+                if panel.cpu.as_ref().is_some_and(|(v, g, text)| (*v, *g) == (id, generation) && text == "CPU…") { return; }
                 panel.cpu = Some((id, generation, "CPU…".to_owned()));
                 let reply = session.cpu_usage();
                 cx.spawn(async move |this, cx| {
@@ -548,27 +615,15 @@ impl Shell {
                 .child(div().text_color(rgb(theme::TEXT)).child(tr("You don't have shell history yet")))
                 .child(div().text_xs().text_color(rgb(theme::TEXT_MUTED)).child(tr("Connect to a host via SSH to see your shell history here.")));
         }
-        let button = |id: String, text: &str, accent: bool| {
-            div()
-                .id(SharedString::from(id))
-                .h(px(22.))
-                .px_2()
-                .flex()
-                .items_center()
-                .justify_center()
-                .rounded_md()
-                .bg(rgb(if accent { theme::ACCENT } else { chrome.tab_active }))
-                .text_xs()
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(rgb(if accent { theme::ON_ACCENT } else { chrome.text }))
-                .child(text.to_owned())
+        let button = |id: String, text: &str| {
+            panel_button(&id, text, chrome, false).min_h(px(26.)).py_0()
         };
         let rows = commands.into_iter().map(|(i, command)| {
             let hover = SharedString::from(format!("panel-history-{i}"));
             let saving = panel.saving.as_ref().filter(|(row, _)| *row == i).map(|(_, l)| l.clone());
             let script = command.script.clone();
             let actions: AnyElement = if saving.is_some() {
-                button(format!("panel-history-done-{i}"), tr("Done"), true)
+                button(format!("panel-history-done-{i}"), tr("Done"))
                     .on_click(cx.listener(move |shell, _, _, cx| {
                         let label = shell.side_panel.as_mut().and_then(|p| p.saving.take()).map(|(_, l)| l).unwrap_or_default();
                         shell.save_panel_history(i, label);
@@ -576,21 +631,21 @@ impl Shell {
                     }))
                     .into_any_element()
             } else if panel.saved.contains(&i) {
-                div().text_xs().text_color(rgb(theme::ACCENT)).child("saved").into_any_element()
+                svg().path(icon("check")).size(px(14.)).text_color(rgb(theme::ACCENT)).into_any_element()
             } else {
                 div()
                     .flex()
                     .gap_1()
                     .invisible()
                     .group_hover(hover.clone(), |s| s.visible())
-                    .child(button(format!("panel-history-save-{i}"), tr("SAVE"), true).on_click(cx.listener(move |shell, _, window, cx| {
+                    .child(button(format!("panel-history-save-{i}"), tr("Save")).on_click(cx.listener(move |shell, _, window, cx| {
                         if let Some(panel) = &mut shell.side_panel {
                             panel.saving = Some((i, String::new()));
                         }
                         window.focus(&shell.panel_focus);
                         cx.notify();
                     })))
-                    .child(button(format!("panel-history-paste-{i}"), tr("PASTE"), false).on_click(cx.listener(move |shell, _, window, cx| shell.panel_send(&script, false, window, cx))))
+                    .child(button(format!("panel-history-paste-{i}"), tr("Paste")).on_click(cx.listener(move |shell, _, window, cx| shell.panel_send(&script, false, window, cx))))
                     .into_any_element()
             };
             let title = match saving {
@@ -600,29 +655,27 @@ impl Shell {
                 }
                 None => div().truncate().font_family("Menlo").text_xs().text_color(rgb(theme::TEXT)).child(command.script.clone()).into_any_element(),
             };
-            div().id(hover.clone()).group(hover).px_2().py(px(8.)).flex().items_center().gap_2().rounded_md().hover(move |s| s.bg(rgb(chrome.tab))).child(div().flex_1().min_w_0().child(title)).child(actions)
+            div().id(hover.clone()).group(hover).px_2().py(px(6.)).flex_none()
+                .flex().items_center().gap_2().rounded(px(10.)).hover(super::pointer::hover)
+                .child(div().flex_1().min_w_0().child(title)).child(actions)
         });
         div().flex_1().min_h_0().child(div().id("panel-history").size_full().p(px(2.)).overflow_y_scroll().flex().flex_col().children(rows))
     }
 
-    /// Theme: «Font» (family and Text Size) and «Themes»; both change
-    /// Settings → Terminal and every open terminal, as the legacy global theme does.
-    /// Legacy «Terminal» tab: Search terminal (opens the terminal's search bar,
-    /// ↑/↓ step through matches) and the Autocomplete setting.
-    fn render_panel_terminal(&self, panel: &SidePanel, cx: &mut Context<Self>) -> Div {
-        let chrome = self.panel_colors(cx);
-        let step = |id: &str, previous: bool, cx: &mut Context<Self>| {
-            let caret = svg().path(icon("caret_down")).w(px(9.)).h(px(6.)).text_color(rgb(theme::TEXT_MUTED));
-            div()
-                .id(SharedString::from(id.to_owned()))
-                .size(px(20.))
-                .flex()
-                .items_center()
-                .justify_center()
-                .rounded_sm()
-                .hover(move |s| s.bg(rgb(chrome.tab_active)))
-                .child(if previous { caret.with_transformation(gpui::Transformation::rotate(gpui::percentage(0.5))) } else { caret })
+    fn panel_terminal_search(&self, chrome: theme::Chrome, cx: &mut Context<Self>) -> gpui::Stateful<Div> {
+        let shortcut = self.vault.shortcuts.current_scheme()
+            .and_then(|(_, scheme)| scheme.shortcut("openTerminalSearch")
+                .map(|s| termian_native::shortcuts::display(s).join(" ")));
+        let step = |id: &'static str, previous: bool| {
+            div().id(id).size(px(26.)).flex_none().flex().items_center().justify_center()
+                .rounded(px(7.)).icon_feedback()
+                .child(svg().path(icon("chat_chevron")).size(px(15.)).text_color(rgb(chrome.muted))
+                    .when(previous, |s| s.with_transformation(gpui::Transformation::rotate(gpui::percentage(0.5)))))
+                .tooltip(move |_, cx| cx.new(|_| super::cloud::Tooltip(
+                    tr(if previous { "Previous match" } else { "Next match" }).into()
+                )).into())
                 .on_click(cx.listener(move |shell, _, window, cx| {
+                    cx.stop_propagation();
                     if let Some(view) = shell.active_terminal() {
                         view.update(cx, |view, cx| {
                             view.open_search(window, cx);
@@ -631,177 +684,233 @@ impl Shell {
                     }
                 }))
         };
-        let search = div()
-            .id("panel-terminal-search")
-            .surface_feedback(chrome.input)
-            .h(px(32.))
-            .px_2()
-            .flex()
-            .items_center()
-            .gap_2()
-            .rounded(px(5.))
-            .bg(rgb(chrome.input))
-            .child(svg().path(icon("search")).size(px(14.)).text_color(rgb(theme::TEXT_MUTED)))
-            .child(div().flex_1().text_xs().text_color(rgb(theme::TEXT_MUTED)).child(termian_native::ui_format!("Search terminal - {}", "Поиск в терминале: {}", if cfg!(target_os = "macos") { "⌘ + F" } else { "Ctrl + F" })))
+        div().id("panel-terminal-search").h(px(36.)).flex_none()
+            .pl_2().pr_1().flex().items_center().gap_1().rounded(px(11.))
+            .bg(rgb(chrome.input)).surface_feedback(chrome.input)
+            .child(svg().path(icon("search")).size(px(15.)).flex_none().text_color(rgb(chrome.muted)))
+            .child(div().flex_1().min_w_0().truncate().text_color(rgb(chrome.muted)).child(tr("Search terminal")))
+            .when_some(shortcut.filter(|_| self.panel_width >= 330.), |d, keys| {
+                d.child(div().text_xs().text_color(rgb(chrome.muted)).child(keys))
+            })
+            .child(step("panel-terminal-search-prev", true))
+            .child(step("panel-terminal-search-next", false))
             .on_click(cx.listener(|shell, _, window, cx| {
                 if let Some(view) = shell.active_terminal() {
                     view.update(cx, |view, cx| view.open_search(window, cx));
                 }
             }))
-            .child(step("panel-terminal-search-prev", true, cx))
-            .child(step("panel-terminal-search-next", false, cx));
-        let on = self.vault.terminal.autocomplete;
-        let open = panel.autocomplete_open;
-        let caret = svg().path(icon("caret_down")).w(px(9.)).h(px(6.)).text_color(rgb(theme::TEXT));
-        let autocomplete = div()
-            .flex()
-            .items_center()
-            .justify_between()
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(5.))
-                    .text_color(rgb(theme::TEXT))
-                    .child(tr("Autocomplete"))
-                    .child(div().px(px(4.)).rounded(px(3.)).border_1().border_color(rgb(theme::TEXT_MUTED)).text_size(px(9.)).font_weight(FontWeight::BOLD).text_color(rgb(theme::TEXT_MUTED)).child("BETA")),
-            )
-            .child(
-                div()
-                    .id("panel-autocomplete")
-                    .rounded_sm().icon_feedback()
-                    .flex()
-                    .items_center()
-                    .gap(px(5.))
-                    .cursor_pointer()
-                    .text_color(rgb(theme::TEXT))
-                    .child(if on { tr("Enabled") } else { tr("Disabled") })
-                    .child(if open { caret.with_transformation(gpui::Transformation::rotate(gpui::percentage(0.5))) } else { caret })
-                    .on_click(cx.listener(|shell, _, _, cx| {
-                        if let Some(panel) = &mut shell.side_panel {
-                            panel.autocomplete_open = !panel.autocomplete_open;
+    }
+
+    fn panel_quick_actions(&self, chrome: theme::Chrome, cx: &Context<Self>) -> Div {
+        let slots = &self.vault.quick_actions;
+        let empty = slots.iter().all(Option::is_none);
+        let columns = if empty { slots.len() } else { 2 };
+        let mut group = panel_group(chrome).child(panel_label("Quick actions"));
+        for (row, chunk) in slots.chunks(columns).enumerate() {
+            let buttons = chunk.iter().enumerate().map(|(column, id)| {
+                let index = row * columns + column;
+                let snippet = id.and_then(|id| self.vault.snippet(id));
+                let button = panel_button(&format!("quick-{index}"), &(index + 1).to_string(), chrome, snippet.is_none())
+                    .flex_1().px_1();
+                let Some(snippet) = snippet else { return button };
+                let label = snippet.display_label().to_owned();
+                button.justify_start().px_2().gap_2()
+                    .child(div().flex_1().min_w_0().truncate().text_left().child(label.clone()))
+                    .tooltip(move |_, cx| cx.new(|_| super::cloud::Tooltip(label.clone())).into())
+                    .on_click(cx.listener(move |shell, _, window, cx| {
+                        if let Some(script) = shell.vault.quick_actions[index]
+                            .and_then(|id| shell.vault.snippet(id)).map(|s| s.script.clone())
+                        {
+                            shell.panel_send(&script, true, window, cx);
                         }
+                    }))
+                    .on_mouse_down(MouseButton::Right, cx.listener(move |shell, _, _, cx| {
+                        shell.vault.quick_actions[index] = None;
+                        shell.save_vault();
                         cx.notify();
-                    })),
-            );
-        let choices = open.then(|| {
-            super::settings_terminal::menu_list(
-                [(tr("Enabled"), true), (tr("Disabled"), false)]
-                    .into_iter()
-                    .map(|(text, value)| {
-                        super::settings_terminal::menu_item(format!("panel-autocomplete-{text}").into(), text, value == on)
-                            .on_click(cx.listener(move |shell, _, _, cx| {
-                                if let Some(panel) = &mut shell.side_panel {
-                                    panel.autocomplete_open = false;
-                                }
-                                shell.update_terminal(|t| t.autocomplete = value, cx);
-                            }))
-                            .into_any_element()
-                    })
-                    .collect(),
-            )
-            .bg(rgb(chrome.input))
-            .flex()
-            .flex_col()
-        });
-        let controls = self.active_terminal().map(|view| {
-            use super::dialog::{button, Kind};
-            let v = view.read(cx);
-            let (recording, playing, saved) = v.macro_controls();
-            let ready = v.automation_ready();
-            let record = view.clone();
-            let generation = v.generation;
-            let review = view.clone();
-            let replay = view.clone();
-            let persist = view.clone();
-            let scheduled = v.macro_scheduled();
-            let schedule = (saved && !playing && !recording && !scheduled && ready).then(|| {
-                div().flex().flex_col().gap_1()
-                    .child(div().text_xs().text_color(rgb(theme::TEXT_MUTED)).child(tr("Schedule one replay in this terminal")))
-                    .child(div().flex().flex_wrap().gap_1().children([
-                        (1, "1 min"), (5, "5 min"), (30, "30 min"),
-                    ].into_iter().map(|(minutes, label)| {
-                        let target = view.clone();
-                        button(&format!("macro-schedule-{minutes}"), tr(label), Kind::Regular, false)
-                            .on_click(cx.listener(move |shell, _, window, cx| {
-                                let owner = cx.weak_entity();
-                                target.update(cx, |v, cx| {
-                                    if v.generation == generation { v.schedule_macro(minutes, owner, window, cx); }
-                                });
-                                if shell.side_panel.is_some() { cx.notify(); }
-                            }))
-                    })))
+                    }))
             });
-            let progress = v.macro_progress().map(|(message, error)| div().text_xs()
-                .text_color(rgb(if error { theme::ERROR } else if playing { theme::ACCENT } else { theme::TEXT_MUTED }))
-                .child(message));
-            let commands = v.macro_review();
-            let list = commands.map(|commands| {
-                let rows = commands.iter().enumerate().map(|(index, command)| {
-                    let mut row = div().flex().flex_col().flex_none().gap_1().p_1()
-                        .child(div().font_family("Menlo").text_xs().child(format!("{}. {}", index + 1, command)));
-                    if !playing && !recording {
-                        let target = view.clone();
-                        let expected = command.clone();
-                        row = row.child(button(&format!("macro-remove-{index}"), tr("Remove from macro"), Kind::Text, false)
-                            .on_click(cx.listener(move |_, _, _, cx| {
-                                target.update(cx, |v, _| {
-                                    if v.generation == generation { v.remove_macro_command(index, &expected); }
-                                });
-                                cx.notify();
-                            })));
+            group = group.child(div().flex().gap_1().children(buttons));
+        }
+        group.when(empty, |d| d.child(div().text_xs().text_color(rgb(chrome.muted))
+            .child(tr("Right-click a snippet to assign it."))))
+    }
+
+    fn render_panel_terminal(&self, panel: &SidePanel, cx: &mut Context<Self>) -> Div {
+        let chrome = self.panel_colors(cx);
+        let mut body = div().flex().flex_col().gap_2()
+            .child(self.panel_terminal_search(chrome, cx));
+        let Some(view) = self.active_terminal() else { return body };
+        let v = view.read(cx);
+        let (sent, received) = v.traffic();
+        let counter = |arrow: &'static str, color: u32, name: &str, bytes: u64| {
+            div().flex().items_center().gap_1().text_xs().text_color(rgb(chrome.muted))
+                .child(svg().path(icon(arrow)).size(px(14.)).text_color(rgb(color)))
+                .child(format!("{name} {bytes} B"))
+        };
+        let copy = [1, 3, 5, 10].map(|count| {
+            panel_button(&format!("copy-result-{count}"), &count.to_string(), chrome, false)
+                .flex_1()
+                .on_click(cx.listener(move |shell, _, _, cx| {
+                    if let Some(view) = shell.active_terminal() {
+                        view.update(cx, |v, cx| v.copy_result(count, cx));
                     }
-                    row
-                });
-                div().id("macro-commands").max_h(px(180.)).p(px(2.)).overflow_y_scroll()
-                    .flex().flex_col().bg(rgb(chrome.input)).children(rows)
-            });
-            div().flex().flex_col().gap_1()
-                .child(button("macro-record", tr(if recording { "Finish recording" } else { "Record command macro" }), Kind::Regular, !recording && !ready)
-                    .on_click(cx.listener(move |_, _, window, cx| {
-                        record.update(cx, |v, _| { v.toggle_record(); v.focus(window); });
-                        cx.notify();
-                    })))
-                .when(saved, |d| d.child(button("macro-review", tr(if commands.is_some() { "Hide recorded commands" } else { "Review recorded commands" }), Kind::Regular, false)
-                    .on_click(cx.listener(move |_, _, _, cx| {
-                        review.update(cx, |v, _| {
-                            if v.generation == generation { v.toggle_macro_review(); }
-                        });
-                        cx.notify();
-                    }))))
-                .children(list)
-                .when(v.macro_can_save(), |d| d.child(button("macro-save", tr(if saved { "Save macro on this device" } else { "Clear saved macro" }), Kind::Regular, false)
-                    .on_click(cx.listener(move |_, _, _, cx| {
-                        persist.update(cx, |v, _| {
-                            if v.generation == generation { v.save_macro(); }
-                        });
-                        cx.notify();
-                    }))))
-                .children(schedule)
-                .when(scheduled, |d| d.child(button("macro-cancel-schedule", tr("Cancel scheduled replay"), Kind::Regular, false)
-                    .on_click(cx.listener(move |_, _, _, cx| {
-                        view.update(cx, |v, _| {
-                            if v.generation == generation { v.cancel_macro_schedule(); }
-                        });
-                        cx.notify();
-                    }))))
-                .children(progress)
-                .child(button("macro-replay", tr(if playing { "Stop replay" } else { "Replay macro" }), Kind::Regular, !playing && (!ready || !saved || recording))
-                    .on_click(cx.listener(move |_, _, _, cx| {
-                        replay.update(cx, |v, _| { if v.generation == generation { v.set_macro_replay(!playing); } });
-                        cx.notify();
-                    })))
+                }))
         });
-        div()
-            .flex()
-            .flex_col()
-            .gap(px(12.))
-            .child(search)
+        body = body.child(panel_group(chrome)
+            .child(div().flex().flex_wrap().gap_2().justify_between()
+                .child(counter("arrow_up", super::hosts::icon_color("upload"), "TX", sent))
+                .child(counter("arrow_down", super::hosts::icon_color("download"), "RX", received)))
             .children(self.cpu_button(panel, cx))
-            .children(controls)
-            .child(div().h(px(1.)).w_full().bg(rgb(chrome.divider)))
-            .child(autocomplete)
-            .children(choices)
+            .child(div().h(px(1.)).bg(rgb(chrome.divider)))
+            .child(div().flex().items_center().gap_2()
+                .child(svg().path(icon("copy")).size(px(15.)).text_color(rgb(chrome.muted)))
+                .child(panel_label("Copy output")))
+            .child(div().flex().gap_1().children(copy)));
+
+        let height = self.vault.terminal.line_height;
+        let step = |id: &str, label: &str, delta: i32| {
+            let value = (height as i32 + delta).clamp(100, 220) as u16;
+            panel_button(id, label, chrome, value == height).size(px(30.)).flex_none().px_0().text_size(px(16.))
+                .when(value != height, |d| d.on_click(cx.listener(move |shell, _, _, cx| {
+                    shell.update_terminal(|settings| settings.line_height = value, cx);
+                })))
+        };
+        let on = self.vault.terminal.autocomplete;
+        body = body.child(panel_group(chrome)
+            .child(div().flex().items_center().gap_1()
+                .child(div().flex_1().min_w_0().child(tr("Line height")))
+                .child(step("lh--", "−", -5))
+                .child(div().w(px(46.)).text_center().child(format!("{height}%")))
+                .child(step("lh-+", "+", 5)))
+            .child(div().h(px(1.)).bg(rgb(chrome.divider)))
+            .child(div().id("panel-autocomplete").flex().min_h(px(30.)).items_center().gap_2()
+                .mx(px(-4.)).px_1().rounded(px(8.)).icon_feedback()
+                .child(div().flex_1().min_w_0().child(tr("Autocomplete")))
+                .child(super::settings_terminal::toggle(on))
+                .on_click(cx.listener(|shell, _, _, cx| {
+                    shell.update_terminal(|settings| settings.autocomplete = !settings.autocomplete, cx);
+                }))))
+            .child(self.panel_quick_actions(chrome, cx));
+
+        if v.assistant_ssh().is_some() {
+            let actions = ["Chrome", "Edge", "Firefox", "Stop"].map(|name| {
+                panel_button(name, tr(name), chrome, false).flex_grow()
+                    .on_click(cx.listener(move |shell, _, _, cx| {
+                        if let Some(view) = shell.active_terminal() {
+                            view.update(cx, |v, cx| v.start_browser(name, cx));
+                            cx.notify();
+                        }
+                    }))
+            });
+            body = body.child(panel_group(chrome)
+                .child(panel_label("Local SOCKS5 or remote Firefox (Xpra)"))
+                .child(div().flex().flex_wrap().gap_1().children(actions))
+                .when(!v.browser_status.is_empty(), |d| d.child(div().text_xs()
+                    .text_color(rgb(chrome.muted)).child(v.browser_status.clone()))));
+        }
+        body.child(self.panel_macro(view, chrome, cx))
+    }
+
+    fn panel_macro(
+        &self, view: gpui::Entity<super::terminal_view::TerminalView>, chrome: theme::Chrome, cx: &mut Context<Self>,
+    ) -> Div {
+        let v = view.read(cx);
+        let (recording, playing, saved) = v.macro_controls();
+        let ready = v.automation_ready();
+        let record = view.clone();
+        let generation = v.generation;
+        let review = view.clone();
+        let replay = view.clone();
+        let persist = view.clone();
+        let scheduled = v.macro_scheduled();
+        let schedule = (saved && !playing && !recording && !scheduled && ready).then(|| {
+            div().flex().flex_col().gap_1()
+                .child(div().text_xs().text_color(rgb(theme::TEXT_MUTED)).child(tr("Schedule one replay in this terminal")))
+                .child(div().flex().flex_wrap().gap_1().children([
+                    (1, "1 min"), (5, "5 min"), (30, "30 min"),
+                ].into_iter().map(|(minutes, label)| {
+                    let target = view.clone();
+                    panel_button(&format!("macro-schedule-{minutes}"), tr(label), chrome, false).flex_grow()
+                        .on_click(cx.listener(move |shell, _, window, cx| {
+                            let owner = cx.weak_entity();
+                            target.update(cx, |v, cx| {
+                                if v.generation == generation { v.schedule_macro(minutes, owner, window, cx); }
+                            });
+                            if shell.side_panel.is_some() { cx.notify(); }
+                        }))
+                })))
+        });
+        let progress = v.macro_progress().map(|(message, error)| div().text_xs()
+            .text_color(rgb(if error { theme::ERROR } else if playing { theme::ACCENT } else { theme::TEXT_MUTED }))
+            .child(message));
+        let commands = v.macro_review();
+        let list = commands.map(|commands| {
+            let rows = commands.iter().enumerate().map(|(index, command)| {
+                let mut row = div().flex().flex_col().flex_none().gap_1().p_1()
+                    .child(div().font_family("Menlo").text_xs().child(format!("{}. {}", index + 1, command)));
+                if !playing && !recording {
+                    let target = view.clone();
+                    let expected = command.clone();
+                    row = row.child(panel_button(&format!("macro-remove-{index}"), tr("Remove from macro"), chrome, false)
+                        .on_click(cx.listener(move |_, _, _, cx| {
+                            target.update(cx, |v, _| {
+                                if v.generation == generation { v.remove_macro_command(index, &expected); }
+                            });
+                            cx.notify();
+                        })));
+                }
+                row
+            });
+            div().id("macro-commands").max_h(px(180.)).p(px(2.)).overflow_y_scroll()
+                .flex().flex_col().rounded(px(9.)).bg(rgb(chrome.panel)).children(rows)
+        });
+        let can_record = recording || ready;
+        let can_replay = playing || ready && saved && !recording;
+        let actions = div().flex().flex_wrap().gap_1()
+            .child(panel_button("macro-record", tr(if recording { "Finish recording" } else { "Start recording" }), chrome, !can_record)
+                .flex_grow()
+                .when(can_record, |d| d.on_click(cx.listener(move |_, _, window, cx| {
+                    record.update(cx, |v, _| {
+                        if v.generation == generation { v.toggle_record(); v.focus(window); }
+                    });
+                    cx.notify();
+                }))))
+            .child(panel_button("macro-replay", tr(if playing { "Stop replay" } else { "Replay" }), chrome, !can_replay)
+                .flex_grow()
+                .when(can_replay, |d| d.on_click(cx.listener(move |_, _, _, cx| {
+                    replay.update(cx, |v, _| {
+                        if v.generation == generation { v.set_macro_replay(!playing); }
+                    });
+                    cx.notify();
+                }))));
+        panel_group(chrome)
+            .child(panel_label("Command macro"))
+            .child(actions)
+            .when(saved, |d| d.child(panel_button("macro-review", tr(if commands.is_some() { "Hide recorded commands" } else { "Review recorded commands" }), chrome, false)
+                .on_click(cx.listener(move |_, _, _, cx| {
+                    review.update(cx, |v, _| {
+                        if v.generation == generation { v.toggle_macro_review(); }
+                    });
+                    cx.notify();
+                }))))
+            .children(list)
+            .when(v.macro_can_save(), |d| d.child(panel_button("macro-save", tr(if saved { "Save macro on this device" } else { "Clear saved macro" }), chrome, false)
+                .on_click(cx.listener(move |_, _, _, cx| {
+                    persist.update(cx, |v, _| {
+                        if v.generation == generation { v.save_macro(); }
+                    });
+                    cx.notify();
+                }))))
+            .children(schedule)
+            .when(scheduled, |d| d.child(panel_button("macro-cancel-schedule", tr("Cancel scheduled replay"), chrome, false)
+                .on_click(cx.listener(move |_, _, _, cx| {
+                    view.update(cx, |v, _| {
+                        if v.generation == generation { v.cancel_macro_schedule(); }
+                    });
+                    cx.notify();
+                }))))
+            .children(progress)
     }
 
     fn render_panel_theme(&self, panel: &SidePanel, cx: &mut Context<Self>) -> Div {
@@ -809,31 +918,16 @@ impl Shell {
         let settings = &self.vault.terminal;
         let size = settings.font_size;
         let step = |id: &str, text: &str, disabled: bool| {
-            div()
-                .id(SharedString::from(id.to_owned()))
-                .size(px(36.))
-                .flex()
-                .items_center()
-                .justify_center()
-                .rounded_md()
-                .bg(rgb(chrome.tab_active))
-                .font_weight(FontWeight::BOLD)
-                .text_color(rgb(theme::TEXT))
-                .when(!disabled, |d| d.surface_feedback(chrome.tab_active))
-                .when(disabled, |d| d.opacity(0.4))
-                .child(text.to_owned())
+            panel_button(id, text, chrome, disabled)
+                .size(px(30.)).flex_none().px_0().text_size(px(16.))
         };
-        let font_header = div()
-            .id("panel-font-header")
-            .rounded_sm().icon_feedback()
-            .h(px(28.))
-            .flex()
-            .items_center()
-            .gap_2()
-            .text_color(rgb(theme::TEXT))
-            .child(div().flex_1().child(tr("Font")))
-            // Legacy «Font ›»; the arrow turns down while the font settings are open.
-            .child(svg().path(icon("arrow_right")).size(px(8.)).text_color(rgb(theme::TEXT)).when(panel.font_open, |d| d.with_transformation(gpui::Transformation::rotate(gpui::radians(std::f32::consts::FRAC_PI_2)))))
+        let font_header = div().id("panel-font-header").h(px(32.)).px_1()
+            .flex().items_center().gap_2().rounded(px(9.)).icon_feedback()
+            .child(panel_label("Font"))
+            .child(div().flex_1().min_w_0().truncate().text_right().text_xs()
+                .text_color(rgb(chrome.muted)).child(settings.font_family.clone()))
+            .child(svg().path(icon("chat_chevron")).size(px(15.)).text_color(rgb(chrome.muted))
+                .when(panel.font_open, |s| s.with_transformation(gpui::Transformation::rotate(gpui::percentage(0.5)))))
             .on_click(cx.listener(|shell, _, _, cx| {
                 if let Some(panel) = &mut shell.side_panel {
                     panel.font_open = !panel.font_open;
@@ -848,11 +942,11 @@ impl Shell {
                 .px_3()
                 .flex()
                 .items_center()
-                .rounded_md()
+                .rounded(px(12.))
                 .bg(rgb(chrome.input))
                 .text_color(rgb(theme::TEXT))
-                .child(div().flex_1().child(settings.font_family.clone()))
-                .child(svg().path(icon("caret_down")).size(px(10.)).text_color(rgb(theme::TEXT_MUTED)))
+                .child(div().flex_1().min_w_0().truncate().child(settings.font_family.clone()))
+                .child(svg().path(icon("chat_chevron")).size(px(15.)).text_color(rgb(chrome.muted)))
                 .on_click(cx.listener(|shell, _, _, cx| {
                     if let Some(panel) = &mut shell.side_panel {
                         panel.fonts_list_open = !panel.fonts_list_open;
@@ -860,7 +954,7 @@ impl Shell {
                     cx.notify();
                 }));
             let list = panel.fonts_list_open.then(|| {
-                let mut list = div().id("panel-font-list").max_h(px(240.)).overflow_y_scroll().p_1().rounded_md().bg(rgb(chrome.tab)).border_1().border_color(rgb(chrome.tab_active));
+                let mut list = div().id("panel-font-list").max_h(px(240.)).overflow_y_scroll().p_1().rounded(px(12.)).bg(rgb(chrome.tab)).border_1().border_color(rgb(chrome.tab_active));
                 for (i, family) in FONT_FAMILIES.iter().enumerate() {
                     list = list.child(menu_row(format!("panel-font-{i}"), family, false, false).on_click(cx.listener(move |shell, _, _, cx| {
                         if let Some(panel) = &mut shell.side_panel {
@@ -876,7 +970,7 @@ impl Shell {
                 .items_center()
                 .child(div().flex_1().text_color(rgb(theme::TEXT_MUTED)).child(tr("Text Size")))
                 .child(step("panel-size-down", "−", size <= MIN_FONT_SIZE).when(size > MIN_FONT_SIZE, |d| d.on_click(cx.listener(move |shell, _, _, cx| shell.update_terminal(|t| t.set_font_size(size - 1), cx)))))
-                .child(div().w(px(51.)).mx(px(5.)).h(px(36.)).flex().items_center().justify_center().rounded_md().border_1().border_color(rgb(chrome.tab_active)).text_color(rgb(theme::TEXT)).child(size.to_string()))
+                .child(div().w(px(46.)).text_center().child(size.to_string()))
                 .child(step("panel-size-up", "+", size >= MAX_FONT_SIZE).when(size < MAX_FONT_SIZE, |d| d.on_click(cx.listener(move |shell, _, _, cx| shell.update_terminal(|t| t.set_font_size(size + 1), cx)))));
             div().flex().flex_col().gap(px(10.)).child(picker).children(list).child(text_size)
         });
@@ -904,8 +998,8 @@ impl Shell {
                 .child(line(vec![bar(18., t.foreground), bar(9., t.palette[7]), bar(4., t.foreground)]))
                 .child(line(vec![bar(10., t.palette[2]), bar(8., t.foreground), bar(6., t.foreground), bar(2., t.cursor)]));
             let usage = match terminal_settings::theme_usage(&t.name) {
-                Some(count) => div().flex().items_center().gap(px(4.)).child(svg().path(icon("users")).size(px(11.)).text_color(rgb(theme::TEXT_MUTED))).child(count.to_string()),
-                None => div().child("new"),
+                Some(count) => div().flex().items_center().gap(px(4.)).child(super::hosts::colored_icon("users", 11.)).child(count.to_string()),
+                None => div().child(tr("New theme")),
             };
             div()
                 .id(SharedString::from(format!("panel-theme-{i}")))
@@ -914,7 +1008,7 @@ impl Shell {
                 .flex()
                 .items_center()
                 .gap(px(10.))
-                .rounded(px(6.))
+                .rounded(px(10.))
                 .when(active, |d| d.bg(rgb(chrome.tab_active)))
                 .surface_feedback(if active { chrome.tab_active } else { chrome.panel })
                 .child(swatch)
@@ -939,10 +1033,9 @@ impl Shell {
             .flex()
             .flex_col()
             .gap(px(10.))
-            .child(font_header)
-            .children(font)
-            .child(div().h(px(1.)).bg(rgb(chrome.tab_active)))
-            .child(div().text_color(rgb(theme::TEXT_MUTED)).child(tr("Themes")))
-            .child(div().id("panel-themes").flex_1().p(px(2.)).overflow_y_scroll().flex().flex_col().gap(px(2.)).children(rows))
+            .child(panel_group(chrome).p_2().child(font_header).children(font))
+            .child(panel_label("Themes").px_1())
+            .child(div().id("panel-themes").flex_1().min_h_0().p(px(2.)).overflow_y_scroll()
+                .flex().flex_col().gap(px(2.)).children(rows))
     }
 }

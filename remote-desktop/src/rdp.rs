@@ -5,11 +5,12 @@ use crate::{
     clipboard::Content,
     monitors::{Layout, Monitor},
     profile::{AudioMode, GatewayMode, Profile},
-    viewer::{Input, Output, Patch, Transfer},
+    viewer::{Input, Output, PasteQueue, Patch, Transfer},
 };
 use anyhow::{bail, ensure, Context, Result};
 use eframe::egui::{Color32, ColorImage, TouchPhase};
 use std::{
+    collections::VecDeque,
     ffi::{c_char, c_int, c_void, CStr, CString},
     io::{Read, Seek, SeekFrom},
     sync::{
@@ -476,6 +477,40 @@ fn connect(
 }
 
 impl Session {
+    fn unicode_text(&self, text: &str) -> Result<()> {
+        for unit in text.encode_utf16() {
+            for down in [true, false] {
+                let ok = unsafe { term_key(self.0, unit, down.into(), 1) };
+                ensure!(ok != 0, "RDP text input failed");
+            }
+        }
+        Ok(())
+    }
+
+    fn paste_step(&self, paste: &mut PasteQueue, scans: &mut VecDeque<(u16, bool)>) -> Result<()> {
+        if scans.is_empty() {
+            let Some(text) = paste.next_key() else { return Ok(()) };
+            let Some(ch) = text.chars().next() else { return Ok(()) };
+            let Some((scan, shift)) = crate::viewer::paste_key(ch) else {
+                return if ch.is_control() { Ok(()) } else { self.unicode_text(text) };
+            };
+            if shift {
+                scans.push_back((42, true));
+            }
+            scans.extend([(scan, true), (scan, false)]);
+            if shift {
+                scans.push_back((42, false));
+            }
+        } else if !paste.begin_event() {
+            return Ok(());
+        }
+        if let Some((scan, down)) = scans.pop_front() {
+            let ok = unsafe { term_key(self.0, scan, down.into(), 0) };
+            ensure!(ok != 0, "RDP text input failed");
+        }
+        Ok(())
+    }
+
     fn send(&self, event: Input, p: &Profile) -> Result<()> {
         let s = self.0;
         let ok = unsafe {
@@ -485,15 +520,7 @@ impl Session {
                     term_resize(s, w.into(), h.into());
                     1
                 }
-                Input::Text(text) => {
-                    for unit in text.encode_utf16() {
-                        ensure!(
-                            term_key(s, unit, 1, 1) != 0 && term_key(s, unit, 0, 1) != 0,
-                            "RDP text input failed"
-                        );
-                    }
-                    1
-                }
+                Input::Text(text) => return self.unicode_text(&text),
                 Input::Pointer {
                     x,
                     y,
@@ -555,9 +582,12 @@ pub async fn run(
         let mut folder = output.profile.drive.clone();
         output.out.folder_changed(folder.clone(), false);
         output.out.status("Connected");
+        let mut paste = PasteQueue::default();
+        let mut scans = VecDeque::with_capacity(4);
         loop {
             for _ in 0..256 {
                 match input.try_recv() {
+                    Ok(Input::PasteText(text)) => paste.push(text),
                     Ok(Input::Usb(request)) => output.out.usb_changed(usb::update(&session, request)),
                     Ok(Input::ShareFolder(path)) => {
                         let result = match path.as_deref().map(folder_path).transpose() {
@@ -603,6 +633,7 @@ pub async fn run(
                     Err(TryRecvError::Empty) => break,
                 }
             }
+            session.paste_step(&mut paste, &mut scans)?;
             if let Some(app) = &output.app {
                 let mut canvas = app.lock().unwrap();
                 if canvas.dirty {

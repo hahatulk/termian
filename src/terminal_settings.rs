@@ -38,6 +38,39 @@ const KEEP_ALIVE_KEY: &str = "keep_alive_interval";
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
+pub struct Appearance {
+    pub light: bool,
+    pub colors: [Option<u32>; 8],
+    pub brightness: u8,
+    pub saturation: u8,
+    pub transparency: u8,
+    pub blur: u8,
+    pub wallpaper: [Option<std::path::PathBuf>; 2],
+    pub intensity: [u8; 2],
+    pub compact: bool,
+    pub reduce_motion: bool,
+}
+
+impl Default for Appearance {
+    fn default() -> Self {
+        Self {
+            light: false,
+            colors: [None; 8],
+            brightness: 100,
+            saturation: 100,
+            transparency: 0,
+            blur: 0,
+            wallpaper: [None, None],
+            intensity: [35, 18],
+            compact: false,
+            reduce_motion: false,
+        }
+    }
+}
+
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct TerminalSettings {
     pub autoreconnect: bool,
     pub shell_history_import: bool,
@@ -53,6 +86,8 @@ pub struct TerminalSettings {
     pub emulation: String,
     pub font_family: String,
     pub font_size: u32,
+    pub appearance: Appearance,
+    pub line_height: u16,
     /// Lower-case theme name, as legacy stores `colorScheme`.
     pub color_scheme: String,
     pub keyword_highlighting: bool,
@@ -81,7 +116,9 @@ impl Default for TerminalSettings {
             emulation: EMULATION_TYPES[0].into(),
             font_family: FONT_FAMILIES[0].into(),
             font_size: 14,
-            color_scheme: "termius dark".into(),
+            appearance: Appearance::default(),
+            line_height: 138,
+            color_scheme: "termian dark".into(),
             keyword_highlighting: true,
             detect_os: true,
             local_shell: None,
@@ -483,11 +520,11 @@ mod tests {
     use super::*;
 
     #[test]
-    fn defaults_follow_the_legacy_reducers() {
+    fn terminal_defaults() {
         let s = TerminalSettings::default();
         assert!(s.autoreconnect && s.shell_history_import && s.option_is_meta && s.keyword_highlighting && s.detect_os && s.pqc_kex);
         assert!(!s.copy_on_select && !s.bell_sound && !s.brighten_bold);
-        assert_eq!((s.emulation.as_str(), s.font_family.as_str(), s.font_size, s.color_scheme.as_str(), s.scrollback), ("xterm-256color", "Source Code Pro", 14, "termius dark", 40_000));
+        assert_eq!((s.emulation.as_str(), s.font_family.as_str(), s.font_size, s.color_scheme.as_str(), s.scrollback), ("xterm-256color", "Source Code Pro", 14, "termian dark", 40_000));
         let old: TerminalSettings = serde_json::from_str(r#"{"font_size": 18}"#).unwrap();
         assert_eq!((old.font_size, old.autoreconnect), (18, true), "missing fields take defaults");
     }
@@ -519,8 +556,10 @@ mod tests {
     }
 
     #[test]
-    fn all_legacy_themes_load() {
-        assert_eq!(themes().len(), 64);
+    fn all_themes_load() {
+        assert_eq!(themes().len(), 65);
+        let default = TerminalSettings::default().theme();
+        assert_eq!((default.background, default.foreground, default.cursor, default.selection), (0x15191e, 0xd7dce4, 0xb5cce2, 0x395575));
         let dark = theme("termius dark");
         assert_eq!((dark.background, dark.foreground, dark.palette[1], dark.selection, dark.selection_alpha), (0x141729, 0x21b568, 0xf24e50, 0x21b568, 0x80));
         assert_eq!(theme("No Such Theme").name, "Termius Dark");

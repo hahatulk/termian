@@ -1,7 +1,8 @@
 //! Vaults tab: navigation sidebar and the Hosts screen.
 
 use termian_native::language::text as tr;
-use gpui::{div, prelude::*, px, rgb, svg, AnyElement, Context, Div, KeyDownEvent, SharedString, Stateful, Window};
+use crate::ui::appearance::rgb;
+use gpui::{div, prelude::*, px, svg, AnyElement, Context, Div, KeyDownEvent, SharedString, Stateful, Window};
 use termian_native::session;
 use termian_native::theme;
 use termian_native::vault::{Group, GroupId, Host};
@@ -11,6 +12,15 @@ use super::motion;
 use super::pointer::PointerFeedback;
 use super::text_input::{self, Mode};
 use crate::Shell;
+use termian_native::address_book::{Node,sort_hosts};
+use termian_native::listing::SortOrder;
+#[derive(Clone)]
+struct DragNode(Node, String);
+impl gpui::Render for DragNode {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div().bg(rgb(theme::SURFACE_ACTIVE)).px_3().py_2().rounded_md().child(self.1.clone())
+    }
+}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Section {
@@ -25,28 +35,43 @@ pub enum Section {
 /// Width of the legacy sliders.
 const SLIDER: f32 = 420.;
 
-const SECTIONS: [(Section, &str, &str); 6] = [
-    (Section::Hosts, "Hosts", "hosts"),
-    (Section::Keychain, "Keychain", "keychain"),
-    (Section::PortForwarding, "Port Forwarding", "port_forwarding"),
-    (Section::Snippets, "Snippets", "snippets"),
-    (Section::KnownHosts, "Known Hosts", "known_hosts"),
-    (Section::Logs, "Logs", "logs"),
-];
+use termian_native::tabs::TabKind;
 
 fn glyph(name: &str, size: f32, color: u32) -> impl IntoElement {
     svg().path(icon(name)).size(px(size)).flex_none().text_color(rgb(color))
 }
 
 pub(super) fn tile(name: &str, background: u32) -> Div {
+    let background = match name {
+        "keychain" | "group" | "snippets_package" => 0x986029,
+        "identity" | "known_hosts" | "local" => 0x207869,
+        "snippets" => 0x6451a5,
+        _ => background,
+    };
     sized_tile(name, background, 40., 20.)
 }
 
-fn sized_tile(name: &str, background: u32, size: f32, glyph_size: f32) -> Div {
+pub(super) fn icon_color(name: &str) -> u32 {
+    match name {
+        "servers" | "hosts" | "new_host" | "rdp" | "connect" | "file" | "edit" | "download" | "grid" | "list" => 0x7dc0ff,
+        "brand" | "terminal" | "local" | "check" | "navigate" | "env" | "ping" | "upload" => 0x73d9af,
+        "open_folder" | "folder" | "sftp" | "group" | "key" | "keychain" | "snippets_package" | "agent" | "bookmark_filled" => 0xf3c36f,
+        "code" | "snippets" | "assistant" | "vnc" | "tag" | "charset" | "audio" => 0xc2a5ff,
+        "tunnel" | "port_forwarding" | "history" | "logs" | "serial" | "theme" | "backspace" => 0xf79d88,
+        "known_hosts" | "identity" | "gear" | "calendar" | "vaults" | "cloud_sync" | "users" | "sorting" => 0x72cfdb,
+        _ => theme::ACCENT,
+    }
+}
+
+pub(super) fn colored_icon(name: &str, size: f32) -> impl IntoElement {
+    glyph(name, size, icon_color(name))
+}
+
+pub(super) fn sized_tile(name: &str, background: u32, size: f32, glyph_size: f32) -> Div {
     div()
         .size(px(size))
         .flex_none()
-        .rounded_lg()
+        .rounded(px(size * 0.34))
         .bg(rgb(background))
         .flex()
         .items_center()
@@ -54,16 +79,51 @@ fn sized_tile(name: &str, background: u32, size: f32, glyph_size: f32) -> Div {
         .child(glyph(name, glyph_size, 0xffffff))
 }
 
-pub(super) fn host_tile(host: &Host) -> Div {
-    host_tile_sized(host, 40., 20.)
+pub(super) fn flag_tile(tile: Div, flag: Option<u8>, size: f32) -> Div {
+    let Some(index) = flag else { return tile };
+    let w = if size < 30. { 12. } else if size < 36. { 16. } else { 20. };
+    let h = w * 0.75;
+    let flag = gpui::img(super::assets::flag(index)).w(px(w)).h(px(h)).rounded(px(2.));
+    tile.relative().child(
+        div().absolute().left(px(-w * 0.25)).bottom(px(-h * 0.25))
+            .w(px(w + 2.)).h(px(h + 2.)).rounded(px(3.))
+            .p(px(1.)).bg(rgb(theme::SURFACE)).child(flag),
+    )
 }
 
-pub(super) fn host_tile_sized(host: &Host, size: f32, glyph_size: f32) -> Div {
-    use termian_native::desktop_host::Desktop;
-    match &host.settings.desktop {
-        Some(Desktop::Rdp { .. }) => sized_tile("rdp", theme::TILE_BLUE, size, glyph_size),
-        Some(Desktop::Vnc(_)) => sized_tile("vnc", 0x6451a5, size, glyph_size),
-        None => os_tile_sized(host.os.as_deref(), size, glyph_size),
+impl Shell {
+    pub(super) fn with_flag(&self, tile: Div, address: &str, size: f32) -> Div {
+        flag_tile(tile, self.countries.get(address), size)
+    }
+
+    pub(super) fn host_tile(&self, host: &Host) -> Div {
+        self.host_tile_sized(host, 40., 20.)
+    }
+
+    pub(super) fn host_tile_sized(&self, host: &Host, size: f32, glyph_size: f32) -> Div {
+        use termian_native::desktop_host::Desktop;
+        let tile = match &host.settings.desktop {
+            Some(Desktop::Rdp { .. }) => sized_tile("rdp", theme::TILE_BLUE, size, glyph_size),
+            Some(Desktop::Vnc(_)) => sized_tile("vnc", 0x6451a5, size, glyph_size),
+            None => os_tile_sized(host.os.as_deref(), size, glyph_size),
+        };
+        let card = &host.settings.card;
+        let tile = if !card.image.is_empty() {
+            use base64::Engine;
+            if let Ok(bytes) = base64::engine::general_purpose::STANDARD.decode(&card.image) {
+                div()
+                    .size(px(size))
+                    .flex_none()
+                    .child(gpui::img(std::sync::Arc::new(gpui::Image::from_bytes(gpui::ImageFormat::Png, bytes))).size_full().rounded_md())
+            } else {
+                tile
+            }
+        } else if matches!(card.icon.as_str(), "servers" | "linux" | "ubuntu" | "debian" | "terminal" | "code" | "brand" | "tunnel") {
+            sized_tile(&card.icon, theme::TILE_BLUE, size, glyph_size)
+        } else {
+            tile
+        };
+        flag_tile(tile, card.flag(|| self.countries.get(&host.address)), size)
     }
 }
 
@@ -77,12 +137,36 @@ pub(super) fn os_tile_sized(os: Option<&str>, size: f32, glyph_size: f32) -> Div
         Some("debian") => ("debian", theme::TILE_DEBIAN),
         Some("ubuntu") => ("ubuntu", theme::TILE_UBUNTU),
         Some(_) => ("linux", theme::TILE_BLUE),
-        None => ("new_host", theme::TILE_BLUE),
+        None => ("servers", theme::TILE_BLUE),
     };
     sized_tile(name, background, size, glyph_size)
 }
 
 pub(super) fn card(id: SharedString, tile: Div, title: String, subtitle: String) -> Stateful<Div> {
+    card_on(id, tile, title, subtitle, theme::SURFACE)
+}
+
+fn card_line(text: String, height: f32) -> Div {
+    div().h(px(height)).child(
+        gpui::canvas(
+            move |bounds, window, cx| {
+                let style = window.text_style();
+                let size = style.font_size.to_pixels(window.rem_size());
+                let text = text.replace(['\r', '\n'], " ");
+                let mut runs = vec![style.to_run(text.len())];
+                let text = cx.text_system().line_wrapper(style.font(), size)
+                    .truncate_line(text.into(), bounds.size.width, "…", &mut runs);
+                window.text_system().shape_line(text, size, &runs, None)
+            },
+            |bounds, line, window, cx| {
+                let _ = line.paint(bounds.origin, bounds.size.height, window, cx);
+            },
+        )
+        .size_full(),
+    )
+}
+
+fn card_on(id: SharedString, tile: Div, title: String, subtitle: String, background: u32) -> Stateful<Div> {
     div()
         .id(id)
         .h(px(60.))
@@ -90,13 +174,13 @@ pub(super) fn card(id: SharedString, tile: Div, title: String, subtitle: String)
         .flex()
         .items_center()
         .gap_3()
-        .rounded_lg()
-        .bg(rgb(theme::SURFACE))
+        .rounded(px(12.))
+        .bg(rgb(background))
         .border_2()
         .border_color(gpui::transparent_black())
         .cursor_pointer()
-        .hover(|s| s.bg(rgb(theme::SURFACE_ACTIVE)))
-        .active(|s| s.bg(rgb(theme::INPUT)))
+        .hover(|s| s.bg(super::pointer::hover_on(background)))
+        .active(|s| s.bg(super::pointer::press_on(background)))
         .child(tile)
         .child(
             div()
@@ -105,26 +189,30 @@ pub(super) fn card(id: SharedString, tile: Div, title: String, subtitle: String)
                 .flex()
                 .flex_col()
                 .overflow_hidden()
-                .child(div().text_color(rgb(theme::TEXT)).truncate().child(title))
+                .child(card_line(title, 20.).text_color(rgb(theme::TEXT)))
                 .when(!subtitle.is_empty(), |d| {
-                    d.child(div().text_xs().text_color(rgb(theme::TEXT_MUTED)).truncate().child(subtitle))
+                    d.child(card_line(subtitle, 18.).text_xs().text_color(rgb(theme::TEXT_MUTED)))
                 }),
         )
 }
 
+pub(super) fn breadcrumb_row() -> Div {
+    div().flex().items_center().gap_2().text_sm()
+}
+
 pub(super) fn section_title(title: &str) -> Div {
-    div().pt_5().pb_3().text_color(rgb(theme::TEXT)).font_weight(gpui::FontWeight::SEMIBOLD).child(title.to_owned())
+    div().py_3().text_color(rgb(theme::TEXT)).font_weight(gpui::FontWeight::SEMIBOLD).child(title.to_owned())
 }
 
 /// The arrow half of a legacy split button.
 pub(super) fn split_arrow(id: &str) -> Stateful<Div> {
     div()
         .id(SharedString::from(id.to_owned()))
-        .h(px(26.))
+        .h(px(38.))
         .px_2()
         .flex()
         .items_center()
-        .rounded_r_md()
+        .rounded_r(px(19.))
         .bg(rgb(theme::INPUT))
         .surface_feedback(theme::INPUT)
         .child(glyph("caret_down", 10., theme::TEXT))
@@ -133,27 +221,27 @@ pub(super) fn split_arrow(id: &str) -> Stateful<Div> {
 pub(super) fn tool_button(id: &str, icon_name: &str, label: &str) -> Stateful<Div> {
     div()
         .id(SharedString::from(id.to_owned()))
-        .h(px(26.))
+        .h(px(38.))
         .px_2()
         .flex()
         .items_center()
-        .gap_1()
-        .rounded_md()
+        .gap_2()
+        .rounded_full()
         .bg(rgb(theme::INPUT))
         .surface_feedback(theme::INPUT)
         .text_xs()
         .font_weight(gpui::FontWeight::BOLD)
         .text_color(rgb(theme::TEXT))
-        .child(glyph(icon_name, 14., theme::TEXT))
+        .child(colored_icon(icon_name, 14.))
         .child(label.to_owned())
 }
 
 impl Shell {
     pub fn render_vaults(&mut self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
-        let target = if self.slider_open() { 1. } else { 0. };
+        let target = if self.slider_open() && self.host_editor.is_none() { 1. } else { 0. };
         self.editor_reveal = self.editor_motion.toward(target, 260, window);
         let reserved = SLIDER * self.editor_reveal;
-        let width = f32::from(window.viewport_size().width) - 185. - 2. * super::sections::BODY_PADDING - reserved;
+        let width = f32::from(window.viewport_size().width) - self.assistant_panel_width(window, cx) - theme::RAIL - 2. * super::sections::BODY_PADDING - reserved;
         self.cards_width.set(width);
         let content = match self.section {
             Section::Hosts => self.render_hosts(window, cx).into_any_element(),
@@ -164,7 +252,7 @@ impl Shell {
             Section::Logs => self.render_logs(cx),
         };
         let editor = match self.section {
-            Section::Hosts => self.render_host_editor(window, cx).or_else(|| self.render_group_editor(window, cx)),
+            Section::Hosts => self.render_group_editor(window, cx),
             Section::Keychain => self.render_key_export(window, cx).or_else(|| self.render_key_editor(window, cx)).or_else(|| self.render_identity_editor(window, cx)).or_else(|| self.render_keychain_menu(cx)),
             Section::PortForwarding => self.render_forwarding_overlay(window, cx),
             Section::Snippets => self.render_snippets_overlay(window, cx),
@@ -178,7 +266,7 @@ impl Shell {
         });
         let content = div().flex_1().h_full().min_w_0().pr(px(reserved)).flex()
             .child(motion::page(div().size_full().flex().child(content), page_id));
-        div().size_full().relative().flex().child(self.render_sidebar(cx)).child(content).children(editor).children(self.render_list_menu(window, cx)).into_any_element()
+        div().size_full().relative().flex().child(content).children(editor).children(self.render_list_menu(window, cx)).into_any_element()
     }
 
     pub(super) fn editor_inset(&self) -> gpui::Pixels {
@@ -196,31 +284,68 @@ impl Shell {
         }
     }
 
-    fn render_sidebar(&self, cx: &mut Context<Self>) -> Div {
-        div().w(px(185.)).h_full().flex_none().p_2().flex().flex_col().gap_1().bg(rgb(theme::SIDEBAR)).child(self.vault_picker_button(cx)).children(
-            SECTIONS.map(|(section, label, icon_name)| {
-                let active = section == self.section;
-                div()
-                    .id(SharedString::from(format!("section-{label}")))
-                    .relative()
-                    // Legacy rows are a little taller.
-                    .h(px(40.))
-                    .px_3()
-                    .flex()
-                    .items_center()
-                    .gap_3()
-                    .rounded_md()
-                    .text_color(rgb(theme::TEXT))
-                    .when(active, |d| d.bg(rgb(theme::SURFACE_ACTIVE)).child(motion::sidebar_marker(theme::ACCENT)))
-                    .surface_feedback(if active { theme::SURFACE_ACTIVE } else { theme::SIDEBAR })
-                    .child(glyph(icon_name, 14., theme::TEXT))
-                    .child(tr(label))
-                    .on_click(cx.listener(move |shell, _, _, cx| {
-                        shell.section = section;
+    pub(crate) fn render_sidebar(&self, window: &Window, cx: &mut Context<Self>) -> Div {
+        let kind = &self.tabs.active().kind;
+        let compact = window.viewport_size().height < px(641.);
+        let item = |name: &'static str, label: &'static str, active: bool| {
+            let color = if active { theme::ACCENT } else { theme::TEXT_MUTED };
+            let short = match label {
+                "Port Forwarding" => "Tunnels",
+                "Keychain" => "Keys",
+                "Known Hosts" => "Host keys",
+                _ => label,
+            };
+            div().id(name).flex_none().w_full().h(px(if compact { 38. } else { 52. }))
+                .flex().flex_col().items_center().justify_center().gap(px(2.)).group(name).cursor_pointer()
+                .child(div().w(px(46.)).h(px(28.)).flex().items_center().justify_center().rounded_full()
+                    .when(active, |d| d.bg(rgb(theme::SURFACE_ACTIVE)))
+                    .when(!active, |d| d.group_hover(name, super::pointer::hover))
+                    .child(glyph(name, if active { 20. } else { 18. }, color)))
+                .when(!compact, |d| d.child(div().max_w(px(theme::RAIL - 2.)).truncate().text_center().line_height(px(13.)).text_size(px(10.)).text_color(rgb(if active { theme::TEXT } else { theme::TEXT_MUTED })).child(tr(short))))
+                .tooltip(move |_, cx| cx.new(|_| super::cloud::Tooltip(tr(label).into())).into())
+        };
+        let section = |which, icon, label, cx: &Context<Self>| {
+            item(icon, label, matches!(kind, TabKind::Vaults) && self.section == which).on_click(cx.listener(
+                move |shell, _, window, cx| {
+                    let tab = shell.tabs.all().iter().find(|t| matches!(t.kind, TabKind::Vaults)).map(|t| t.id);
+                    if let Some(tab) = tab { shell.tabs.activate(tab); }
+                    shell.section = which;
+                    window.focus(&shell.root_focus);
+                    cx.notify();
+                }))
+        };
+        div().w(px(theme::RAIL)).h_full().flex_none().flex().flex_col().items_center().bg(rgb(theme::SIDEBAR))
+            .child(div().id("rail-tools").flex_1().min_h_0().w_full().overflow_y_scroll().flex().flex_col().items_center()
+                .child(div().id("rail-new").my(px(if compact { 6. } else { 13. })).size(px(44.)).flex_none()
+                    .flex().items_center().justify_center().rounded(px(14.)).bg(rgb(theme::ACCENT)).surface_feedback(theme::ACCENT)
+                    .child(glyph("plus", 20., theme::ON_ACCENT))
+                    .tooltip(|_, cx| cx.new(|_| super::cloud::Tooltip(tr("New Tab").into())).into())
+                    .on_click(cx.listener(|shell, _, window, cx| {
+                        shell.tabs.open(TabKind::Launcher);
+                        window.focus(&shell.launcher_focus);
                         cx.notify();
-                    }))
-            }),
-        )
+                    })))
+                .child(section(Section::Hosts, "servers", "Servers", cx))
+                .child(item("brand", "Terminal", matches!(kind, TabKind::Session { .. })).on_click(cx.listener(|shell, _, window, cx| {
+                    let tab = shell.tabs.all().iter().rev().find(|t| matches!(t.kind, TabKind::Session { .. })).map(|t| t.id);
+                    if let Some(tab) = tab {
+                        shell.tabs.activate(tab);
+                        if let Some(view) = shell.focused_view(tab) { view.read(cx).focus(window); }
+                    } else { shell.open_local_terminal(window, cx); }
+                    cx.notify();
+                })))
+                .child(item("open_folder", "SFTP", matches!(kind, TabKind::Sftp)).on_click(cx.listener(|shell, _, window, cx| {
+                    let tab = shell.tabs.all().iter().find(|t| matches!(t.kind, TabKind::Sftp)).map(|t| t.id);
+                    if let Some(tab) = tab { shell.tabs.activate(tab); }
+                    window.focus(&shell.root_focus);
+                    cx.notify();
+                })))
+                .child(section(Section::PortForwarding, "tunnel", "Port Forwarding", cx))
+                .child(section(Section::Logs, "history", "Logs", cx))
+                .child(section(Section::Snippets, "code", "Snippets", cx))
+                .child(section(Section::Keychain, "key", "Keychain", cx))
+                .child(section(Section::KnownHosts, "known_hosts", "Known Hosts", cx)))
+            .child(item("gear", "Settings", false).on_click(cx.listener(|shell, _, _, cx| shell.open_settings(None, cx))))
     }
 
     /// Typing in the search field. Enter opens the first match, or connects
@@ -289,23 +414,54 @@ impl Shell {
         }).detach();
     }
 
+    pub(crate) fn save_tree(&mut self) {
+        if let Err(error) = self.vaults.update_settings(&mut self.vault, |_| {}) {
+            self.vault_error = Some(error);
+        }
+        self.save_vault();
+    }
+
+    pub(super) fn place_node(&mut self, node: Node, parent: Option<u64>, target: Option<u64>, cx: &mut Context<Self>) {
+        let mut listing = self.listing("hosts");
+        self.tree_undo.change(&mut self.vault, node, false, |v| {
+            if node.place(v, parent, target) && target.is_some() {
+                listing.sort = SortOrder::Manual;
+                v.listing.insert("hosts".into(), listing);
+            }
+        });
+        self.host_menu = None;
+        self.group_menu = None;
+        self.save_tree();
+        cx.notify();
+    }
+    pub(super) fn move_rows(&self,node:Node,cx:&mut Context<Self>)->Vec<Stateful<Div>>{
+        let Some(g)=node.parent(&self.vault) else{return Vec::new()};
+        let up=self.vault.group(g).and_then(|g|g.parent);
+        [("Move up one level",up),("Move to root",None)].into_iter().map(|(label,p)|super::host_editor::menu_row(label.into(),tr(label),false,false)
+            .on_click(cx.listener(move|sh,_,_,cx|sh.place_node(node,p,None,cx)))).collect()
+    }
+    fn connected_host(&self,host:&Host,cx:&Context<Self>)->bool{
+        self.workspaces.values().any(|w|w.panes.values().any(|p|matches!(p.origin,super::workspace::Origin::Host(id) | super::workspace::Origin::Plain(id) if id==host.id) && p.view.read(cx).accepts_input()))
+        || self.sftp.has_host(host) || self.transfer_tabs.values().any(|t|t.has_host(host)) || self.desktops.values().any(|d|d.connected(host.id))
+    }
+
     fn render_hosts(&self, window: &Window, cx: &mut Context<Self>) -> Div {
         let focused = self.search_focus.is_focused(window);
         let search = div()
             .id("search")
             .track_focus(&self.search_focus)
             .on_key_down(cx.listener(Self::on_search_key))
-            .m_2()
-            .h(px(36.))
+            .flex_1().min_w_0().h(px(42.))
             .px_3()
             .flex()
             .items_center()
-            .rounded_md()
+            .rounded_full().gap_2().text_size(px(13.))
             .bg(rgb(theme::INPUT))
+            .child(glyph("search", 17., theme::TEXT_MUTED))
             .border_1()
             .border_color(rgb(if focused { theme::ACCENT } else { theme::INPUT }))
-            .child(div().flex_1().child(text_input::text("hosts-search", &self.query, tr("Find a host or ssh user@hostname..."), focused, Mode::Line, cx)))
-            .child(
+            .child(div().flex_1().min_w_0().overflow_hidden().child(text_input::text("hosts-search", &self.query, if self.cards_width.get() < 980. { tr("Search") } else { tr("SSH host, alias or user@host") }, focused, Mode::Line, cx)))
+            .when(!self.query.trim().is_empty(), |d| d.child(
                 div()
                     .id("connect")
                     .px_2()
@@ -317,117 +473,352 @@ impl Shell {
                     .when(!self.query.trim().is_empty(), |d| d.surface_feedback(theme::SURFACE))
                     .child(tr("CONNECT"))
                     .on_click(cx.listener(|shell, _, window, cx| shell.connect_query(window, cx))),
-            );
+            ));
 
         let search = text_input::field(search, "hosts-search", Mode::Line, |shell, window, _| window.focus(&shell.search_focus), cx);
 
-        let toolbar = div()
-            .px_3()
-            .pb_2()
-            .flex()
-            .items_center()
-            .gap_2()
-            .border_b_1()
-            .border_color(rgb(theme::TITLE_BAR))
+        let available = self.cards_width.get();
+        let wide = available >= 820.;
+        let padding = super::sections::BODY_PADDING;
+        let action = |id, image, label: &'static str| {
+            if wide {
+                tool_button(id, image, tr(label))
+            } else {
+                div().id(SharedString::from(id.to_owned())).size(px(38.)).flex_none()
+                    .flex().items_center().justify_center().rounded_full()
+                    .bg(rgb(theme::INPUT)).surface_feedback(theme::INPUT)
+                    .child(colored_icon(image, 16.))
+                    .tooltip(move |_, cx| cx.new(|_| super::cloud::Tooltip(tr(label).into())).into())
+            }
+        };
+        let toolbar = div().flex_none().flex().flex_wrap().items_center().gap_2().mb(px(12.))
+            .child(div().text_size(px(26.)).font_weight(gpui::FontWeight::EXTRA_BOLD).child(tr("Servers")))
+            .child(div().rounded_full().bg(rgb(theme::INPUT)).px_4().py_1().text_xs().text_color(rgb(theme::TEXT_MUTED)).child(self.vault.hosts.len().to_string()))
+            .child(div().flex_1())
+            .child(self.vault_picker_button(cx))
+            .child(
+                action("terminal", "brand", "Terminal").on_click(cx.listener(|shell, _, window, cx| shell.open_local_terminal(window, cx))),
+            )
+            .child(action("serial", "serial", "SERIAL").on_click(cx.listener(|shell, _, window, cx| shell.open_serial(window, cx))))
+            .child(
+                action("import-ssh-config", "download", "Import")
+                    .bg(rgb(theme::BACKGROUND))
+                    .when(wide, |d| d.tooltip(|_, cx| cx.new(|_| super::cloud::Tooltip(tr("Import SSH Config").into())).into()))
+                    .on_click(cx.listener(|shell, _, window, cx| shell.import_ssh_config(window, cx))),
+            )
             .child(
                 div()
                     .flex()
                     .items_center()
-                    .gap(px(1.))
-                    .child(tool_button("new-host", "new_host", tr("NEW HOST")).rounded_r_none().on_click(cx.listener(|shell, _, window, cx| shell.new_host(window, cx))))
-                    // The split button's arrow: New Host / New Group, as in the legacy toolbar.
                     .child(
-                        split_arrow("new-menu")
+                        super::dialog::button("new-host", tr("New Host"), super::dialog::Kind::Accent, false)
+                            .h(px(42.))
+                            .rounded_r_none()
+                            .on_click(cx.listener(|shell, _, window, cx| shell.new_host(window, cx))),
+                    )
+                    .child(
+                        div()
+                            .id("new-menu")
+                            .flex()
+                            .items_center()
+                            .h(px(42.))
+                            .pr_3()
+                            .pl_1()
+                            .rounded_r(px(21.))
+                            .bg(rgb(theme::ACCENT))
+                            .surface_feedback(theme::ACCENT)
+                            .child(glyph("caret_down", 12., theme::ON_ACCENT))
                             .on_click(cx.listener(|shell, event: &gpui::ClickEvent, _, cx| {
                                 let at = event.position();
                                 shell.open_group_menu(None, gpui::Point { x: at.x - px(20.), y: at.y + px(14.) }, cx);
                             })),
                     ),
-            )
-            .child(tool_button("terminal", "terminal", tr("TERMINAL")).on_click(cx.listener(|shell, _, window, cx| {
-                shell.open_local_terminal(window, cx);
-            })))
-            .child(tool_button("serial", "serial", tr("SERIAL")).on_click(cx.listener(|shell, _, window, cx| shell.open_serial(window, cx))))
-            .child(tool_button("import-ssh-config", "download", tr("Import SSH Config")).on_click(cx.listener(|shell, _, window, cx| shell.import_ssh_config(window, cx))))
-            .child(div().flex_1())
-            .child(self.ping_all_button(cx))
-            .children(self.listing_controls("hosts", false, true, window, cx));
-
-        let mut body = div().id("hosts-scroll").flex_1().overflow_y_scroll().px(px(super::sections::BODY_PADDING)).pb_5();
-
-        if let Some(error) = &self.vault_error {
-            body = body.child(div().pt_5().text_color(rgb(theme::TILE_UBUNTU)).child(termian_native::ui_format!("Vault: {error}", "Хранилище: {error}", error = error)));
-        }
-
-        if !self.query.trim().is_empty() {
-            let results = self.vault.search(&self.query);
-            body = body.child(section_title(if results.is_empty() { tr("No hosts found") } else { tr("Hosts") }));
-            return div().flex_1().h_full().flex().flex_col().child(search).child(toolbar).child(
-                body.child(self.cards("hosts").children(results.into_iter().map(|h| self.render_host(h, cx)))),
             );
+        let grid = self.listing("hosts").view == termian_native::listing::ViewMode::Grid;
+        let last = self.vault.last_connections();
+        let mut blocks = Vec::new();
+        let filtered = self.list.favorites || self.list.connected;
+        if self.query.trim().is_empty() && !filtered {
+            let groups = self.listed("hosts", self.vault.child_groups(self.group), |g| g.label.as_str(), |g| g.id);
+            for group in groups {
+                let rows = if grid || self.folded_groups.contains(&group.id) { Vec::new() } else {
+                    self.listed("hosts", self.vault.child_hosts(Some(group.id)).into_iter().filter(|h| termian_native::listing::has_tags(h, &self.list.tags)),
+                        |h| h.display_label(), |h| (last.get(&h.id).copied(), h.id))
+                };
+                blocks.push((Some(group), rows));
+            }
+            blocks.push((None, self.listed("hosts", self.vault.child_hosts(self.group).into_iter().filter(|h| termian_native::listing::has_tags(h, &self.list.tags)),
+                |h| h.display_label(), |h| (last.get(&h.id).copied(), h.id))));
+        } else {
+            let rows=self.vault.search(&self.query).into_iter().filter(|h|(!self.list.favorites || h.settings.card.favorite)
+                && (!self.list.connected || self.connected_host(h,cx)) && termian_native::listing::has_tags(h,&self.list.tags));
+            blocks.push((None,self.listed("hosts",rows,|h|h.display_label(),|h|(last.get(&h.id).copied(),h.id))));
         }
-
+        for (_, rows) in &mut blocks {
+            sort_hosts(rows, self.listing("hosts").sort)
+        }
+        let visible = || blocks.iter().flat_map(|(_, rows)| rows.iter().copied());
+        let selected = self.selected_host.and_then(|id| visible().find(|h| h.id == id)).or_else(|| visible().next());
+        let inspect = wide && !grid;
+        let details = selected.filter(|_| inspect);
+        let side = ((available + padding * 2.) * 0.27).clamp(265., 360.);
+        let controls = div().flex().items_center().gap_2().flex_none().mb_3()
+            .child(search)
+            .child(self.ping_all_button(cx).h(px(42.)).px_3().rounded_full())
+            .children(self.listing_controls("hosts", false, true, window, cx));
+        let folded = !self.folded_groups.is_empty();
+        let filters = div()
+            .flex()
+            .flex_wrap()
+            .gap_2()
+            .mb_3()
+            .children(
+                [
+                    ("Favorites", self.list.favorites),
+                    ("Connected", self.list.connected),
+                    (if folded { "Expand all" } else { "Collapse all" }, false),
+                ]
+                .map(|(label, on)| {
+                    super::dialog::button(
+                        label,
+                        tr(label),
+                        if on { super::dialog::Kind::Accent } else { super::dialog::Kind::Regular },
+                        false,
+                    )
+                    .min_h(px(32.)).text_size(px(13.))
+                    .on_click(cx.listener(move |sh, _, _, cx| {
+                        match label {
+                            "Favorites"=>sh.list.favorites=!sh.list.favorites,
+                            "Connected"=>sh.list.connected=!sh.list.connected,
+                            _=>if folded{sh.folded_groups.clear()}else{sh.folded_groups=sh.vault.groups.iter().map(|g|g.id).collect()}
+                        }
+                        cx.notify();
+                    }))
+                }),
+            )
+            .child(
+                div()
+                    .id("root-drop")
+                    .px_2()
+                    .flex()
+                    .items_center()
+                    .text_xs()
+                    .text_color(rgb(theme::TEXT_MUTED))
+                    .child(tr("All hosts"))
+                    .drag_over::<DragNode>(|s, _, _, _| s.bg(rgb(theme::SURFACE_ACTIVE)))
+                    .on_drop(cx.listener(|sh, drag: &DragNode, _, cx| sh.place_node(drag.0, None, None, cx)))
+                    .on_click(cx.listener(|sh, _, _, cx| {
+                        sh.query.clear();
+                        sh.group = None;
+                        sh.list.connected = false;
+                        sh.list.favorites = false;
+                        cx.notify()
+                    })),
+            );
+        let mut body = div().id("hosts-scroll").flex_1().min_h_0().overflow_y_scroll().pb_5();
+        if let Some(error) = &self.vault_error {
+            body = body.child(div().py_3().text_color(rgb(theme::ERROR)).child(error.clone()));
+        }
         let path = self.vault.breadcrumbs(self.group);
-        if !path.is_empty() {
+        if !path.is_empty() && self.query.trim().is_empty() {
             body = body.child(self.render_breadcrumbs(&path, cx));
         }
-
-        let groups = self.listed("hosts", self.vault.child_groups(self.group), |g| g.label.as_str(), |g| g.id);
-        if !groups.is_empty() {
-            body = body
-                .child(section_title(tr("Groups")))
-                .child(self.cards("hosts").children(groups.into_iter().map(|g| self.render_group(g, cx))));
+        if self.vault.hosts.is_empty() && self.vault.groups.is_empty() {
+            body = body.child(
+                div()
+                    .pt(px(50.))
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .gap_4()
+                    .child(
+                        div()
+                            .size(px(68.))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .rounded(px(24.))
+                            .bg(rgb(theme::SURFACE_ACTIVE))
+                            .child(glyph("servers", 32., theme::ACCENT)),
+                    )
+                    .child(div().text_size(px(24.)).font_weight(gpui::FontWeight::EXTRA_BOLD).child(tr("New host or group")))
+                    .child(
+                        super::dialog::button("first-host", tr("New Host"), super::dialog::Kind::Accent, false)
+                            .w(px(214.))
+                            .h(px(46.))
+                            .on_click(cx.listener(|shell, _, window, cx| shell.new_host(window, cx))),
+                    )
+                    .child(
+                        tool_button("first-import", "download", tr("Import SSH Config"))
+                            .on_click(cx.listener(|shell, _, window, cx| shell.import_ssh_config(window, cx))),
+                    ),
+            );
+        } else if selected.is_none() && (!self.query.trim().is_empty() || filtered) {
+            body = body.child(section_title(tr("No hosts found")));
         }
-
-        let tags = &self.list.tags;
-        let last = self.vault.last_connections();
-        let hosts = self.listed("hosts", self.vault.child_hosts(self.group).into_iter().filter(|h| termian_native::listing::has_tags(h, tags)), |h| h.display_label(), |h| (last.get(&h.id).copied(), h.id));
-        // Legacy shows a host being created as the first card, outlined.
-        let draft = self.host_editor.as_ref().filter(|e| e.is_new && e.host.group == self.group).map(|e| {
-            let address = e.host.address.trim();
-            let title = if address.is_empty() { tr("Enter IP or Hostname...").to_owned() } else { address.to_owned() };
-            card("host-draft".into(), host_tile(&e.host), title, e.host.subtitle()).border_1().border_color(rgb(theme::ACCENT))
-        });
-        if !hosts.is_empty() || draft.is_some() {
-            body = body.child(section_title(tr("Hosts"))).child(self.cards("hosts").children(draft).children(
-                hosts.into_iter().map(|h| self.render_host(h, cx)),
-            ));
+        if grid && blocks.len() > 1 {
+            body = body.child(self.cards("hosts").mb_3().children(blocks.iter().filter_map(|(g, _)| g.map(|group| self.render_group(group, cx)))));
         }
-
-        div().flex_1().h_full().flex().flex_col().child(search).child(toolbar).child(body)
+        let grouped = !grid && blocks.len() > 1;
+        let recent = self.vault.last_connected_host();
+        for (group, rows) in blocks {
+            if let Some(group) = group.filter(|_| !grid) {
+                let id = group.id;
+                let folded = self.folded_groups.contains(&id);
+                body = body.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .h(px(40.))
+                        .text_size(px(13.))
+                        .child(
+                            super::keyboard::target(div().id(SharedString::from(format!("fold-{id}"))))
+                                .size(px(22.))
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .rounded_full()
+                                .icon_feedback()
+                                .child(glyph(if folded { "sftp_chevron" } else { "caret_down" }, 11., theme::TEXT_MUTED))
+                                .on_click(cx.listener(move |shell, _, _, cx| {
+                                    if !shell.folded_groups.remove(&id) {
+                                        shell.folded_groups.insert(id);
+                                    }
+                                    cx.notify();
+                                })),
+                        )
+                        .child(self.render_group(group, cx)),
+                );
+            } else if grouped && !rows.is_empty() {
+                body = body.child(div().flex().items_center().h(px(40.)).gap_2().pl(px(30.)).text_size(px(13.))
+                    .child(colored_icon("servers", 16.)).child(tr("Hosts"))
+                    .child(div().flex_1()).child(rows.len().to_string()));
+            }
+            if rows.is_empty() { continue; }
+            let n = rows.len();
+            body = body.child(self.cards("hosts").children(rows.into_iter().enumerate().map(|(index, host)| {
+                let active = details.is_some_and(|h| h.id == host.id);
+                self.render_host(host, inspect, active, cx)
+                    .when(recent == Some(host.id) && !active, |d| d.border_color(rgb(theme::SURFACE_ACTIVE)))
+                    .when(!grid && !active, |d| d.rounded(px(5.))
+                        .when(index == 0, |d| d.rounded_t(px(22.)))
+                        .when(index + 1 == n, |d| d.rounded_b(px(22.))))
+            })));
+        }
+        div().flex_1().min_w_0().h_full().flex().flex_col().px(px(padding)).pt(px(12.)).child(toolbar)
+            .child(div().flex_1().min_h_0().flex().gap(px(12.))
+                .child(div().flex_1().min_w_0().flex().flex_col()
+                    .child(controls.when(inspect && details.is_none(), |d| d.mr(px(side + 12.))))
+                    .child(filters).child(body))
+                .children(details.map(|host| self.host_details(host, cx).w(px(side)))))
     }
 
-    fn render_host(&self, host: &Host, cx: &mut Context<Self>) -> Stateful<Div> {
+    fn host_details(&self, host: &Host, cx: &mut Context<Self>) -> Div {
+        use super::dialog::{button, Kind};
+        let id = host.id;
+        let protocol = host.settings.desktop.as_ref().map_or("SSH", |d| d.name());
+        div().flex_none().flex().flex_col().gap_1()
+            .child(div().p(px(15.)).rounded_t(px(28.)).rounded_b(px(8.)).bg(rgb(theme::WARM)).flex().flex_col().gap_2()
+                .child(div().flex().items_center().gap_2()
+                    .child(self.host_tile_sized(host, 46., 24.))
+                    .child(div().flex_1())
+                    .child(tool_button("host-logs", "history", tr("Logs")).on_click(cx.listener(|shell, _, _, cx| {
+                        shell.section = Section::Logs;
+                        cx.notify();
+                    })))
+                    .child(div().id("host-config").size(px(34.)).flex().items_center().justify_center().rounded_full().icon_feedback()
+                        .child(colored_icon("gear", 18.))
+                        .on_click(cx.listener(move |shell, _, window, cx| shell.edit_host(id, window, cx)))))
+                .child(div().truncate().text_size(px(22.)).font_weight(gpui::FontWeight::EXTRA_BOLD).child(host.display_label().to_owned()))
+                .child(div().truncate().text_size(px(13.)).text_color(rgb(theme::TEXT_MUTED)).child(host.destination()))
+                .child(div().text_xs().child(host.settings.card.hardware()))
+                .child(div().mt_1().flex().gap_2()
+                    .child(button("host-connect", protocol, Kind::Accent, false).flex_1().h(px(41.))
+                        .on_click(cx.listener(move |shell, _, window, cx| shell.connect_host(id, window, cx))))
+                    .when(host.settings.desktop.is_none(), |d| d.child(button("host-sftp", "SFTP", Kind::Regular, false).flex_1().h(px(41.))
+                        .on_click(cx.listener(move |shell, _, window, cx| shell.open_sftp_for(id, window, cx)))))
+                    .child(div().id("host-options").size(px(40.)).rounded_full().flex().items_center().justify_center().bg(rgb(theme::INPUT)).surface_feedback(theme::INPUT)
+                        .child(glyph("dots", 18., theme::TEXT))
+                        .on_mouse_down(gpui::MouseButton::Left, cx.listener(move |shell, event, _, cx| shell.open_host_menu(id, event, cx))))))
+            .child(button("host-details", tr("Host Details"), Kind::Regular, false).h(px(42.)).rounded_t(px(6.)).bg(rgb(theme::SURFACE))
+                .on_click(cx.listener(move |shell, _, window, cx| shell.edit_host(id, window, cx))))
+    }
+
+    fn render_host(&self, host: &Host, inspect: bool, active: bool, cx: &mut Context<Self>) -> Stateful<Div> {
         let id = host.id;
         let group = SharedString::from(format!("host-card-{id}"));
-        // The pencil shows on hover, as the legacy entity cell's edit button.
-        let edit = div()
-            .id(SharedString::from(format!("host-edit-{id}")))
-            .size(px(28.))
-            .flex_none()
-            .flex()
-            .items_center()
-            .justify_center()
-            .rounded_md()
-            .invisible()
-            .group_hover(group.clone(), |s| s.visible())
-            .icon_feedback()
-            .child(svg().path(icon("edit")).size(px(12.)).text_color(rgb(theme::TEXT)))
-            .on_click(cx.listener(move |shell, _, window, cx| {
-                cx.stop_propagation();
-                shell.edit_host(id, window, cx);
-            }));
-        // Legacy outlines the host connected last.
-        let last = self.vault.last_connected_host() == Some(id);
-        super::keyboard::target(card(format!("host-{id}").into(), host_tile(host), host.display_label().to_owned(), host.subtitle()))
-            .when(last, |d| d.border_1().border_color(rgb(theme::ACCENT)))
-            .group(group)
-            .child(edit)
-            .child(self.ping_dot(host, cx))
-            .on_click(cx.listener(move |shell, _, window, cx| {
-                shell.connect_host(id, window, cx);
+        let mut address = match host.username.as_deref().filter(|user| !user.is_empty()) {
+            Some(user) => format!("{user}@{}", host.destination()),
+            None => host.destination(),
+        };
+        if let Some(desktop) = &host.settings.desktop {
+            address = format!("{} · {address}", desktop.name());
+        }
+        if !inspect && !host.tags.is_empty() {
+            address.push_str(&format!(" · {}", host.tags.join(", ")));
+        }
+        let c = &host.settings.card;
+        let hw = c.hardware();
+        if !hw.is_empty() {
+            address.push_str(" · ");
+            address.push_str(&hw);
+        }
+        let compact = self.vault.terminal.appearance.compact;
+        let tile = if compact { self.host_tile_sized(host, 32., 16.) } else { self.host_tile(host) };
+        let tile = tile.relative().child(self.ping_dot(host, cx));
+        let action = |name: &'static str| div().id(SharedString::from(format!("host-{name}-{id}")))
+            .size(px(32.)).flex_none().flex().items_center().justify_center().rounded_full()
+            .when(!active, |d| d.invisible().group_hover(group.clone(), |s| s.visible()))
+            .icon_feedback().child(colored_icon(name, 16.));
+        let background = if active { theme::SURFACE_ACTIVE } else { theme::SURFACE };
+        let details = format!("{}\n{address}", host.display_label());
+        super::keyboard::target(card_on(format!("host-{id}").into(), tile, host.display_label().to_owned(), address, background))
+            .h(px(if compact { 46. } else { 62. })).gap_2()
+            .tooltip(move |_, cx| cx.new(|_| super::cloud::Tooltip(details.clone())).into())
+            .group(group.clone())
+            .on_drag(DragNode(Node::Host(id), host.display_label().into()), |d, _, _, cx| cx.new(|_| d.clone()))
+            .drag_over::<DragNode>(|s, _, _, _| s.border_color(rgb(theme::ACCENT)))
+            .on_drop(cx.listener(move |sh, drag: &DragNode, _, cx| {
+                if matches!(drag.0, Node::Host(_)) {
+                    sh.place_node(drag.0, Node::Host(id).parent(&sh.vault), Some(id), cx)
+                }
             }))
-            .on_mouse_down(gpui::MouseButton::Right, cx.listener(move |shell, event: &gpui::MouseDownEvent, _, cx| {
+            .when(!c.environment.is_empty(),|d|d.child(div().rounded_md().px_1().py_1().text_xs().bg(rgb(theme::INPUT)).text_color(rgb(match c.environment.as_str(){"PROD"=>theme::ERROR,"STAGE"=>theme::TEXT,_=>theme::ACCENT})).child(c.environment.clone())))
+            .when(active, |d| d.rounded_full())
+            .when(inspect && !host.tags.is_empty(), |d| d.child(div().max_w(px(140.)).truncate()
+                .text_xs().text_color(rgb(theme::TEXT_MUTED)).child(host.tags.join(", "))))
+            .child(div().flex_none().flex().items_center().gap_1()
+                .child(action("edit").on_click(cx.listener(move |shell, _, window, cx| {
+                    cx.stop_propagation();
+                    shell.edit_host(id, window, cx);
+                })))
+                .when(inspect, |d| d.child(action("brand").on_click(cx.listener(move |shell, _, window, cx| {
+                    cx.stop_propagation();
+                    shell.connect_host(id, window, cx);
+                }))))
+                .child(div().id(SharedString::from(format!("favorite-{id}"))).size(px(28.)).flex_none()
+                    .flex().items_center().justify_center().rounded_full().icon_feedback()
+                    .child(glyph(if c.favorite { "bookmark_filled" } else { "bookmark" }, 16., theme::ACCENT))
+                    .on_click(cx.listener(move |sh, _, _, cx| {
+                        cx.stop_propagation();
+                        sh.tree_undo.change(&mut sh.vault, Node::Host(id), false, |v| {
+                            if let Some(h) = v.hosts.iter_mut().find(|h| h.id == id) {
+                                h.settings.card.favorite = !h.settings.card.favorite;
+                            }
+                        });
+                        sh.save_vault();
+                        cx.notify();
+                    }))))
+            .on_click(cx.listener(move |shell, event: &gpui::ClickEvent, window, cx| {
+                shell.selected_host = Some(id);
+                if !inspect || matches!(event, gpui::ClickEvent::Keyboard(_)) || event.click_count() == 2 {
+                    shell.connect_host(id, window, cx);
+                }
+                cx.notify();
+            }))
+            .on_mouse_down(gpui::MouseButton::Right, cx.listener(move |shell, event, _, cx| {
+                shell.selected_host = Some(id);
                 shell.open_host_menu(id, event, cx);
             }))
     }
@@ -448,13 +839,40 @@ impl Shell {
             .invisible()
             .group_hover(hover.clone(), |s| s.visible())
             .icon_feedback()
-            .child(svg().path(icon("edit")).size(px(12.)).text_color(rgb(theme::TEXT)))
+            .child(colored_icon("edit", 12.))
             .on_click(cx.listener(move |shell, _, window, cx| {
                 cx.stop_propagation();
                 shell.edit_group(id, window, cx);
             }));
-        super::keyboard::target(card(format!("group-{id}").into(), tile("group", theme::TILE_BLUE), group.label.clone(), format!("{count} {noun}")))
+        let name = SharedString::from(format!("group-{id}"));
+        let row = if self.listing("hosts").view == termian_native::listing::ViewMode::Grid {
+            card(name, tile("group", theme::TILE_BLUE), group.label.clone(), format!("{count} {noun}"))
+        } else {
+            div().id(name).flex_1().min_w_0().h(px(36.)).flex().items_center().gap_2().rounded_full().surface_feedback(theme::BACKGROUND)
+                .child(colored_icon("open_folder", 16.))
+                .child(div().flex_1().min_w_0().truncate().child(group.label.clone()))
+                .child(div().text_xs().text_color(rgb(theme::TEXT_MUTED)).child(count.to_string()))
+        };
+        super::keyboard::target(row)
             .group(hover)
+            .on_drag(DragNode(Node::Folder(id), group.label.clone()), |d, _, _, cx| cx.new(|_| d.clone()))
+            .drag_over::<DragNode>(|s, _, _, _| s.bg(rgb(theme::SURFACE_ACTIVE)))
+            .on_drop(cx.listener(move |sh, drag: &DragNode, _, cx| sh.place_node(drag.0, Some(id), None, cx)))
+            .child(
+                div()
+                    .id(SharedString::from(format!("order-{id}")))
+                    .px_2()
+                    .text_xs()
+                    .text_color(rgb(theme::TEXT_MUTED))
+                    .child("≡")
+                    .drag_over::<DragNode>(|s, _, _, _| s.bg(rgb(theme::INPUT)))
+                    .on_drop(cx.listener(move |sh, drag: &DragNode, _, cx| {
+                        cx.stop_propagation();
+                        if matches!(drag.0, Node::Folder(_)) {
+                            sh.place_node(drag.0, Node::Folder(id).parent(&sh.vault), Some(id), cx)
+                        }
+                    })),
+            )
             .child(edit)
             .on_click(cx.listener(move |shell, _, _, cx| {
                 shell.group = Some(id);
@@ -478,7 +896,7 @@ impl Shell {
                     cx.notify();
                 }))
         };
-        let mut row = div().pt_5().flex().items_center().gap_2().text_sm().child(crumb("crumb-root", tr("All hosts").into(), None, cx));
+        let mut row = breadcrumb_row().pb_3().child(crumb("crumb-root", tr("All hosts").into(), None, cx));
         for (i, group) in path.iter().enumerate() {
             row = row.child(div().text_color(rgb(theme::TEXT_MUTED)).child("›"));
             row = if i + 1 == path.len() {

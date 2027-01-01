@@ -4,6 +4,9 @@ use crate::{
 };
 
 pub(super) fn insert(source: &Vault, target: &mut Vault, mut host: Host) -> Result<(), String> {
+    if host.settings.gateway.is_some() {
+        return Err("Clear the saved jump host before moving this host to another Vault.".into());
+    }
     let missing = || tr("A credential or startup command for this host is missing.").to_owned();
 
     host.key = host

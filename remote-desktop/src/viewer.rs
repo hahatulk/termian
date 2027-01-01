@@ -3,8 +3,10 @@ mod keyboard;
 mod windows;
 
 pub use desktop::Patch;
+pub(crate) use keyboard::paste_key;
 use desktop::{Frame, Texture};
 pub use windows::Viewer;
+pub use windows::in_tab;
 
 use crate::language::text as tr;
 use crate::{
@@ -17,12 +19,14 @@ use crate::{
 use eframe::egui::{self, ColorImage, Context, Event, Key};
 use eframe::egui::TouchPhase;
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::{BTreeMap, BTreeSet, VecDeque},
     sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
 use tokio::sync::{mpsc, oneshot};
 use zeroize::Zeroizing;
+
+const MAX_PASTE_TEXT: usize = 64 * 1024;
 
 #[derive(Clone)]
 pub enum Input {
@@ -43,6 +47,7 @@ pub enum Input {
     Touch(u64, TouchPhase, u16, u16),
     Text(String),
     Clipboard(Content),
+    PasteText(Zeroizing<String>),
     PasteFiles(Vec<std::path::PathBuf>),
     Upload(Option<std::path::PathBuf>),
     ShareFolder(Option<std::path::PathBuf>),
@@ -50,15 +55,43 @@ pub enum Input {
     PasteFile,
 }
 
-#[derive(Clone, Copy, Default, PartialEq, Eq)]
-pub enum Transfer {
-    #[default]
-    Idle,
-    Waiting,
-    Ready,
-    Failed,
-    Unavailable,
+#[derive(Default)]
+pub(crate) struct PasteQueue {
+    texts: VecDeque<Zeroizing<String>>,
+    offset: usize,
+    last_event: Option<Instant>,
 }
+
+impl PasteQueue {
+    pub(crate) fn push(&mut self, text: Zeroizing<String>) {
+        self.texts.push_back(text);
+    }
+
+    pub(crate) fn begin_event(&mut self) -> bool {
+        let now = Instant::now();
+        if self.last_event.is_some_and(|last| now.duration_since(last) < Duration::from_millis(30)) {
+            return false;
+        }
+        self.last_event = Some(now);
+        true
+    }
+
+    pub(crate) fn next_key(&mut self) -> Option<&str> {
+        while self.texts.front().is_some_and(|text| self.offset == text.len()) {
+            self.texts.pop_front();
+            self.offset = 0;
+        }
+        if self.texts.is_empty() || !self.begin_event() {
+            return None;
+        }
+        let rest = &self.texts.front()?[self.offset..];
+        let len = if rest.starts_with("\r\n") { 2 } else { rest.chars().next()?.len_utf8() };
+        self.offset += len;
+        Some(&rest[..len])
+    }
+}
+
+pub use crate::profile::Transfer;
 
 #[derive(Default)]
 struct Display {
@@ -174,8 +207,11 @@ struct InputMacro {
 impl InputMacro {
     fn record(&mut self, event: &Input) {
         let Some(started) = self.recording else { return };
-        if matches!(event, Input::Clipboard(_) | Input::PasteFiles(_) | Input::Upload(_) | Input::ShareFolder(_) | Input::Usb(_) | Input::PasteFile | Input::Touch(..) | Input::Resize(..))
-            || matches!(event, Input::Text(text) if text.len() > 4096)
+        if matches!(
+            event,
+            Input::Clipboard(_) | Input::PasteText(_) | Input::PasteFiles(_) | Input::Upload(_)
+                | Input::ShareFolder(_) | Input::Usb(_) | Input::PasteFile | Input::Touch(..) | Input::Resize(..)
+        ) || matches!(event, Input::Text(text) if text.len() > 4096)
         {
             return;
         }
@@ -528,9 +564,6 @@ impl Session {
                     }
                     if rdp {
                         self.upload_controls(ui);
-                        if self.output.display.lock().unwrap().clipboard_failed {
-                            ui.colored_label(ui.visuals().error_fg_color, tr("Clipboard unavailable"));
-                        }
                         ui.separator();
                         self.folder_controls(ui);
                         ui.separator();
@@ -542,6 +575,12 @@ impl Session {
                             }
                         }
                         ui.separator();
+                    }
+                    if ui.button(tr("Paste text")).clicked() {
+                        self.paste_text();
+                    }
+                    if self.output.display.lock().unwrap().clipboard_failed {
+                        ui.colored_label(ui.visuals().error_fg_color, tr("Clipboard unavailable"));
                     }
                     if ui.toggle_value(&mut self.show_keyboard, tr("On-screen keyboard")).clicked() {
                         self.release();
@@ -585,7 +624,7 @@ impl Session {
                     ui.spinner();
                     return;
                 };
-                if let Some(error) = devices.error {
+                if let Some(error) = devices.error.as_deref() {
                     ui.colored_label(ui.visuals().error_fg_color, tr(error));
                 }
                 if !devices.items.is_empty() {
@@ -683,6 +722,21 @@ impl Session {
         }
     }
 
+    fn paste_text(&mut self) {
+        let Ok(text) = arboard::Clipboard::new().and_then(|mut clipboard| clipboard.get_text()) else {
+            self.output.clipboard_failed();
+            return;
+        };
+        let text = Zeroizing::new(text);
+        if text.is_empty() || text.len() > MAX_PASTE_TEXT || text.contains('\0') {
+            self.output.clipboard_failed();
+            return;
+        }
+        self.release();
+        self.output.display.lock().unwrap().clipboard_failed = false;
+        self.send(Input::PasteText(text));
+    }
+
     fn paste(&mut self, text: Option<String>) {
         self.release();
         self.output.display.lock().unwrap().clipboard_failed = false;
@@ -697,6 +751,10 @@ impl Session {
             self.pending_size = None;
             return;
         };
+        self.request_resize(size, ui.ctx());
+    }
+
+    fn request_resize(&mut self, size: (u16, u16), ctx: &Context) {
         if self.requested_size == size {
             self.pending_size = None;
             return;
@@ -709,13 +767,13 @@ impl Session {
                     self.requested_size = size;
                     self.pending_size = None;
                 } else {
-                    ui.ctx().request_repaint_after(delay);
+                    ctx.request_repaint_after(delay);
                 }
             }
-            Some((target, deadline)) if target == size => ui.ctx().request_repaint_after(deadline - now),
+            Some((target, deadline)) if target == size => ctx.request_repaint_after(deadline - now),
             _ => {
                 self.pending_size = Some((size, now + delay));
-                ui.ctx().request_repaint_after(delay);
+                ctx.request_repaint_after(delay);
             }
         }
     }
@@ -834,7 +892,7 @@ impl Session {
                     self.paste_key_down = true;
                 }
                 Event::Paste(_) if self.direct || p.protocol == Protocol::Rdp => self.shortcut(47, b'v'.into()),
-                Event::Paste(s) if p.clipboard && s.len() <= 65536 => {
+                Event::Paste(s) if p.clipboard && s.len() <= MAX_PASTE_TEXT => {
                     self.release();
                     self.send(Input::Clipboard(Content::Text(s)));
                 }

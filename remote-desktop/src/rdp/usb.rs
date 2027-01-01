@@ -1,34 +1,6 @@
 use std::ffi::{c_char, c_int, c_void, CStr};
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-#[repr(C)]
-pub struct Id {
-    vendor: u16,
-    product: u16,
-    bus: u8,
-    address: u8,
-}
-
-#[derive(Clone)]
-pub enum Request {
-    Refresh,
-    Attach(Id),
-    Detach(Id),
-}
-
-#[derive(Clone)]
-pub struct Device {
-    pub id: Id,
-    pub label: String,
-    pub redirected: bool,
-}
-
-#[derive(Clone, Default)]
-pub struct Devices {
-    pub items: Vec<Device>,
-    pub can_attach: bool,
-    pub error: Option<&'static str>,
-}
+pub use crate::profile::{UsbDevice as Device, UsbDevices as Devices, UsbId as Id, UsbRequest as Request};
 
 unsafe extern "C" {
     fn term_usb_devices(session: *mut c_void, change: *const Id, attach: c_int, list: *mut c_void) -> c_int;
@@ -64,6 +36,6 @@ pub(super) fn update(session: &super::Session, request: Request) -> Devices {
         -3 => Some("Termian could not start USB redirection on this computer."),
         _ if attach != 0 => Some("Could not redirect this USB device. Check access and close other apps using it."),
         _ => Some("Could not disconnect the USB device."),
-    };
+    }.map(str::to_owned);
     devices
 }

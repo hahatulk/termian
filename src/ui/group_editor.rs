@@ -1,5 +1,6 @@
 use termian_native::language::text as tr;
-use gpui::{div, prelude::*, px, rgb, svg, AnyElement, Context, Div, FontWeight, KeyDownEvent, MouseButton, MouseDownEvent, Pixels, Point, Window};
+use crate::ui::appearance::rgb;
+use gpui::{div, prelude::*, px, svg, AnyElement, Context, Div, FontWeight, KeyDownEvent, MouseButton, MouseDownEvent, Pixels, Point, Window};
 use termian_native::theme;
 use termian_native::vault::{Group, GroupId};
 
@@ -57,12 +58,17 @@ impl Shell {
             return;
         }
         editor.is_new = false;
-        self.vault.save_group(editor.group.clone());
+        let group = editor.group.clone();
+        if editor.created_here {
+            self.vault.save_group(group);
+        } else {
+            self.tree_undo.change(&mut self.vault, termian_native::address_book::Node::Folder(group.id), true, |v| v.save_group(group));
+        }
         self.save_vault();
     }
 
     fn remove_group(&mut self, id: GroupId, cx: &mut Context<Self>) {
-        self.vault.remove_group(id);
+        self.tree_undo.remove(&mut self.vault, |v| v.remove_group(id));
         if let Some(editor) = self.host_editor.as_mut().filter(|e| e.host.group == Some(id)) {
             editor.host.group = None;
         }
@@ -98,8 +104,12 @@ impl Shell {
         let Some(group) = self.vault.group(id) else { return div() };
         let body = div().flex().flex_col().gap_3()
             .child(div().flex().items_center().gap_3().child(tile("group", theme::TILE_BLUE)).child(group.label.clone()))
-            .child(tr("Hosts in this group will move to the ungrouped list. Subgroups will move up one level."));
-        dialog::card(tr("Remove a group"), false, close, body, vec![dialog::button("remove-group-confirm", tr("Remove"), Kind::Error, false)
+            .child(format!("{}: {}. {}",tr("Hosts"),self.vault.hosts_under(Some(id)).len(),tr("Keep hosts moves them out of the folder. Delete tree removes all nested hosts and folders. Undo: Ctrl+Z (12 s).")));
+        dialog::card(tr("Remove a group"), false, close, body, vec![dialog::button("delete-subtree", tr("Delete tree"), Kind::Error,false).on_click(cx.listener(move|shell,_,_,cx|{
+                shell.tree_undo.remove(&mut shell.vault,|v|v.delete_tree(id));
+                shell.group_menu=None;shell.group_editor=None;shell.host_editor=None;shell.group=None;
+                shell.save_vault();cx.notify();
+            })).into_any_element(),dialog::button("remove-group-confirm", tr("Keep hosts"), Kind::Regular, false)
             .on_click(cx.listener(move |shell, _, _, cx| shell.remove_group(id, cx)))
             .into_any_element()])
     }
@@ -126,8 +136,8 @@ impl Shell {
                     .flex()
                     .items_center()
                     .justify_center()
-                    .rounded_md()
-                    .hover(|s| s.bg(rgb(theme::SURFACE_ACTIVE)))
+                    .rounded(px(12.))
+                    .hover(super::pointer::hover)
                     .child(svg().path(icon("dots")).w(px(16.)).h(px(4.)).text_color(rgb(theme::TEXT)))
                     .on_click(cx.listener(|shell, _, _, cx| {
                         if let Some(editor) = &mut shell.group_editor {
@@ -149,7 +159,7 @@ impl Shell {
         let picker = field_box(editor.parents_open)
             .id("group-parent")
             .surface_feedback(theme::INPUT)
-            .child(svg().path(icon("group")).size(px(14.)).text_color(rgb(theme::TEXT_MUTED)))
+            .child(super::hosts::colored_icon("group", 14.))
             .child(div().flex_1().text_color(rgb(if parent.is_some() { theme::TEXT } else { theme::TEXT_MUTED })).child(parent.unwrap_or_else(|| "Parent Group".into())))
             .child(svg().path(icon("caret_down")).size(px(10.)).text_color(rgb(theme::TEXT_MUTED)))
             .on_click(cx.listener(|shell, _, _, cx| {
@@ -169,7 +179,7 @@ impl Shell {
                     cx.notify();
                 }))
             };
-            let mut list = div().id("group-parent-list").max_h(px(220.)).overflow_y_scroll().p_1().rounded_md().bg(rgb(theme::INPUT)).shadow_lg().child(choice(None, tr("No group").into(), cx));
+            let mut list = div().id("group-parent-list").max_h(px(220.)).overflow_y_scroll().p_1().rounded(px(12.)).bg(rgb(theme::INPUT)).shadow_lg().child(choice(None, tr("No group").into(), cx));
             for choice_group in self.vault.parent_choices(group.id) {
                 list = list.child(choice(Some(choice_group.id), self.vault.group_path(choice_group.id), cx));
             }
@@ -177,7 +187,7 @@ impl Shell {
         });
 
         let general = card(tr("General"))
-            .child(div().flex().items_center().gap_3().child(tile("group", theme::TILE_BLUE).size(px(36.)).rounded_lg()).child(label))
+            .child(div().flex().items_center().gap_3().child(tile("group", theme::TILE_BLUE).size(px(36.)).rounded(px(12.))).child(label))
             .child(div().relative().child(picker).children(parents));
 
         let menu = editor.menu_open.then(|| {
@@ -215,12 +225,13 @@ impl Shell {
             .occlude()
             .flex()
             .flex_col()
-            .bg(rgb(theme::BACKGROUND))
+            .rounded_l(px(24.)).overflow_hidden()
+            .bg(rgb(theme::SIDEBAR))
             .border_l_1()
             .border_color(rgb(theme::TITLE_BAR))
             .shadow_lg()
             .child(header)
-            .child(div().flex_1().p(px(15.)).flex().flex_col().gap(px(15.)).child(general))
+            .child(div().flex_1().p(px(12.)).flex().flex_col().gap(px(10.)).child(general))
             .children(menu);
         Some(div().absolute().inset_0().child(slider).children(confirm).into_any_element())
     }
@@ -245,7 +256,7 @@ impl Shell {
             return Some(dialog::backdrop(self.remove_group_card(id, close, cx)).into_any_element());
         }
         let items = match menu.group {
-            Some(id) => menu_panel("group-card-menu")
+            Some(id) => menu_panel("group-card-menu").children(self.move_rows(termian_native::address_book::Node::Folder(id),cx))
                 .child(menu_row("group-menu-edit".into(), tr("Edit"), false, false).on_click(cx.listener(move |shell, _, window, cx| shell.edit_group(id, window, cx))))
                 .child(menu_row("group-menu-remove".into(), tr("Remove"), true, false).on_click(cx.listener(|shell, _, _, cx| {
                     if let Some(menu) = &mut shell.group_menu {
@@ -262,7 +273,7 @@ impl Shell {
         };
         let viewport = window.viewport_size();
         let left = menu.position.x.min(viewport.width - px(230.));
-        let top = menu.position.y.min(viewport.height - px(90.));
+        let top = menu.position.y.min(viewport.height - px(154.));
         Some(
             div()
                 .id("group-menu-dismiss")

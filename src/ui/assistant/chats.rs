@@ -1,13 +1,15 @@
 use super::{
-    dialog, message, theme, tr, Assistant, Chat, CommandState, Exchange, Field, Kind, Shell,
+    compact_button, dialog, icon_button, message, theme, tr, Assistant, Chat, CommandState,
+    Exchange, Field, Kind, Shell,
 };
+use crate::ui::appearance::rgb;
 use crate::ui::{
     assets::icon,
     pointer::PointerFeedback,
     terminal_view::{TerminalEvent, TerminalView},
     workspace::Origin,
 };
-use gpui::{div, prelude::*, px, rgb, svg, Context, Div};
+use gpui::{div, prelude::*, px, svg, Context, Div};
 use termian_native::assistant::archive::{Archive, Listing, Position, Version};
 use uuid::Uuid;
 
@@ -15,8 +17,19 @@ pub(super) enum Page {
     Working(Uuid),
     Searching { id: Uuid, open_first: bool },
     Notice(String),
-    Saved(Listing),
+    Saved(Listing, Vec<(usize, Option<usize>)>),
     Confirm(Version, String),
+}
+
+impl Page {
+    fn saved(listing: Listing) -> Self {
+        let mut rows = Vec::new();
+        for (index, entry) in listing.entries.iter().enumerate() {
+            rows.push((index, None));
+            rows.extend((0..entry.hits.len()).map(|hit| (index, Some(hit))));
+        }
+        Self::Saved(listing, rows)
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -30,24 +43,63 @@ enum Operation {
 enum Outcome {
     Saved(Version),
     List(Listing),
-    Open(Version, String, Vec<Exchange>, Option<(Uuid, bool)>),
+    Open(Version, String, Vec<Exchange>, Option<Position>),
 }
 
 #[derive(Default)]
 pub(super) struct ChatStorage {
     version: Option<Version>,
-    autosave: Option<Archive>,
+    disabled: bool,
     pending: Option<Uuid>,
     dirty: bool,
 }
 
 impl Chat {
+    pub(super) fn snapshot(&self) -> impl Iterator<Item = super::ChatTurn> {
+        let turns: Vec<_> = self.history.iter().map(|e| e.turn.clone()).collect();
+        turns.into_iter().map(std::sync::Arc::unwrap_or_clone)
+    }
+
     fn title(&self) -> String {
-        if self.name.is_empty() {
-            format!("{} {}", tr("Chat"), self.number + 1)
-        } else {
-            self.name.clone()
+        if !self.name.is_empty() {
+            return self.name.clone();
         }
+        if let Some(first) = self.history.first() {
+            let text = first
+                .turn
+                .attachment_summary
+                .as_deref()
+                .unwrap_or(&first.turn.question);
+            let mut chars = text
+                .trim_start()
+                .chars()
+                .take_while(|c| !matches!(c, '\n' | '\r'));
+            let mut title: String = chars.by_ref().take(64).collect();
+            if chars.next().is_some() {
+                title.push('…');
+            }
+            if !title.is_empty() {
+                return title;
+            }
+        }
+        tr("New chat").to_owned()
+    }
+
+    fn scroll_to(&self, position: Position) {
+        self.list(false).scroll_to(gpui::ListOffset {
+            item_ix: position.turn * 2 + usize::from(position.answer),
+            offset_in_item: px(0.),
+        });
+    }
+
+    fn blank(&self) -> bool {
+        self.history.is_empty()
+            && self.name.is_empty()
+            && self.question.is_empty()
+            && self.attachments.is_empty()
+            && self.report.rows.iter().all(String::is_empty)
+            && self.remote_path.is_empty()
+            && self.folder.is_none()
     }
 }
 
@@ -57,6 +109,7 @@ enum Action {
     New,
     Select(usize),
     Rename,
+    Clear,
     Save,
     Back,
     Confirm(Uuid),
@@ -66,10 +119,10 @@ enum Action {
 
 impl Assistant {
     pub(super) fn autosave(&mut self, cx: &mut Context<TerminalView>) {
-        let Some(archive) = &self.chat.storage.autosave else {
+        let Some(archive) = &self.storage else {
             return;
         };
-        if self.chat.history.is_empty() {
+        if self.chat.storage.disabled || self.chat.history.is_empty() {
             return;
         }
         if self.chat.storage.pending.is_some() {
@@ -78,12 +131,13 @@ impl Assistant {
         }
         let archive = archive.clone();
         let title = self.chat.title();
-        let turns = self.chat.history.iter().map(|e| e.turn.clone()).collect();
+        let turns = self.chat.snapshot();
         let key = self.token.clone();
         let previous = self.chat.storage.version;
         let request = Uuid::new_v4();
         self.chat.storage.pending = Some(request);
-        let write = cx.background_spawn(async move { archive.save(&title, turns, &key, previous) });
+        let write = cx
+            .background_spawn(async move { archive.save(&title, turns.collect(), &key, previous) });
         cx.spawn(async move |this, cx| {
             let result = write.await;
             let _ = this.update(cx, |v, cx| {
@@ -102,7 +156,7 @@ impl Assistant {
                         }
                     }
                     Err(error) => {
-                        storage.autosave = None;
+                        storage.disabled = true;
                         let notice = format!("{} {}", tr("Autosave stopped."), error);
                         if a.chats_open {
                             a.archive = Some(Page::Notice(notice));
@@ -126,7 +180,7 @@ impl Assistant {
     }
 
     pub(super) fn searching_archive(&self) -> bool {
-        matches!(self.archive, Some(Page::Saved(_) | Page::Searching { .. }))
+        matches!(self.archive, Some(Page::Saved(..) | Page::Searching { .. }))
     }
 
     pub(super) fn close_chats(&mut self) {
@@ -161,7 +215,7 @@ impl Assistant {
         }
         match action {
             Action::Confirm(id) => {
-                if let Some(Page::Saved(listing)) = &self.archive {
+                if let Some(Page::Saved(listing, _)) = &self.archive {
                     if let Some(entry) = listing.entries.iter().find(|e| e.id == id) {
                         self.archive = Some(Page::Confirm(entry.version(), entry.title.clone()));
                     }
@@ -170,10 +224,17 @@ impl Assistant {
             }
             Action::Archive(_) | Action::Autosave => return,
             Action::Open => {
+                self.close_picker();
+                self.chat.files_open = false;
                 self.chats_open = true;
                 return;
             }
             Action::New => {
+                self.close_picker();
+                if self.chat.blank() {
+                    self.clear_chat();
+                    return self.close_chats();
+                }
                 let next = Chat {
                     number: self.others.len() + 1,
                     ..Default::default()
@@ -186,7 +247,9 @@ impl Assistant {
                 };
                 std::mem::swap(&mut self.chat, other);
             }
+            Action::Clear => self.clear_chat(),
             Action::Rename => {
+                self.archive = None;
                 self.rename = Some(self.chat.title());
                 self.field = Field::ChatName;
                 return;
@@ -206,11 +269,11 @@ impl Shell {
         action: Action,
         cx: &Context<Self>,
     ) -> Box<dyn Fn(&gpui::ClickEvent, &mut gpui::Window, &mut gpui::App)> {
-        let view = self.active_terminal().unwrap();
+        let view = self.assistant_view(cx).unwrap();
         let generation = view.read(cx).generation;
         let number = a.chat.number;
         Box::new(cx.listener(move |shell, _, window, cx| {
-            if shell.active_terminal().as_ref() != Some(&view) {
+            if shell.assistant_view(cx).as_ref() != Some(&view) {
                 return;
             }
             if let Action::Archive(op) = action {
@@ -229,30 +292,42 @@ impl Shell {
                 if matches!(action, Action::Autosave) {
                     if !a.enabled
                         || !a.chats_open
-                        || a.archive.is_some()
+                        || !a.searching_archive()
                         || a.busy(&v.assistant_command)
                     {
                         return;
                     }
-                    if a.chat.storage.autosave.take().is_none() {
-                        a.chat.storage.autosave = shell.chat_archive();
-                        a.autosave(cx);
-                    }
+                    a.chat.storage.disabled = !a.chat.storage.disabled;
+                    a.autosave(cx);
                 } else {
                     a.change_chat(action, &mut v.assistant_command, cx);
                 }
             });
+            if matches!(action, Action::Open) && view.read(cx).assistant.chats_open {
+                shell.archive_chat(Operation::List, cx);
+            }
             window.focus(&shell.panel_focus);
             cx.notify();
         }))
     }
 
-    fn chat_archive(&self) -> Option<Archive> {
-        let w = self.workspaces.get(&self.tabs.active().id)?;
-        let (host, ssh) = match &w.panes.get(&w.focused)?.origin {
-            Origin::Local => (None, None),
-            Origin::Host(id) => (Some(*id), None),
-            Origin::Ssh { target, .. } => (
+    pub(super) fn chat_archive(&self, serial: Option<&str>) -> Archive {
+        let vault = self.vaults.selected();
+        let tab = self.tabs.active().id;
+        if let Some(port) = serial {
+            return Archive::serial(&self.store, vault, port);
+        }
+        if let Some(archive) = self.transfer_archive() {
+            return archive;
+        }
+        let origin = self
+            .workspaces
+            .get(&tab)
+            .and_then(|w| w.panes.get(&w.focused))
+            .map(|p| &p.origin);
+        let (host, ssh) = match origin {
+            Some(Origin::Host(id) | Origin::Plain(id)) => (Some(*id), None),
+            Some(Origin::Ssh { target, .. }) => (
                 None,
                 Some((
                     target.host.as_str(),
@@ -260,13 +335,40 @@ impl Shell {
                     target.username.as_deref(),
                 )),
             ),
-            Origin::None => return None,
+            _ => (self.desktops.get(&tab).map(|d| d.host), None),
         };
-        Some(Archive::new(&self.store, self.vaults.selected(), host, ssh))
+        Archive::new(&self.store, vault, host, ssh)
+    }
+
+    pub(super) fn recent_chat(&self, view: &gpui::Entity<TerminalView>, cx: &mut Context<Self>) {
+        let Some(archive) = view.read(cx).assistant.storage.clone() else {
+            return;
+        };
+        let request = Uuid::new_v4();
+        view.update(cx, |v, _| v.assistant.loading_recent = Some(request));
+        let target = view.downgrade();
+        let read = cx.background_spawn(async move { archive.latest() });
+        cx.spawn(async move |this, cx| {
+            let recent = read.await;
+            let _ = this.update(cx, |_, cx| {
+                let _ = target.update(cx, |v, _| {
+                    let a = &mut v.assistant;
+                    if a.loading_recent == Some(request) {
+                        a.loading_recent = None;
+                        a.recent = recent;
+                    }
+                });
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     pub(super) fn search_archive(&self, cx: &mut Context<Self>) {
-        let (Some(view), Some(archive)) = (self.active_terminal(), self.chat_archive()) else {
+        let Some(view) = self.assistant_view(cx) else {
+            return;
+        };
+        let Some(archive) = view.read(cx).assistant.storage.clone() else {
             return;
         };
         let a = &view.read(cx).assistant;
@@ -304,7 +406,7 @@ impl Shell {
                             return false;
                         }
                         v.assistant.archive = Some(match result {
-                            Ok(listing) => Page::Saved(listing),
+                            Ok(listing) => Page::saved(listing),
                             Err(e) => Page::Notice(e),
                         });
                         open_first
@@ -312,7 +414,7 @@ impl Shell {
                     .unwrap_or(false);
                 if open
                     && shell
-                        .active_terminal()
+                        .assistant_view(cx)
                         .is_some_and(|active| active.downgrade() == view)
                 {
                     shell.open_first_match(cx);
@@ -324,10 +426,10 @@ impl Shell {
     }
 
     pub(super) fn open_first_match(&mut self, cx: &mut Context<Self>) {
-        let Some(view) = self.active_terminal() else {
+        let Some(view) = self.assistant_view(cx) else {
             return;
         };
-        let Some(Page::Saved(listing)) = &view.read(cx).assistant.archive else {
+        let Some(Page::Saved(listing, _)) = &view.read(cx).assistant.archive else {
             view.update(cx, |v, _| {
                 if let Some(Page::Searching { open_first, .. }) = &mut v.assistant.archive {
                     *open_first = true;
@@ -344,13 +446,17 @@ impl Shell {
     }
 
     fn archive_chat(&mut self, op: Operation, cx: &mut Context<Self>) {
-        let (Some(view), Some(archive)) = (self.active_terminal(), self.chat_archive()) else {
+        let Some(view) = self.assistant_view(cx) else {
+            return;
+        };
+        let Some(archive) = view.read(cx).assistant.storage.clone() else {
             return;
         };
         let v = view.read(cx);
         let a = &v.assistant;
         if !a.enabled
             || !a.chats_open
+                && !matches!(op, Operation::Open(id, None) if a.recent.as_ref().is_some_and(|e| e.id == id))
             || a.busy(&v.assistant_command)
             || matches!(a.archive, Some(Page::Working(_)))
         {
@@ -358,27 +464,59 @@ impl Shell {
         }
         let task = match op {
             Operation::Save => {
-                if a.chat.history.is_empty() || a.archive.is_some() {
+                if a.chat.history.is_empty() || !a.searching_archive() {
                     return;
                 }
                 let title = a.chat.title();
-                let turns = a.chat.history.iter().map(|e| e.turn.clone()).collect();
+                let turns = a.chat.snapshot();
                 let key = a.token.clone();
                 cx.background_spawn(async move {
-                    archive.save(&title, turns, &key, None).map(Outcome::Saved)
+                    archive
+                        .save(&title, turns.collect(), &key, None)
+                        .map(Outcome::Saved)
                 })
             }
             Operation::Open(id, position) => {
-                let Some(Page::Saved(listing)) = &a.archive else {
-                    return;
+                let (entry, pattern) = match &a.archive {
+                    Some(Page::Saved(listing, _)) => (
+                        listing.entries.iter().find(|e| e.id == id),
+                        listing.pattern.clone(),
+                    ),
+                    None => (a.recent.as_ref().filter(|e| e.id == id), None),
+                    _ => return,
                 };
-                let Some(entry) = listing.entries.iter().find(|e| e.id == id) else {
-                    return;
-                };
+                let Some(entry) = entry else { return };
                 if position.is_some_and(|p| !entry.hits.iter().any(|hit| hit.position == p)) {
                     return;
                 }
-                let pattern = listing.pattern.clone();
+                let version = entry.version();
+                let open = std::iter::once(&a.chat)
+                    .chain(&a.others)
+                    .find(|chat| chat.storage.version == Some(version) && !chat.storage.disabled)
+                    .map(|chat| chat.number);
+                if let Some(number) = open {
+                    view.update(cx, |v, cx| {
+                        let a = &mut v.assistant;
+                        if number == a.chat.number {
+                            a.close_chats();
+                        } else {
+                            a.change_chat(Action::Select(number), &mut v.assistant_command, cx);
+                        }
+                        if let (Some(p), Some(pattern)) = (position, pattern.as_ref()) {
+                            if let Some(turn) = a.chat.history.get_mut(p.turn) {
+                                if p.answer {
+                                    message::mark_answer(&mut turn.blocks, pattern);
+                                } else {
+                                    turn.question_marks =
+                                        message::marks(&turn.turn.question, pattern);
+                                }
+                                a.chat.scroll_to(p);
+                            }
+                        }
+                    });
+                    cx.notify();
+                    return;
+                }
                 cx.background_spawn(async move {
                     let snapshot = archive.open(id)?;
                     let mut target = None;
@@ -389,7 +527,7 @@ impl Shell {
                         if let (Some(p), Some(pattern)) =
                             (position.filter(|p| p.turn == index), &pattern)
                         {
-                            target = Some((turn.id, p.answer));
+                            target = Some(p);
                             if p.answer {
                                 message::mark_answer(&mut blocks, pattern);
                             } else {
@@ -397,9 +535,10 @@ impl Shell {
                             }
                         }
                         history.push(Exchange {
+                            progress: None,
                             blocks,
                             question_marks,
-                            turn,
+                            turn: turn.into(),
                             saved: Vec::new(),
                         });
                     }
@@ -428,6 +567,9 @@ impl Shell {
         };
         let request = Uuid::new_v4();
         view.update(cx, |v, _| {
+            v.assistant.chats_open = true;
+            v.assistant.recent = None;
+            v.assistant.loading_recent = None;
             v.assistant.archive = Some(Page::Working(request))
         });
         let view = view.downgrade();
@@ -439,7 +581,10 @@ impl Shell {
                     if let (Operation::Delete(version), Ok(_)) = (op, &result) {
                         for chat in std::iter::once(&mut a.chat).chain(&mut a.others) {
                             if chat.storage.version.is_some_and(|s| s.id == version.id) {
-                                chat.storage = ChatStorage::default();
+                                chat.storage = ChatStorage {
+                                    disabled: true,
+                                    ..Default::default()
+                                };
                             }
                         }
                     }
@@ -449,25 +594,26 @@ impl Shell {
                     match result {
                         Err(e) => a.archive = Some(Page::Notice(e)),
                         Ok(Outcome::Saved(version)) => {
-                            if a.chat.storage.autosave.is_none() {
+                            if a.chat.storage.disabled {
                                 a.chat.storage.version = Some(version);
                             }
                             a.archive = Some(Page::Notice(tr("Chat saved on this device.").into()));
                         }
                         Ok(Outcome::List(listing)) => {
                             a.field = Field::ArchiveSearch;
-                            a.archive = Some(Page::Saved(listing));
+                            a.archive = Some(Page::saved(listing));
                         }
                         Ok(Outcome::Open(version, name, history, target)) => {
                             a.change_chat(Action::New, &mut v.assistant_command, cx);
-                            a.chat.storage.version = Some(version);
+                            a.chat.storage = ChatStorage {
+                                version: Some(version),
+                                ..Default::default()
+                            };
                             a.chat.name = name;
                             a.chat.history = history;
                             a.chat.restored = true;
-                            if target.is_some() {
-                                a.chat.jump.set(target);
-                            } else {
-                                a.chat.scroll.scroll_to_bottom();
+                            if let Some(position) = target {
+                                a.chat.scroll_to(position);
                             }
                         }
                     }
@@ -487,272 +633,412 @@ impl Shell {
     ) -> Div {
         let busy = a.busy(command);
         div()
-            .flex_none()
+            .flex_1()
+            .min_w_0()
             .flex()
-            .gap_1()
+            .gap_2()
             .items_center()
             .child(
                 div()
                     .id("chat-list")
                     .flex_1()
                     .min_w_0()
+                    .h(px(34.))
+                    .px_2()
                     .flex()
                     .items_center()
-                    .gap_1()
-                    .h(px(36.))
-                    .px_2()
-                    .rounded_md()
+                    .gap_2()
+                    .rounded(px(9.))
                     .text_color(rgb(theme::TEXT))
-                    .when(!busy, |d| d.icon_feedback())
-                    .when(busy, |d| d.opacity(0.5))
-                    .child(div().flex_1().min_w_0().truncate().child(a.chat.title()))
+                    .tooltip(|_, cx| {
+                        cx.new(|_| crate::ui::cloud::Tooltip(tr("Chat history").into()))
+                            .into()
+                    })
                     .child(
                         svg()
-                            .path(icon("caret_down"))
-                            .size(px(10.))
+                            .path(icon("history"))
+                            .size(px(17.))
+                            .flex_none()
                             .text_color(rgb(theme::TEXT_MUTED)),
                     )
-                    .on_click(self.chat_click(a, Action::Open, cx)),
+                    .child(
+                        div()
+                            .min_w_0()
+                            .truncate()
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .child(a.chat.title()),
+                    )
+                    .child(
+                        svg()
+                            .path(icon("chat_chevron"))
+                            .size(px(15.))
+                            .flex_none()
+                            .text_color(rgb(theme::TEXT_MUTED)),
+                    )
+                    .when(!busy, |d| {
+                        d.icon_feedback()
+                            .on_click(self.chat_click(a, Action::Open, cx))
+                    }),
             )
             .child(
-                dialog::button("new-chat", tr("New chat"), Kind::Regular, busy)
-                    .on_click(self.chat_click(a, Action::New, cx)),
+                icon_button("new-chat", "chat_compose", "New chat")
+                    .when(busy, |d| d.opacity(0.4))
+                    .when(!busy, |d| d.on_click(self.chat_click(a, Action::New, cx))),
             )
     }
 
+    pub(super) fn resume_chat(
+        &self,
+        a: &Assistant,
+        cx: &Context<Self>,
+    ) -> Option<gpui::Stateful<Div>> {
+        let entry = a.recent.as_ref()?;
+        Some(
+            div()
+                .id("resume-chat")
+                .flex_none()
+                .flex()
+                .items_center()
+                .gap_2()
+                .mt_3()
+                .px_3()
+                .py_2()
+                .rounded(px(12.))
+                .icon_feedback()
+                .child(
+                    svg()
+                        .path(icon("history"))
+                        .size(px(16.))
+                        .flex_none()
+                        .text_color(rgb(theme::TEXT_MUTED)),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(rgb(theme::TEXT_MUTED))
+                                .child(tr("Continue chat")),
+                        )
+                        .child(div().truncate().child(entry.title.clone())),
+                )
+                .child(
+                    svg()
+                        .path(icon("chat_forward"))
+                        .size(px(14.))
+                        .flex_none()
+                        .text_color(rgb(theme::TEXT_MUTED)),
+                )
+                .on_click(self.chat_click(a, Action::Archive(Operation::Open(entry.id, None)), cx)),
+        )
+    }
+
+    fn history_row(&self, a: &Assistant, row: usize, cx: &Context<Self>) -> Div {
+        let Some(Page::Saved(listing, rows)) = &a.archive else {
+            return div();
+        };
+        let Some(&(index, hit)) = rows.get(row) else {
+            return div();
+        };
+        let entry = &listing.entries[index];
+        let current = a.chat.storage.version == Some(entry.version());
+        let mut line = div().h(px(52.)).flex().items_center().gap_1();
+        let mut open = div()
+            .id(("history-row", row))
+            .flex_1()
+            .min_w_0()
+            .px_2()
+            .py_1()
+            .rounded(px(9.))
+            .icon_feedback();
+        let position = if let Some(i) = hit {
+            let hit = &entry.hits[i];
+            open = open
+                .ml_3()
+                .child(div().text_xs().text_color(rgb(theme::TEXT_MUTED)).child(tr(
+                    if hit.position.answer {
+                        "AI assistant"
+                    } else {
+                        "You"
+                    },
+                )))
+                .child(
+                    div()
+                        .text_sm()
+                        .truncate()
+                        .child(message::marked(&hit.snippet, listing.pattern.as_ref())),
+                );
+            Some(hit.position)
+        } else {
+            let stamp = chrono::DateTime::from_timestamp_millis(entry.saved_at)
+                .map(|t| {
+                    t.with_timezone(&chrono::Local)
+                        .format("%Y-%m-%d · %H:%M")
+                        .to_string()
+                })
+                .unwrap_or_default();
+            open = open
+                .when(current, |d| d.bg(rgb(theme::SURFACE)))
+                .child(
+                    div()
+                        .truncate()
+                        .child(message::marked(&entry.title, listing.pattern.as_ref())),
+                )
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(rgb(theme::TEXT_MUTED))
+                        .child(stamp),
+                );
+            entry.hits.first().map(|hit| hit.position)
+        };
+        line = line.child(open.on_click(self.chat_click(
+            a,
+            Action::Archive(Operation::Open(entry.id, position)),
+            cx,
+        )));
+        if hit.is_none() {
+            line = line.child(
+                icon_button(&format!("remove-{}", entry.id), "trash", "Delete")
+                    .on_click(self.chat_click(a, Action::Confirm(entry.id), cx)),
+            );
+        }
+        line
+    }
+
     pub(super) fn chat_list(&self, a: &Assistant, input: Option<Div>, cx: &Context<Self>) -> Div {
-        let panel = div()
+        let mut panel = div()
             .flex_1()
             .min_h_0()
             .flex()
             .flex_col()
             .gap_2()
             .text_color(rgb(theme::TEXT));
-        let back = dialog::button("chat-back", tr("Back"), Kind::Text, false)
-            .on_click(self.chat_click(a, Action::Back, cx));
-        if a.chat.storage.pending.is_some() {
-            return panel.child(tr("Saving chat…"));
+        let cancel = || {
+            compact_button("cancel-chat-action", tr("Cancel"), Kind::Text, false)
+                .on_click(self.chat_click(a, Action::Back, cx))
+        };
+        if a.rename.is_some() {
+            return panel.children(input).child(
+                div()
+                    .flex()
+                    .justify_end()
+                    .items_center()
+                    .gap_1()
+                    .child(cancel())
+                    .child(
+                        compact_button(
+                            "save-chat-name",
+                            tr("Save"),
+                            Kind::Accent,
+                            a.rename.as_ref().is_none_or(|n| n.trim().is_empty()),
+                        )
+                        .on_click(self.chat_click(a, Action::Save, cx)),
+                    ),
+            );
         }
-        if let Some(page) = &a.archive {
-            let panel = panel.child(back).children(input);
-            return match page {
-                Page::Working(_) | Page::Searching { .. } => panel.child(tr("Working…")),
-                Page::Notice(text) => panel.child(text.clone()),
-                Page::Confirm(id, title) => panel
-                    .child(title.clone())
+        match &a.archive {
+            Some(Page::Confirm(id, title)) => {
+                return panel
+                    .child(
+                        div()
+                            .py_2()
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .truncate()
+                            .child(title.clone()),
+                    )
                     .child(tr(
                         "Delete this saved copy? Open chats will stay in memory.",
                     ))
                     .child(
-                        dialog::button("delete-saved-chat", tr("Delete"), Kind::Error, false)
-                            .on_click(self.chat_click(
-                                a,
-                                Action::Archive(Operation::Delete(*id)),
-                                cx,
-                            )),
-                    ),
-                Page::Saved(listing) => {
-                    let mut list = div()
-                        .id("saved-chats")
+                        div()
+                            .flex()
+                            .justify_end()
+                            .items_center()
+                            .gap_1()
+                            .child(
+                                compact_button("cancel-deletion", tr("Cancel"), Kind::Text, false)
+                                    .on_click(self.chat_click(
+                                        a,
+                                        Action::Archive(Operation::List),
+                                        cx,
+                                    )),
+                            )
+                            .child(
+                                compact_button(
+                                    "delete-saved-chat",
+                                    tr("Delete"),
+                                    Kind::Error,
+                                    false,
+                                )
+                                .on_click(self.chat_click(
+                                    a,
+                                    Action::Archive(Operation::Delete(*id)),
+                                    cx,
+                                )),
+                            ),
+                    );
+            }
+            Some(Page::Notice(text)) => {
+                return panel.child(div().px_2().py_3().child(text.clone())).child(
+                    super::menu_action("history-again", "history", "Chat history")
+                        .on_click(self.chat_click(a, Action::Archive(Operation::List), cx)),
+                )
+            }
+            Some(Page::Working(_)) | None => {
+                return panel.child(
+                    div()
+                        .p_2()
+                        .text_color(rgb(theme::TEXT_MUTED))
+                        .child(tr("Loading…")),
+                )
+            }
+            _ => {}
+        }
+        panel = panel.children(input);
+        if a.archive_query.is_empty() {
+            let mut active = div()
+                .id("active-chats")
+                .flex_none()
+                .max_h(px(144.))
+                .overflow_y_scroll()
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_1()
+                        .pl_2()
+                        .py_1()
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .truncate()
+                                .font_weight(gpui::FontWeight::SEMIBOLD)
+                                .child(a.chat.title()),
+                        )
+                        .child(
+                            icon_button("rename-chat", "chat_edit", "Rename")
+                                .on_click(self.chat_click(a, Action::Rename, cx)),
+                        )
+                        .when(!a.chat.history.is_empty(), |d| {
+                            d.child(
+                                icon_button("save-chat", "archive", "Save a copy").on_click(
+                                    self.chat_click(a, Action::Archive(Operation::Save), cx),
+                                ),
+                            )
+                            .child(
+                                icon_button("clear-chat", "chat_close", "Clear chat")
+                                    .on_click(self.chat_click(a, Action::Clear, cx)),
+                            )
+                        }),
+                );
+            for chat in a.others.iter().rev() {
+                if chat.storage.version.is_some()
+                    && !chat.storage.disabled
+                    && matches!(&a.archive,
+                    Some(Page::Saved(listing, _)) if listing.entries.iter().any(|e| Some(e.version()) == chat.storage.version))
+                {
+                    continue;
+                }
+                let title = if chat.name.is_empty()
+                    && chat.history.is_empty()
+                    && !chat.question.trim().is_empty()
+                {
+                    chat.question.trim().chars().take(64).collect()
+                } else {
+                    chat.title()
+                };
+                active = active.child(
+                    div()
+                        .id(("chat", chat.number))
+                        .px_2()
+                        .py_2()
+                        .rounded(px(9.))
+                        .truncate()
+                        .icon_feedback()
+                        .child(title)
+                        .on_click(self.chat_click(a, Action::Select(chat.number), cx)),
+                );
+            }
+            panel = panel.child(active);
+        }
+        if let Some(Page::Saved(listing, rows)) = &a.archive {
+            if listing.unreadable {
+                panel = panel.child(
+                    div()
+                        .text_color(rgb(theme::ERROR))
+                        .child(tr("Some saved chats could not be opened.")),
+                );
+            }
+            if rows.is_empty() {
+                panel = panel.child(
+                    div()
+                        .flex_1()
+                        .p_2()
+                        .text_color(rgb(theme::TEXT_MUTED))
+                        .child(tr(if listing.pattern.is_some() {
+                            "No results"
+                        } else {
+                            "No saved chats for this terminal."
+                        })),
+                );
+            } else {
+                let shell = cx.entity();
+                let view = self.assistant_view(cx).unwrap();
+                panel = panel
+                    .child(
+                        div()
+                            .flex_none()
+                            .px_2()
+                            .text_xs()
+                            .text_color(rgb(theme::TEXT_MUTED))
+                            .child(tr("Saved chats")),
+                    )
+                    .child(
+                        gpui::uniform_list("saved-chats", rows.len(), move |range, _, cx| {
+                            shell.update(cx, |sh, cx| {
+                                let a = &view.read(cx).assistant;
+                                range.map(|index| sh.history_row(a, index, cx)).collect()
+                            })
+                        })
                         .flex_1()
                         .min_h_0()
-                        .p(px(2.)).overflow_y_scroll();
-                    if listing.unreadable {
-                        list = list.child(
-                            div()
-                                .text_color(rgb(theme::ERROR))
-                                .child(tr("Some saved chats could not be opened.")),
-                        );
-                    }
-                    if listing.entries.is_empty() && listing.pattern.is_some() {
-                        list = list.child(tr("No results"));
-                    } else if listing.entries.is_empty() && !listing.unreadable {
-                        list = list.child(tr("No saved chats for this terminal."));
-                    }
-                    for entry in &listing.entries {
-                        let stamp = chrono::DateTime::from_timestamp_millis(entry.saved_at)
-                            .map(|t| {
-                                t.with_timezone(&chrono::Local)
-                                    .format("%Y-%m-%d %H:%M:%S")
-                                    .to_string()
-                            })
-                            .unwrap_or_default();
-                        list = list.child(
-                            div()
-                                .flex()
-                                .gap_1()
-                                .items_center()
-                                .child(
-                                    div()
-                                        .id(gpui::SharedString::from(format!("open-{}", entry.id)))
-                                        .flex_1()
-                                        .min_w_0()
-                                        .px_2()
-                                        .py_2()
-                                        .rounded_md()
-                                        .icon_feedback()
-                                        .child(div().truncate().child(message::marked(
-                                            &entry.title,
-                                            listing.pattern.as_ref(),
-                                        )))
-                                        .child(
-                                            div()
-                                                .text_xs()
-                                                .text_color(rgb(theme::TEXT_MUTED))
-                                                .child(stamp),
-                                        )
-                                        .on_click(self.chat_click(
-                                            a,
-                                            Action::Archive(Operation::Open(
-                                                entry.id,
-                                                entry.hits.first().map(|hit| hit.position),
-                                            )),
-                                            cx,
-                                        )),
-                                )
-                                .child(
-                                    dialog::button(
-                                        &format!("remove-{}", entry.id),
-                                        tr("Delete"),
-                                        Kind::Text,
-                                        false,
-                                    )
-                                    .on_click(self.chat_click(
-                                        a,
-                                        Action::Confirm(entry.id),
-                                        cx,
-                                    )),
-                                ),
-                        );
-                        for (index, hit) in entry.hits.iter().enumerate() {
-                            let who = tr(if hit.position.answer {
-                                "AI assistant"
-                            } else {
-                                "You"
-                            });
-                            list = list.child(
-                                div()
-                                    .id(gpui::SharedString::from(format!(
-                                        "hit-{}-{index}",
-                                        entry.id
-                                    )))
-                                    .rounded_md()
-                                    .py_1()
-                                    .px_2()
-                                    .ml_2()
-                                    .icon_feedback()
-                                    .child(
-                                        div()
-                                            .text_xs()
-                                            .text_color(rgb(theme::TEXT_MUTED))
-                                            .child(who),
-                                    )
-                                    .child(div().text_sm().child(message::marked(
-                                        &hit.snippet,
-                                        listing.pattern.as_ref(),
-                                    )))
-                                    .on_click(self.chat_click(
-                                        a,
-                                        Action::Archive(Operation::Open(
-                                            entry.id,
-                                            Some(hit.position),
-                                        )),
-                                        cx,
-                                    )),
-                            );
-                        }
-                    }
-                    panel.child(list)
-                }
-            };
-        }
-        if let Some(input) = input {
-            return panel.child(input).child(
-                div().flex().justify_between().child(back).child(
-                    dialog::button(
-                        "save-chat-name",
-                        tr("Save"),
-                        Kind::Accent,
-                        a.rename.as_ref().is_none_or(|n| n.trim().is_empty()),
-                    )
-                    .on_click(self.chat_click(a, Action::Save, cx)),
-                ),
+                        .w_full(),
+                    );
+            }
+        } else {
+            panel = panel.child(
+                div()
+                    .flex_1()
+                    .p_2()
+                    .text_color(rgb(theme::TEXT_MUTED))
+                    .child(tr("Loading…")),
             );
         }
-        let mut list = div()
-            .id("other-chats")
-            .flex_1()
-            .min_h_0()
-            .p(px(2.)).overflow_y_scroll();
-        let mut chats = a.others.iter().collect::<Vec<_>>();
-        chats.sort_unstable_by_key(|chat| std::cmp::Reverse(chat.number));
-        for chat in chats {
-            list = list.child(
-                div()
-                    .id(("chat", chat.number))
-                    .px_2()
-                    .py_2()
-                    .rounded_md()
-                    .truncate()
-                    .icon_feedback()
-                    .child(chat.title())
-                    .on_click(self.chat_click(a, Action::Select(chat.number), cx)),
-            );
-        }
-        panel
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .child(back)
-                    .child(
-                        dialog::button("rename-chat", tr("Rename"), Kind::Text, false)
-                            .on_click(self.chat_click(a, Action::Rename, cx)),
-                    ),
-            )
-            .child(
-                div()
-                    .flex_none()
-                    .rounded_md()
-                    .bg(rgb(self.panel_colors(cx).tab_active))
-                    .px_2()
-                    .py_2()
-                    .truncate()
-                    .child(a.chat.title()),
-            )
-            .child(list)
-            .when(self.chat_archive().is_some(), |panel| {
-                panel
-                    .child(div().text_xs().text_color(rgb(theme::TEXT_MUTED)).child(tr(
-                        "The encrypted copy includes sent files and shared command output.",
-                    )))
-                    .child(
-                        dialog::checkbox(
-                            "autosave-chat",
-                            tr("Autosave this chat"),
-                            a.chat.storage.autosave.is_some(),
-                        )
-                        .on_click(self.chat_click(a, Action::Autosave, cx)),
+        panel.child(
+            div()
+                .flex_none()
+                .border_t_1()
+                .border_color(rgb(theme::INPUT))
+                .pt_2()
+                .child(
+                    dialog::checkbox(
+                        "autosave-chat",
+                        tr("Autosave this chat"),
+                        !a.chat.storage.disabled,
                     )
-                    .when(a.chat.storage.version.is_some(), |p| {
-                        p.child(
-                            div()
-                                .text_xs()
-                                .text_color(rgb(theme::TEXT_MUTED))
-                                .child(tr("Autosave updates the existing copy.")),
-                        )
-                    })
-                    .when(!a.chat.history.is_empty(), |p| {
-                        p.child(
-                            dialog::button("save-chat", tr("Save a copy"), Kind::Regular, false)
-                                .on_click(self.chat_click(a, Action::Archive(Operation::Save), cx)),
-                        )
-                    })
-                    .child(
-                        dialog::button("saved-chats", tr("Saved chats"), Kind::Regular, false)
-                            .on_click(self.chat_click(a, Action::Archive(Operation::List), cx)),
-                    )
-            })
+                    .on_click(self.chat_click(a, Action::Autosave, cx)),
+                )
+                .child(div().text_xs().text_color(rgb(theme::TEXT_MUTED)).child(tr(
+                    if a.chat.storage.pending.is_some() {
+                        "Saving chat…"
+                    } else {
+                        "The encrypted copy includes sent files and shared command output."
+                    },
+                ))),
+        )
     }
 }

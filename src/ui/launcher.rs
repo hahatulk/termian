@@ -6,13 +6,13 @@
 //! sessions" empty state when there is neither.
 
 use termian_native::language::text as tr;
-use gpui::{div, prelude::*, px, rgb, AnyElement, ClickEvent, Context, Div, FontWeight, KeyDownEvent, SharedString, Window};
+use crate::ui::appearance::rgb;
+use gpui::{div, prelude::*, px, AnyElement, ClickEvent, Context, Div, FontWeight, KeyDownEvent, SharedString, Window};
 use termian_native::theme;
 use termian_native::vault::HostId;
 use termian_native::workspace_template::{self as templates, Target, TemplateTerminal, WorkspaceTemplate};
 
 use super::dialog::{self, Key, Kind};
-use super::hosts::host_tile_sized;
 use super::pointer::PointerFeedback;
 use super::text_input::{self, Mode};
 use crate::Shell;
@@ -145,10 +145,10 @@ impl Shell {
                 .gap(px(10.))
                 .rounded(px(8.))
                 .text_sm()
-                .when(selected, |d| d.bg(rgb(0x41455c)))
-                .when(!selected && striped, |d| d.bg(rgb(theme::SURFACE_ACTIVE)))
-                .surface_feedback(if selected { 0x41455c } else if striped { theme::SURFACE_ACTIVE } else { theme::SURFACE })
-                .child(host_tile_sized(host, 24., 14.).rounded(px(5.)))
+                .when(selected, |d| d.bg(rgb(theme::SURFACE_ACTIVE)))
+                .when(!selected && striped, |d| d.bg(rgb(theme::INPUT)))
+                .surface_feedback(if selected { theme::SURFACE_ACTIVE } else if striped { theme::INPUT } else { theme::SURFACE })
+                .child(self.host_tile_sized(host, 24., 14.).rounded(px(5.)))
                 .child(div().flex_1().min_w_0().truncate().text_color(rgb(theme::TEXT)).child(host.display_label().to_owned()))
                 .child(div().flex_none().text_xs().text_color(rgb(theme::TEXT_MUTED)).child(self.vault.host_location(host)))
                 .on_click(cx.listener(move |shell, event: &ClickEvent, window, cx| {
@@ -207,7 +207,7 @@ impl Shell {
             .flex()
             .items_center()
             .gap_3()
-            .rounded_lg()
+            .rounded(px(18.))
             .when(selected && renaming.is_none(), |d| d.bg(rgb(theme::SURFACE_ACTIVE)))
             .when(renaming.is_none(), |d| d.surface_feedback(if selected { theme::SURFACE_ACTIVE } else { theme::SURFACE }))
             .child(
@@ -217,7 +217,7 @@ impl Shell {
                     .flex()
                     .items_center()
                     .justify_center()
-                    .rounded_md()
+                    .rounded(px(12.))
                     .bg(rgb(theme::TITLE_BAR))
                     .child(gpui::svg().path(super::assets::icon("workspace")).size(px(16.)).text_color(rgb(theme::ACCENT))),
             )
@@ -279,11 +279,11 @@ impl Shell {
             .px_3()
             .flex()
             .items_center()
-            .rounded(px(10.))
-            .bg(rgb(theme::TITLE_BAR))
+            .rounded_full()
+            .bg(rgb(theme::INPUT))
             .border_1()
             .border_color(rgb(if focused { theme::ACCENT } else { theme::DIALOG_ROW }))
-            .surface_feedback(theme::TITLE_BAR)
+            .surface_feedback(theme::INPUT)
             .child(div().flex_1().child(text_input::text("launcher-search", query, tr("Search hosts or tabs"), focused, Mode::Line, cx)))
             .child(div().mx(px(5.)).text_color(rgb(theme::TEXT_MUTED)).child(PALETTE_SHORTCUT))
             .on_click(cx.listener(|shell, _, window, cx| shell.open_palette(String::new(), window, cx)));
@@ -319,7 +319,7 @@ impl Shell {
             if recent.is_empty() && saved.is_empty() {
                 div()
                     .w_full()
-                    .pt(px(55.))
+                    .pt(px(16.))
                     .flex()
                     .flex_col()
                     .items_center()
@@ -354,7 +354,7 @@ impl Shell {
                     section(tr("Recent connections"), vec![create, restore])
                         .children(recent.into_iter().enumerate().filter_map(|(i, id)| self.launcher_row(id, self.launcher.selected.contains(&id), i % 2 == 1, cx)))
                 });
-                div().w_full().flex().flex_col().gap(px(20.)).children(workspaces).children(recent)
+                div().w_full().flex().flex_col().gap(px(12.)).children(workspaces).children(recent)
             }
         };
 
@@ -364,9 +364,8 @@ impl Shell {
             .on_key_down(cx.listener(Self::on_launcher_key))
             .size_full()
             .overflow_y_scroll()
-            .px(px(20.))
-            .py(px(40.))
-            .child(div().max_w(px(720.)).w_full().mx_auto().flex().flex_col().gap(px(20.)).child(search).child(diagnostics).child(servers).child(files).children(self.launcher.desktop_error.clone()).child(body))
+            .p(px(12.))
+            .child(div().max_w(px(720.)).w_full().mx_auto().flex().flex_col().gap(px(12.)).child(search).child(diagnostics).child(servers).child(files).children(self.launcher.desktop_error.clone()).child(body))
             .into_any_element()
     }
 }

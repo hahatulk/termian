@@ -2,11 +2,10 @@
 //! Known Hosts, Logs.
 
 use termian_native::language::text as tr;
-use gpui::{div, prelude::*, px, rgb, svg, AnyElement, ClickEvent, Context, Div, SharedString, Stateful};
+use crate::ui::appearance::rgb;
+use gpui::{div, prelude::*, px, AnyElement, ClickEvent, Context, Div, SharedString, Stateful};
 use termian_native::theme;
 
-use super::pointer::PointerFeedback;
-use super::assets::icon;
 use super::hosts::{card, section_title, tile, tool_button};
 use crate::Shell;
 
@@ -20,47 +19,44 @@ pub(super) fn page(id: &str, toolbar: Vec<Stateful<Div>>, controls: Vec<AnyEleme
         .flex_col()
         .child(
             div()
-                .h(px(56.))
+                .min_h(px(62.)).flex_wrap()
                 .flex_none()
-                .px_3()
+                .px(px(BODY_PADDING))
                 .flex()
                 .items_center()
                 .gap_2()
-                .border_b_1()
-                .border_color(rgb(theme::TITLE_BAR))
-                .bg(rgb(theme::SIDEBAR))
                 .children(toolbar)
                 .child(div().flex_1())
                 .children(controls),
         )
-        .child(div().id(SharedString::from(id.to_owned())).flex_1().overflow_y_scroll().px(px(BODY_PADDING)).pb_5().child(body))
+        .child(div().id(SharedString::from(id.to_owned())).flex_1().overflow_y_scroll().px(px(BODY_PADDING)).pb_3().child(body))
 }
 
 /// A section without a toolbar (legacy Logs).
 pub(super) fn bare_page(id: &str, body: impl IntoElement) -> Div {
-    div().flex_1().h_full().flex().flex_col().child(div().id(SharedString::from(id.to_owned())).flex_1().overflow_y_scroll().px(px(BODY_PADDING)).pb_5().child(body))
+    div().flex_1().h_full().flex().flex_col().child(div().id(SharedString::from(id.to_owned())).flex_1().overflow_y_scroll().px(px(BODY_PADDING)).pb_3().child(body))
 }
 
 /// Space between the sidebar and the cards, as in legacy.
-pub(super) const BODY_PADDING: f32 = 30.;
+pub(super) const BODY_PADDING: f32 = 12.;
 
 /// Centered illustration and text shown when a section has no items.
 pub(super) fn empty_state(icon_name: &str, title: &str, text: &str) -> Div {
     div()
-        .pt(px(220.))
+        .pt(px(72.))
         .flex()
         .flex_col()
         .items_center()
         .gap_3()
         .child(
             div()
-                .size(px(60.))
-                .rounded_xl()
+                .size(px(56.))
+                .rounded(px(20.))
                 .bg(rgb(theme::SURFACE))
                 .flex()
                 .items_center()
                 .justify_center()
-                .child(svg().path(icon(icon_name)).size(px(28.)).text_color(rgb(theme::TEXT))),
+                .child(super::hosts::colored_icon(icon_name, 28.)),
         )
         .child(div().pt_4().text_lg().font_weight(gpui::FontWeight::SEMIBOLD).text_color(rgb(theme::TEXT)).child(title.to_owned()))
         .child(div().text_sm().text_color(rgb(theme::TEXT_MUTED)).child(text.to_owned()))
@@ -89,16 +85,7 @@ impl Shell {
         }
         let add_key = tool_button("new-key", "keychain", "KEY").rounded_r_none().on_click(cx.listener(|shell, _, window, cx| shell.new_key(window, cx)));
         // The split button's arrow, as in the legacy Keychain toolbar.
-        let menu = div()
-            .id("key-menu")
-            .surface_feedback(theme::INPUT)
-            .h(px(26.))
-            .px_2()
-            .flex()
-            .items_center()
-            .rounded_r_md()
-            .bg(rgb(theme::INPUT))
-            .child(svg().path(icon("caret_down")).size(px(10.)).text_color(rgb(theme::TEXT)))
+        let menu = super::hosts::split_arrow("key-menu")
             .on_click(cx.listener(|shell, event: &ClickEvent, _, cx| {
                 let at = event.position();
                 shell.keychain_menu = Some(gpui::Point { x: at.x - px(20.), y: at.y + px(14.) });

@@ -93,6 +93,8 @@ struct App {
     root: PathBuf,
     vault: Vault,
     sessions: BTreeMap<u64, Connection>,
+    countries: crate::country::Countries,
+    offline_assistant: assistant::Assistant,
     selected: Option<u64>,
     secondary: Option<u64>,
     broadcast: bool,
@@ -148,6 +150,7 @@ impl App {
     fn for_vault(vaults: VaultSet, store: Store, vault: Vault, root: PathBuf) -> Self {
         Self {
             parked: BTreeMap::new(),
+            countries: crate::country::Countries::load(&store, vaults.selected()),
             store,
             vaults,
             remote_entries: Vec::new(),
@@ -155,6 +158,7 @@ impl App {
             root,
             vault,
             sessions: BTreeMap::new(),
+            offline_assistant: Default::default(),
             selected: None,
             secondary: None,
             broadcast: false,
@@ -266,6 +270,7 @@ impl App {
         hosts.sort_by_cached_key(|h| h.label.to_lowercase());
         json!(hosts.iter().map(|h| json!({
             "id": h.id.to_string(), "label": h.label, "address": h.address,
+            "flag":self.countries.get(&h.address), "vault":self.vaults.selected(),
             "protocol":h.settings.desktop.as_ref().map_or("SSH", Desktop::name),
             "port":h.port.unwrap_or_else(|| h.settings.desktop.as_ref().map_or(22, Desktop::port)), "user": h.username,
             "domain":match &h.settings.desktop { Some(Desktop::Rdp { domain, .. }) => domain.as_str(), _ => "" },
@@ -490,6 +495,10 @@ impl App {
             .sessions
             .iter()
             .map(|(id, c)| json!({
+                "flag":match c.source {
+                    Some(crate::workspace_template::Target::Host(id)) => self.vault.host(id).and_then(|h| self.countries.get(&h.address)),
+                    _ => c.quick.as_ref().and_then(|target| self.countries.get(&target.host)),
+                },
                 "id": id.to_string(), "label": c.title, "ready": c.ready, "ssh": c.ready && c.session.is_some() && c.source != Some(crate::workspace_template::Target::Local), "status": c.status,
             }))
             .collect::<Vec<_>>())
@@ -712,18 +721,19 @@ impl App {
                 self.save(vault).map(|()| message)
             }) {
                 Ok(message) => json!({"message":message, "hosts":self.hosts()}),
-                Err(message) => json!({"error":message}),
+                Err(message) => json!({"error":crate::language::text(&message)}),
             }
         });
         let preview = completed(&mut self.cloud_check).map(|result| match result {
             Ok((preview,ticket)) => {
                 let empty = preview == crate::self_cloud::Preview::Empty;
                 self.ticket = ticket.map(|ticket| (empty,ticket));
-                let summary = preview.groups().into_iter().map(|g| format!("{}: {} ({})", g.direction, g.action, g.total)).collect::<Vec<_>>();
-                json!({"message":preview.headline(), "changes":summary, "canUpload":self.ticket.is_some(),
+                use crate::language::text as tr;
+                let summary = preview.groups().into_iter().map(|g| format!("{}: {} ({})", tr(g.direction), tr(g.action), g.total)).collect::<Vec<_>>();
+                json!({"message":tr(preview.headline()), "changes":summary, "canUpload":self.ticket.is_some(),
                     "canDownload":self.ticket.is_some() && !empty})
             }
-            Err(error) => json!({"error":error}),
+            Err(error) => json!({"error":crate::language::text(&error)}),
         });
         let log = completed(&mut self.log_download).map(|result| match result {
             Ok(id) => self
@@ -791,6 +801,11 @@ impl App {
                 c.dirty = true;
                 Ok(json!({"text":selected}))
             }
+            "assistant" if text(args, "id").is_empty() => {
+                let vault = self.vaults.selected();
+                let archive = Archive::new(&self.store, vault, None, None);
+                self.offline_assistant.action(args, &self.store, vault, None, true, Some(&archive))
+            }
             "assistant" | "terminalFind" => {
                 let target = id()?;
                 if self.selected != Some(target) {
@@ -805,7 +820,9 @@ impl App {
                     c.dirty = true;
                     Ok(json!({"found":found}))
                 } else {
-                    c.assistant_action(args, &self.store, self.vaults.selected())
+                    let session = c.session.as_ref().filter(|_| c.ready).ok_or("Disconnected")?;
+                    let local = c.source == Some(crate::workspace_template::Target::Local);
+                    c.assistant.action(args, &self.store, self.vaults.selected(), Some((session, &c.screen)), local, c.archive.as_ref())
                 }
             }
             "settingsMenu" => Ok(settings::menus()),
@@ -827,6 +844,15 @@ impl App {
             "vaultSelect" => self.select_vault(text(args, "id").parse().map_err(|_| "Vault not found.")?),
             "vaultCreate" => self.change_vault(Destination::New(text(args, "name"))),
             "hosts" => Ok(json!({"hosts": self.hosts()})),
+            "hostPing" => {
+                let Some(host) = self.vault.host(id()?).filter(|h| h.address == text(args, "address")
+                    && text(args, "vault") == self.vaults.selected().to_string()) else { return Ok(json!({})); };
+                if let Ok(ip) = text(args, "ip").parse() {
+                    self.countries.resolved(&host.address, ip);
+                    self.countries.save(&self.vault.hosts);
+                }
+                Ok(json!({"current":true}))
+            }
             "saveHost" => self.edit_host(args),
             "deleteHost" => {
                 let mut vault = self.vault.clone();
@@ -996,7 +1022,7 @@ impl App {
                     None
                 } else {
                     let (empty, ticket) =
-                        self.ticket.take().ok_or("Check the cloud preview again.")?;
+                        self.ticket.take().ok_or(crate::language::text("Check the cloud preview again."))?;
                     if empty && op == "forceDownload" {
                         return Err("The cloud snapshot is empty.".into());
                     }
@@ -1020,7 +1046,7 @@ impl App {
                                 crate::self_cloud::download_checked(&mut vault, &backups, ticket)
                             }
                             ("sync", _) => vaults.sync_all(&mut vault, &active),
-                            _ => Err("Check the cloud preview again.".into()),
+                            _ => Err(crate::language::text("Check the cloud preview again.").into()),
                         };
                         let _ = tx.send(Ok((vaults, vault, result)));
                     })

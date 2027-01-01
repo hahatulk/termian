@@ -1,4 +1,4 @@
-use super::{text, Connection};
+use super::text;
 use crate::{
     assistant::{self, ChatTurn, CommandOutput, PROVIDERS},
     language::text as tr,
@@ -18,8 +18,12 @@ struct Chat {
     proposals: Vec<Proposal>,
     saved: Vec<(String, assistant::UndoEdit)>,
     history: Vec<ChatTurn>,
+    effort: Option<&'static str>,
+    progress: std::collections::HashMap<uuid::Uuid, assistant::Progress>,
     output: Option<String>,
     draft: String,
+    purpose: assistant::Purpose,
+    report: assistant::report::Report,
 }
 
 impl Chat {
@@ -111,11 +115,31 @@ enum Reply {
     File(String, String),
     Applied(usize),
     Undone(usize),
-    Models(Vec<String>),
+    Models(assistant::ModelList),
+    Delta(assistant::Delta),
     Answer(ChatTurn, bool),
+    Report(assistant::report::Report),
+    Verified(usize, bool),
+}
+
+struct Live {
+    question: String,
+    progress: assistant::Progress,
+    last_label: String,
+    changed: bool,
+}
+
+fn progress_data(progress: &assistant::Progress, key: &str) -> Value {
+    json!({
+        "label":progress.label(), "effort":progress.effort,
+        "summary":assistant::masked_question(&progress.summary, key),
+        "preview":assistant::masked_question(&progress.preview(), key),
+        "partial":assistant::masked_question(&progress.partial, key),
+    })
 }
 
 struct Request {
+    live: Option<Live>,
     result: mpsc::Receiver<Result<Reply, String>>,
     _cancel: Option<oneshot::Sender<()>>,
     writing: bool,
@@ -135,8 +159,10 @@ pub(super) struct Assistant {
     account: Option<assistant::Account>,
     base: String,
     model: String,
+    efforts: assistant::Efforts,
     key: Zeroizing<String>,
     request: Option<Request>,
+    review: Option<(uuid::Uuid, assistant::Prepared, bool)>,
     changed: bool,
     event: Option<Value>,
     listing: Vec<assistant::archive::Entry>,
@@ -222,29 +248,23 @@ impl Assistant {
             return Err(tr("Log in").into());
         }
         let model = self.model.clone();
-        let chat = &self.chats[self.current];
-        let continuing = action == "continue";
-        let message = match action {
-            "models" | "login" => None,
-            "continue" => chat
-                .output
-                .as_ref()
-                .map(|output| format!("{}\n{output}", tr("Continue using this command output:"))),
-            _ => Some(chat.message()),
-        };
-        if !matches!(action, "models" | "login")
-            && (model.trim().is_empty() || message.as_ref().is_none_or(|s| s.trim().is_empty()))
-        {
-            return Err(tr("Select a supported model.").into());
-        }
-        let history = if message.is_some() {
-            chat.history.clone()
+        let message = if matches!(action, "models" | "login") {
+            None
         } else {
-            Vec::new()
+            if model.trim().is_empty() {
+                return Err(tr("Select a supported model.").into());
+            }
+            Some(self.review.take().ok_or(tr("Review request"))?)
         };
         let (tx, result) = mpsc::channel();
         let (cancel, stopped) = oneshot::channel();
         self.request = Some(Request {
+            live: message.as_ref().map(|(_, p, _)| Live {
+                question: p.question().to_owned(),
+                progress: assistant::Progress::new(p.effort()),
+                last_label: String::new(),
+                changed: false,
+            }),
             result,
             _cancel: Some(cancel),
             writing: false,
@@ -267,14 +287,17 @@ impl Assistant {
                                 Some(account) => account.access().await?,
                                 None => key,
                             };
-                            let Some(question) = message else {
+                            let Some((_, prepared, continuing)) = message else {
                                 return assistant::list_models(provider, &base, &key).await.map(Reply::Models);
                             };
-                            let question = assistant::masked_question(&question, &key);
-                            let answer = assistant::ask(provider, &base, &model, &key, &history, &question, |_| {}).await?;
+                            let question = prepared.question().to_owned();
+                            let answer = assistant::ask(prepared, &key, |delta| {
+                                let _ = tx.send(Ok(Reply::Delta(delta)));
+                            }).await?;
                             Ok(Reply::Answer(ChatTurn {
                                 id: uuid::Uuid::new_v4(),
                                 question,
+                                attachment_summary: None,
                                 answer: assistant::masked_question(&answer, &key),
                                 exit_code: None,
                             }, continuing))
@@ -294,6 +317,7 @@ impl Assistant {
     ) {
         let (tx, result) = mpsc::channel();
         self.request = Some(Request {
+            live: None,
             result,
             _cancel: None,
             writing,
@@ -304,16 +328,29 @@ impl Assistant {
     }
 
     fn poll(&mut self) -> Option<Vec<String>> {
-        let result = match self.request.as_ref()?.result.try_recv() {
-            Err(mpsc::TryRecvError::Empty) => return None,
-            Err(_) => Err(tr("Could not reach the model server").into()),
-            Ok(result) => result,
+        let request = self.request.as_mut()?;
+        let result = loop {
+            match request.result.try_recv() {
+                Err(mpsc::TryRecvError::Empty) => return None,
+                Err(_) => break Err(tr("Could not reach the model server").into()),
+                Ok(Ok(Reply::Delta(delta))) => {
+                    if let Some(live) = request.live.as_mut() {
+                        live.progress.push(delta);
+                        live.changed = true;
+                    }
+                }
+                Ok(result) => break result,
+            }
         };
-        self.request = None;
+        let live = self.request.take()?.live;
         self.changed = true;
         let chat = &mut self.chats[self.current];
         match result {
             Err(error) => self.error = Some(error),
+            Ok(Reply::Report(report)) => chat.report = report,
+            Ok(Reply::Verified(index, result)) => {
+                if let Some(step) = chat.report.recovery.get_mut(index) { step.result = Some(result); }
+            }
             Ok(Reply::Saved) => {
                 self.event = Some(json!({"toast":tr("Chat saved on this device.")}))
             }
@@ -374,7 +411,11 @@ impl Assistant {
                     self.error = Some(error);
                 }
             }
-            Ok(Reply::Models(ids)) => return Some(ids),
+            Ok(Reply::Models(models)) => {
+                self.efforts = models.efforts;
+                return Some(models.ids);
+            }
+            Ok(Reply::Delta(_)) => unreachable!(),
             Ok(Reply::Answer(turn, continuing)) => {
                 chat.proposals.clear();
                 if !continuing {
@@ -385,6 +426,9 @@ impl Assistant {
                     chat.files.clear();
                 }
                 chat.restored = false;
+                if let Some(live) = live {
+                    chat.progress.insert(turn.id, live.progress.finish());
+                }
                 chat.history.push(turn);
                 chat.output = None;
                 if !continuing {
@@ -423,7 +467,20 @@ impl Assistant {
             .flat_map(|c| &c.saved)
             .map(|(path, _)| path)
             .collect();
+        let options = self.efforts.levels(PROVIDERS[self.provider].1, &self.model);
+        let effort = chat.and_then(|c| c.effort).filter(|level| options.contains(level));
+        let labels: Vec<_> = std::iter::once(None).chain(options.iter().copied().map(Some))
+            .map(assistant::effort_label).collect();
+        let live = self.request.as_ref().and_then(|r| r.live.as_ref());
         json!({
+            "efforts":labels, "effort":effort.and_then(|s| options.iter().position(|v| *v == s)).map_or(0, |i| i + 1),
+            "live":live.map(|s| progress_data(&s.progress, &self.key)), "question":live.map(|s| &s.question),
+            "progress":chat.map(|c| c.history.iter().map(|t| c.progress.get(&t.id)
+                .map(|p| progress_data(p, &self.key))).collect::<Vec<_>>()),
+            "recovery":chat.map(|c| c.report.recovery.iter().map(|step|
+                json!({"command":step.command(),"current":step.current(),"result":step.result})).collect::<Vec<_>>()),
+            "summary":chat.map(|c| &c.report.rows), "selected":chat.map(|c| c.report.selected),
+            "commands":chat.is_some_and(|c| c.purpose == assistant::Purpose::Commands),
             "event":self.event.take(), "files":files, "edits":edits,"undo":undo,
             "writing":self.request.as_ref().is_some_and(|r| r.writing),
             "readFile":chat.and_then(|c| c.suggestion("```read_file")),
@@ -438,21 +495,32 @@ impl Assistant {
     }
 }
 
-impl Connection {
-    pub(super) fn assistant_action(&mut self, args: &Value, store: &crate::store::Store, vault: uuid::Uuid) -> Result<Value, String> {
-        let s = self
-            .session
-            .as_ref()
-            .filter(|_| self.ready)
-            .ok_or("Disconnected")?;
-        let local = self.source == Some(crate::workspace_template::Target::Local);
-        let a = &mut self.assistant;
+impl Assistant {
+    pub(super) fn action(
+        &mut self, args: &Value, store: &crate::store::Store, vault: uuid::Uuid,
+        terminal: Option<(&crate::session::Session, &crate::terminal::Terminal)>,
+        local: bool, archive: Option<&assistant::archive::Archive>,
+    ) -> Result<Value, String> {
+        let session = || terminal.map(|(session, _)| session).ok_or("Disconnected");
+        let a = self;
         let action = text(args, "action");
-        let alt = self.screen.alt_screen();
+        let alt = terminal.is_some_and(|(_, screen)| screen.alt_screen());
+        if !matches!(action, "poll" | "send" | "continue") {
+            a.review = None;
+        }
         if action == "poll" {
             let models = a.poll();
             return Ok(if a.changed {
                 a.snapshot(models, alt)
+            } else if let Some(live) = a.request.as_mut().and_then(|r| r.live.as_mut()) {
+                let label = live.progress.label();
+                if live.changed || live.last_label != label {
+                    live.last_label = label;
+                    live.changed = false;
+                    json!({"live":progress_data(&live.progress, &a.key)})
+                } else {
+                    json!({})
+                }
             } else {
                 json!({})
             });
@@ -460,10 +528,12 @@ impl Connection {
         if action == "state" {
             let mut state = a.snapshot(None, alt);
             state["local"] = json!(local);
+            state["presets"] = json!(if local { assistant::report::EXAMPLES } else { assistant::report::PRESETS });
+            state["sources"] = json!(assistant::report::SOURCES);
             return Ok(state);
         }
         if action == "interrupt" && a.running.is_some() {
-            s.write_raw(vec![3]);
+            session()?.write_raw(vec![3]);
         } else if action == "disable" && !a.request.as_ref().is_some_and(|r| r.writing) {
             a.request = None;
             a.chats.clear();
@@ -473,6 +543,7 @@ impl Connection {
             a.key = Default::default();
             a.base.clear();
             a.model.clear();
+            a.efforts = Default::default();
             a.provider = 0;
             a.account = None;
             a.error = None;
@@ -495,20 +566,60 @@ impl Connection {
                 }
                 match action {
                     "draftPage" if !local => {}
+                    "collect" if !local => {
+                        let rx = session()?.assistant_report();
+                        chat.report = Default::default();
+                        a.task(false, move || futures::executor::block_on(rx).ok().flatten().map(Reply::Report)
+                            .ok_or_else(|| tr("Could not collect server data").to_owned()));
+                    }
+                    "recover" if !local => {
+                        let expired = tr("Refresh the summary before running this command.");
+                        let i = args["index"].as_u64().ok_or(expired)? as usize;
+                        let step = chat.report.recovery.get(i)
+                            .filter(|step| step.current() && step.command() == text(args, "command")).ok_or(expired)?;
+                        let rx = session()?.recover(step.clone());
+                        a.task(true, move || Ok(Reply::Verified(i, futures::executor::block_on(rx).unwrap_or(false))));
+                    }
+                    "source" if !local => {
+                        if let Some(i) = args["index"].as_u64().map(|n| n as usize).filter(|i| *i < chat.report.rows.len()) {
+                            chat.report.selected[i] = !chat.report.rows[i].is_empty() && !chat.report.selected[i];
+                        }
+                    }
+                    "effort" => {
+                        let options = a.efforts.levels(PROVIDERS[a.provider].1, &a.model);
+                        chat.effort = args["index"].as_u64().and_then(|i| i.checked_sub(1))
+                            .and_then(|i| options.get(i as usize).copied());
+                    }
+                    "purpose" => {
+                        chat.purpose = if args["commands"] == true { assistant::Purpose::Commands } else { assistant::Purpose::Diagnostics };
+                    }
                     "preview" => {
-                        return Ok(
-                            json!({"message":assistant::masked_question(&chat.message(),&a.key)}),
-                        )
+                        let continuing = args["continuing"] == true;
+                        let mut message = if continuing {
+                            let output = chat.output.as_ref().ok_or(tr("No output"))?;
+                            format!("{}\n{output}", tr("Continue using this command output:"))
+                        } else {
+                            if chat.draft.trim().is_empty() { return Ok(json!({})); }
+                            chat.message()
+                        };
+                        if !continuing { chat.report.append_to(&mut message); }
+                        let purpose = if terminal.is_some() && chat.purpose == assistant::Purpose::Advice {
+                            assistant::Purpose::Diagnostics
+                        } else { chat.purpose };
+                        let prepared = assistant::Prepared::new(PROVIDERS[a.provider].1, &a.base, &a.model, &a.key, &chat.history, &message, purpose)?
+                            .with_effort(&a.efforts, chat.effort);
+                        let ticket = uuid::Uuid::new_v4();
+                        let result = json!({"message":prepared.preview(&a.key),"ticket":ticket});
+                        a.review = Some((ticket, prepared, continuing));
+                        return Ok(result);
                     }
                     "selection" | "output" => {
                         let output = if action == "selection" {
-                            let selected = self
-                                .screen
-                                .selection_text()
+                            let selected = terminal.ok_or("Disconnected")?.1.selection_text()
                                 .ok_or(tr("Select terminal text first"))?;
                             assistant::masked_question(&selected, &a.key)
                         } else {
-                            assistant::recent_output(&self.screen, &a.key)
+                            assistant::recent_output(terminal.ok_or("Disconnected")?.1, &a.key)
                         };
                         if output.is_empty() {
                             return Err(tr("No output").into());
@@ -541,7 +652,7 @@ impl Connection {
                         }
                     }
                     "save" | "archive" | "restore" | "delete" => {
-                        let archive = self.archive.clone().ok_or("Disconnected")?;
+                        let archive = archive.cloned().ok_or("Disconnected")?;
                         match action {
                             "save" => {
                                 let key = a.key.clone();
@@ -590,7 +701,7 @@ impl Connection {
                             return Err(tr("Absolute path on server").into());
                         }
                         if action == "browse" {
-                            let rx = s.browse((!path.is_empty()).then_some(path));
+                            let rx = session()?.browse((!path.is_empty()).then_some(path));
                             a.task(false, move || {
                                 let (path, entries) = futures::executor::block_on(rx)
                                     .map_err(|_| tr("SFTP is not connected."))??;
@@ -600,7 +711,7 @@ impl Connection {
                             if chat.files.iter().any(|f| f.path == path) {
                                 return Err(tr("This file is already attached.").into());
                             }
-                            let rx = s.text_file(path.clone(), None);
+                            let rx = session()?.text_file(path.clone(), None);
                             a.task(false, move || {
                                 let value = futures::executor::block_on(rx)
                                     .map_err(|_| tr("SFTP is not connected."))??;
@@ -630,7 +741,7 @@ impl Connection {
                                     .filter(|(p, _)| p == path)
                                     .ok_or(invalid)?;
                                 let undo = undo.clone();
-                                let edit = s.editor_file(path.to_owned());
+                                let edit = session()?.editor_file(path.to_owned());
                                 a.task(true, move || {
                                     use crate::editor_file::{Access, Request};
                                     let current = edit(Request {
@@ -659,7 +770,7 @@ impl Connection {
                                         proposal.undo.original_digest().to_owned(),
                                         proposal.updated.to_string(),
                                     );
-                                    let rx = s.text_file(path.to_owned(), Some(save));
+                                    let rx = session()?.text_file(path.to_owned(), Some(save));
                                     a.task(true, move || {
                                         futures::executor::block_on(rx).map_err(|_| {
                                             tr("Connection closed. Check the file before retrying.")
@@ -685,6 +796,7 @@ impl Connection {
                             ""
                         };
                         if changed || !key.is_empty() && key != a.key.as_str() {
+                            a.efforts = Default::default();
                             a.account = assistant::Account::load(store, vault, kind)?;
                             let draft = assistant::masked_question(&chat.draft, &a.key);
                             a.chats = vec![Chat {
@@ -721,7 +833,12 @@ impl Connection {
                         a.current = 0;
                         a.key = Default::default();
                     }
-                    "send" | "continue" => a.start(action, None)?,
+                    "send" | "continue" => {
+                        if !a.review.as_ref().is_some_and(|(id, _, continuing)| id.to_string() == text(args, "ticket") && *continuing == (action == "continue")) {
+                            return Err(tr("Review request").into());
+                        }
+                        a.start(action, None)?;
+                    }
                     "integrate" if !alt && !a.integrated => {
                         a.scanner = Some(Scanner::default());
                         let install = if local {
@@ -729,16 +846,20 @@ impl Connection {
                         } else {
                             crate::shell_integration::install_line(false)
                         };
+                        let (s, screen) = terminal.ok_or("Disconnected")?;
                         s.write(&crate::terminal::paste_bytes(
                             install.trim_end_matches('\r'),
-                            self.screen.bracketed_paste(),
+                            screen.bracketed_paste(),
                         ));
                         s.write(b"\r");
                     }
                     "run" if !alt && a.integrated && a.prompt => {
+                        let s = session()?;
                         let command = a
                             .command()
-                            .filter(|c| *c == text(args, "command"))
+                            .filter(|c| *c == text(args, "original"))
+                            .map(|_| text(args, "command"))
+                            .filter(|c| assistant::valid_command(c))
                             .ok_or("Invalid command")?
                             .to_owned();
                         a.prompt = false;

@@ -24,6 +24,7 @@ pub enum SortOrder {
     #[default]
     Newest,
     Oldest,
+    Manual, Cpu, Ram, Disk, Address,
 }
 
 impl SortOrder {
@@ -35,6 +36,11 @@ impl SortOrder {
             SortOrder::ZA => "Z-a",
             SortOrder::Newest => "Newest to oldest",
             SortOrder::Oldest => "Oldest to newest",
+            Self::Manual => "Manual",
+            Self::Cpu => "CPU",
+            Self::Ram => "RAM",
+            Self::Disk => "Disk",
+            Self::Address => "Address",
         }
     }
 
@@ -51,6 +57,7 @@ impl SortOrder {
             }
             SortOrder::Newest => items.sort_by_cached_key(|i| std::cmp::Reverse(age(i))),
             SortOrder::Oldest => items.sort_by_cached_key(|i| age(i)),
+            _ => {}
         }
     }
 }

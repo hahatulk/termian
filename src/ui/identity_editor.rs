@@ -2,7 +2,8 @@
 //! Username*, Password and Key. Saved once it has a username.
 
 use termian_native::language::text as tr;
-use gpui::{div, prelude::*, px, rgb, svg, AnyElement, Context, Div, FontWeight, KeyDownEvent, SharedString, Window};
+use crate::ui::appearance::rgb;
+use gpui::{div, prelude::*, px, svg, AnyElement, Context, Div, FontWeight, KeyDownEvent, SharedString, Window};
 use termian_native::theme;
 use termian_native::vault::{Identity, IdentityKind};
 
@@ -170,10 +171,10 @@ impl Shell {
                 cx.notify();
             })));
 
-        let protocols = div().flex().rounded_md().p(px(3.)).gap(px(3.)).bg(rgb(theme::BACKGROUND))
+        let protocols = div().flex().rounded_full().p(px(3.)).gap(px(3.)).bg(rgb(theme::BACKGROUND))
             .children(["SSH", "RDP"].map(|name| {
                 let active = identity.is_ssh() == (name == "SSH");
-                div().id(name).flex_1().h(px(32.)).flex().items_center().justify_center().rounded_md()
+                div().id(name).flex_1().h(px(32.)).flex().items_center().justify_center().rounded_full()
                     .text_color(rgb(if active { theme::TEXT } else { theme::TEXT_MUTED }))
                     .when(active, |d| d.bg(rgb(theme::INPUT)))
                     .child(name)
@@ -198,7 +199,7 @@ impl Shell {
         let picker = field_box(editor.keys_open)
             .id("identity-key")
             .surface_feedback(theme::INPUT)
-            .child(svg().path(icon("keychain")).size(px(14.)).text_color(rgb(theme::TEXT_MUTED)))
+            .child(super::hosts::colored_icon("keychain", 14.))
             .child(div().flex_1().text_color(rgb(if chosen.is_some() { theme::TEXT } else { theme::TEXT_MUTED })).child(chosen.unwrap_or_else(|| "Key".into())))
             .child(svg().path(icon("caret_down")).size(px(10.)).text_color(rgb(theme::TEXT_MUTED)))
             .on_click(cx.listener(|shell, _, _, cx| {
@@ -220,7 +221,7 @@ impl Shell {
                     }))
                 })
             };
-            let mut list = div().id("identity-key-list").max_h(px(220.)).overflow_y_scroll().p_1().rounded_md().bg(rgb(theme::INPUT)).shadow_lg().child(choice(None, tr("No key").into(), true, cx));
+            let mut list = div().id("identity-key-list").max_h(px(220.)).overflow_y_scroll().p_1().rounded(px(12.)).bg(rgb(theme::INPUT)).shadow_lg().child(choice(None, tr("No key").into(), true, cx));
             for key in &self.vault.keys {
                 let usable = key.private_key.is_some();
                 let note = if usable { "" } else { " — not available in this client" };
@@ -230,15 +231,14 @@ impl Shell {
         });
 
         let form = div()
-            .p(px(15.))
-            .pb(px(20.))
+            .p(px(12.))
             .flex()
             .flex_col()
             .gap(px(10.))
-            .rounded_lg()
+            .rounded(px(18.))
             .bg(rgb(theme::SURFACE))
             .when(editor.created_here, |d| d.child(protocols))
-            .child(div().flex().items_center().gap_3().child(tile(if identity.is_ssh() { "identity" } else { "rdp" }, theme::TILE_BLUE).size(px(36.)).rounded_lg()).child(self.identity_input(Field::Label, tr("Label"), &identity.label, false, window, cx).flex_1()))
+            .child(div().flex().items_center().gap_3().child(tile(if identity.is_ssh() { "identity" } else { "rdp" }, theme::TILE_BLUE).size(px(36.)).rounded(px(12.))).child(self.identity_input(Field::Label, tr("Label"), &identity.label, false, window, cx).flex_1()))
             .child(self.identity_input(Field::Username, tr("Username"), &identity.username, false, window, cx))
             .when_some(match &identity.kind {
                 IdentityKind::Rdp { domain } => Some(domain),
@@ -250,7 +250,7 @@ impl Shell {
         let id = identity.id;
         let saved = self.vault.identity(id).is_some();
         let footer = saved.then(|| {
-            div().flex_none().p(px(15.)).border_t_1().border_color(rgb(theme::TITLE_BAR)).flex().justify_end().child(
+            div().flex_none().p(px(12.)).border_t_1().border_color(rgb(theme::TITLE_BAR)).flex().justify_end().child(
                 dialog::button("identity-remove", tr("Remove"), Kind::Error, false).on_click(cx.listener(|shell, _, _, cx| {
                     if let Some(editor) = &mut shell.identity_editor {
                         editor.confirm_remove = true;
@@ -289,12 +289,13 @@ impl Shell {
             .occlude()
             .flex()
             .flex_col()
-            .bg(rgb(theme::BACKGROUND))
+            .rounded_l(px(24.)).overflow_hidden()
+            .bg(rgb(theme::SIDEBAR))
             .border_l_1()
             .border_color(rgb(theme::TITLE_BAR))
             .shadow_lg()
             .child(header)
-            .child(div().flex_1().p(px(15.)).child(form))
+            .child(div().flex_1().p(px(12.)).child(form))
             .children(footer);
         Some(match confirm {
             Some(confirm) => div().absolute().inset_0().child(slider).child(confirm).into_any_element(),

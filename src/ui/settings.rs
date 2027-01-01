@@ -1,14 +1,9 @@
-//! The Settings window (legacy `settings.html` / `setting-process`): a header,
-//! the tab list on the left and the tab on the right. Account carries the
-//! local account, «Своё облако» and the session log cleanup; SFTP the
-//! «Open with…» associations; Logs the log switch; Version the updater.
-//! It reads the main window's [`Shell`] and acts through it.
-
 use termian_native::language::text as tr;
 use std::path::PathBuf;
 
+use crate::ui::appearance::rgb;
 use gpui::{
-    anchored, div, prelude::*, px, rgb, rgba, size, svg, App, Bounds, Context, Corner, Div, Entity, FocusHandle, FontWeight, KeyDownEvent, MouseButton, PathPromptOptions, Pixels, Point, SharedString, Stateful, Subscription,
+    anchored, div, prelude::*, px, rgba, size, App, Bounds, Context, Corner, Div, Entity, FocusHandle, FontWeight, KeyDownEvent, MouseButton, PathPromptOptions, Pixels, Point, SharedString, Stateful, Subscription,
     TitlebarOptions, Window, WindowBounds, WindowOptions,
 };
 use termian_native::self_cloud::{self, Status};
@@ -28,7 +23,6 @@ pub use termian_native::settings_menu::Tab;
 use termian_native::settings_menu::AppItem;
 
 const FOREGROUND: u32 = theme::BACKGROUND;
-const BORDER: u32 = theme::TITLE_BAR;
 pub(super) const CARD: u32 = theme::SURFACE;
 const ERROR_TONE: u32 = theme::ERROR;
 pub(super) const MUTED: u32 = theme::TEXT_MUTED;
@@ -66,6 +60,8 @@ pub(super) enum Field {
     /// SFTP: the app path of an extension.
     App(String),
     FontSize,
+    Color(usize),
+    Adjustment(super::appearance::Adjustment),
     KeepAlive,
     Scrollback,
     /// «Local Terminal Path»: a typed path to add.
@@ -225,14 +221,14 @@ impl Shell {
         div()
             .on_children_prepainted(move |children, _, _| {
                 if let Some(bounds) = children.first() {
-                    anchor.set(Some(Point { x: bounds.right(), y: bounds.bottom() + px(4.) }));
+                    anchor.set(Some(Point { x: bounds.left(), y: bounds.bottom() + px(4.) }));
                 }
             })
             .child(
                 div().id("app-menu-button").size(px(30.)).flex_none().flex().items_center()
                     .justify_center().rounded_md().icon_feedback()
                     .tooltip(|_, cx| cx.new(|_| super::cloud::Tooltip(tr("Application menu").into())).into())
-                    .child(svg().path(super::assets::icon("dots")).w(px(16.)).h(px(4.)).text_color(rgb(theme::TEXT)))
+                    .child(gpui::svg().path(super::assets::icon("dots")).w(px(16.)).h(px(4.)).text_color(rgb(theme::TEXT)))
                     .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
                     .on_click(cx.listener(move |shell, _, window, cx| {
                         if let Some(at) = click_anchor.get() {
@@ -296,7 +292,7 @@ impl Shell {
             div().id("app-menu-dismiss").absolute().inset_0().occlude()
                 .on_mouse_down(MouseButton::Left, cx.listener(|shell, _, window, cx| shell.close_app_menu(window, cx)))
                 .on_mouse_down(MouseButton::Right, cx.listener(|shell, _, window, cx| shell.close_app_menu(window, cx)))
-                .child(anchored().position(at).anchor(Corner::TopRight).snap_to_window()
+                .child(anchored().position(at).anchor(Corner::TopLeft).snap_to_window()
                     .child(super::motion::popover(panel, "app-menu-enter")))
                 .into_any_element(),
         )
@@ -322,26 +318,25 @@ pub(super) fn body_text(text: impl Into<SharedString>) -> Div {
     div().mt(px(8.)).text_size(px(14.)).line_height(px(21.)).text_color(rgb(MUTED)).child(text.into())
 }
 
-/// `SettingsSection`: a rounded card, 700 px at most, 30 px apart.
 pub(super) fn section(children: Vec<gpui::AnyElement>) -> Div {
-    div().w_full().max_w(px(700.)).mx_auto().mt(px(30.)).p(px(20.)).rounded(px(10.)).bg(rgb(CARD)).children(children)
+    div().w_full().max_w(px(1080.)).mx_auto().mt(px(4.)).p(px(14.)).rounded(px(22.)).bg(rgb(CARD)).children(children)
 }
 
 pub(super) fn action_button(id: impl Into<SharedString>, label: &str, primary: bool, disabled: bool) -> Stateful<Div> {
     div()
         .id(id.into())
-        .min_h(px(32.))
+        .min_h(px(38.))
         .px(px(14.))
         .flex()
         .items_center()
-        .rounded(px(6.))
+        .rounded_full().bg(rgb(theme::INPUT))
         .border_1()
         .border_color(rgb(if primary { theme::ACCENT } else { theme::INPUT }))
         .when(primary, |d| d.bg(rgb(theme::ACCENT)))
         .text_size(px(13.))
         .text_color(rgb(if primary { theme::ON_ACCENT } else { theme::TEXT }))
         .when(disabled, |d| d.opacity(0.5))
-        .when(!disabled, |d| d.surface_feedback(if primary { theme::ACCENT } else { CARD }))
+        .when(!disabled, |d| d.surface_feedback(if primary { theme::ACCENT } else { theme::INPUT }))
         .child(label.to_owned())
 }
 
@@ -577,7 +572,7 @@ impl SettingsWindow {
         ];
         logs.push(match self.logs_period {
             Some(index) => actions_row()
-                .child(div().text_size(px(13.)).text_color(rgb(theme::TEXT)).child(termian_native::ui_format!("Delete logs for {}? This cannot be undone.", "Удалить логи {}? Это нельзя отменить.", PERIODS[index].2)))
+                .child(div().text_size(px(13.)).text_color(rgb(theme::TEXT)).child(termian_native::ui_format!("Delete logs for {}? This cannot be undone.", "Удалить логи {}? Это нельзя отменить.", tr(PERIODS[index].2))))
                 .child(
                     action_button("settings-logs-delete", if self.logs_busy { tr("Удаление…") } else { tr("Удалить") }, false, self.logs_busy)
                         .when(!self.logs_busy, |d| d.on_click(cx.listener(move |settings, _, _, cx| settings.clear_logs(index, cx)))),
@@ -593,7 +588,7 @@ impl SettingsWindow {
                 .into_any_element(),
             None => actions_row()
                 .children(PERIODS.iter().enumerate().map(|(index, (id, label, ..))| {
-                    action_button(SharedString::from(format!("settings-logs-{id}")), label, false, false).on_click(cx.listener(move |settings, _, _, cx| {
+                    action_button(SharedString::from(format!("settings-logs-{id}")), tr(label), false, false).on_click(cx.listener(move |settings, _, _, cx| {
                         settings.logs_result = None;
                         settings.logs_period = Some(index);
                         cx.notify();
@@ -605,21 +600,21 @@ impl SettingsWindow {
             logs.push(notice(*ok, text.clone()).into_any_element());
         }
 
-        vec![account.into_any_element(), section(cloud).into_any_element(), section(logs).mb(px(60.)).into_any_element()]
+        vec![account.into_any_element(), section(cloud).into_any_element(), section(logs).mb(px(16.)).into_any_element()]
     }
 
     fn render_sftp(&self, cx: &mut Context<Self>) -> Vec<gpui::AnyElement> {
         let apps = self.shell.read(cx).sftp.actions.associations.list();
         if apps.is_empty() {
             return vec![section(vec![div()
-                .pb(px(30.))
+                .pb(px(12.))
                 .flex()
                 .flex_col()
                 .items_center()
                 .gap(px(8.))
                 .child(
                     div()
-                        .mb(px(30.))
+                        .mb(px(12.))
                         .size(px(54.))
                         .flex()
                         .items_center()
@@ -628,7 +623,7 @@ impl SettingsWindow {
                         .border_1()
                         .border_color(gpui::rgba(0xffffff14))
                         .bg(rgb(theme::SURFACE_ACTIVE))
-                        .child(gpui::svg().path(super::assets::icon("folder")).size(px(24.)).text_color(rgb(theme::TEXT))),
+                        .child(super::hosts::colored_icon("folder", 24.)),
                 )
                 .child(div().text_size(px(16.)).font_weight(FontWeight::SEMIBOLD).text_color(rgb(theme::TEXT)).child(tr("No file type associations yet")))
                 .child(div().max_w(px(310.)).text_center().text_size(px(14.)).text_color(rgb(MUTED)).child(tr("Apps you choose using the “Open with…” option to open files via SFTP will appear here.")))
@@ -739,7 +734,7 @@ impl SettingsWindow {
                         .gap(px(10.))
                         .text_size(px(14.))
                         .text_color(rgb(theme::TEXT))
-                        .child(gpui::svg().path(super::assets::icon("vaults")).size(px(16.)).text_color(rgb(theme::TEXT)))
+                        .child(super::hosts::colored_icon("vaults", 16.))
                         .child(tr("All Vaults")),
                 )
                 .child(
@@ -795,9 +790,7 @@ impl SettingsWindow {
                                 cx.notify();
                             })))
                             .child(
-                                action_button("settings-logs-disable", tr("Disable Logs"), false, false)
-                                    .bg(rgb(ERROR_TONE))
-                                    .border_color(rgb(ERROR_TONE))
+                                super::dialog::button("settings-logs-disable", tr("Disable Logs"), super::dialog::Kind::Error, false)
                                     .on_click(cx.listener(|settings, _, _, cx| {
                                         settings.disable_logs = false;
                                         settings.logs_result = settings.shell.update(cx, |shell, cx| shell.set_logs_enabled(false, cx)).err().map(|e| (false, e));
@@ -808,7 +801,7 @@ impl SettingsWindow {
             );
         }
         if let Some((false, message)) = &self.logs_result { card.push(notice(false, message.clone()).into_any_element()); }
-        vec![div().w_full().max_w(px(700.)).mx_auto().mt(px(30.)).p(px(15.)).rounded(px(15.)).bg(rgb(CARD)).children(card).into_any_element()]
+        vec![section(card).into_any_element()]
     }
 
     fn render_language(&self, cx: &mut Context<Self>) -> Vec<gpui::AnyElement> {
@@ -833,7 +826,7 @@ impl SettingsWindow {
                     cx.notify();
                 })))
         });
-        vec![div().p(px(30.)).flex().flex_col().gap_3()
+        vec![div().p(px(12.)).flex().flex_col().gap_3()
             .child(div().text_size(px(20.)).child(language::text("Language")))
             .child(div().flex().flex_wrap().gap_2().children(choices))
             .when_some(self.language_error.clone(), |d, error| d.child(error))
@@ -909,14 +902,14 @@ impl SettingsWindow {
         };
         let percent = status.percent();
         vec![div()
-            .p(px(30.))
+            .p(px(12.))
             .flex()
             .flex_col()
             .child(div().text_size(px(20.)).font_weight(FontWeight::MEDIUM).text_color(rgb(theme::TEXT)).child(tr("Version")))
             .child(div().mt(px(4.)).text_size(px(14.)).text_color(rgb(MUTED)).child(format!("termian {}", termian_native::updater::current_version())))
             .child(
                 div()
-                    .mt(px(28.))
+                    .mt(px(14.))
                     .max_w(px(420.))
                     .flex()
                     .flex_col()
@@ -956,6 +949,7 @@ impl SettingsWindow {
 
 impl Render for SettingsWindow {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        super::appearance::colors(&self.shell.read(cx).vault.terminal.appearance);
         let content = match self.tab {
             Tab::Account => self.render_account(cx),
             Tab::Sftp => self.render_sftp(cx),
@@ -970,17 +964,17 @@ impl Render for SettingsWindow {
             div()
                 .id(SharedString::from(format!("settings-tab-{tab:?}")))
                 .relative()
-                .h(px(36.))
-                .mx(px(10.))
-                .my(px(4.))
-                .px(px(15.))
-                .flex()
-                .items_center()
-                .rounded(px(10.))
-                .text_size(px(14.))
-                .text_color(rgb(theme::TEXT))
-                .when(selected, |d| d.bg(rgb(theme::SURFACE_ACTIVE)).child(super::motion::sidebar_marker(theme::ACCENT)))
-                .surface_feedback(if selected { theme::SURFACE_ACTIVE } else { FOREGROUND })
+                .h(px(42.))
+                .px(px(14.)).flex_none().min_w(px(102.))
+                .flex().justify_center().items_center()
+                .rounded(px(6.))
+                .when(tab == Tab::Account, |d| d.rounded_l(px(21.)))
+                .when(tab == Tab::Language, |d| d.rounded_r(px(21.)))
+                .when(selected, |d| d.rounded_full())
+                .text_size(px(13.))
+                .text_color(rgb(if selected { theme::ACCENT } else { theme::TEXT }))
+                .bg(rgb(if selected { theme::SURFACE_ACTIVE } else { theme::INPUT }))
+                .surface_feedback(if selected { theme::SURFACE_ACTIVE } else { theme::INPUT })
                 .child(termian_native::language::text(tab.title()))
                 .on_click(cx.listener(move |settings, _, _, cx| {
                     settings.commit_edit(cx);
@@ -1002,23 +996,32 @@ impl Render for SettingsWindow {
             .on_modifiers_changed(cx.listener(Self::record_modifiers))
             .child(
                 div()
-                    .h(px(80.))
+                    .h(px(62.))
                     .flex_none()
-                    .px(px(20.))
-                    .pt(px(25.))
-                    .border_b_1()
-                    .border_color(rgb(BORDER))
-                    .text_size(px(18.))
-                    .font_weight(FontWeight::BOLD)
-                    .child(tr("Settings")),
+                    .px(px(12.))
+                    .pt(px(12.))
+                    .flex().gap_3().items_center()
+                    .text_size(px(28.))
+                    .font_weight(FontWeight::EXTRA_BOLD)
+                    .child(tr("Settings"))
+                    .child(
+                        div()
+                            .rounded_full()
+                            .px_4()
+                            .py_1()
+                            .text_xs()
+                            .bg(rgb(theme::SURFACE_ACTIVE))
+                            .text_color(rgb(theme::ACCENT))
+                            .child(format!("v{}", termian_native::updater::current_version())),
+                    ),
             )
             .child(
                 div()
                     .flex_1()
                     .min_h_0()
-                    .flex()
-                    .child(div().w(px(220.)).h_full().flex_none().py(px(4.)).border_r_1().border_color(rgb(BORDER)).children(tabs))
-                    .child(div().id("settings-content").flex_1().h_full().overflow_y_scroll().px(px(20.)).bg(rgb(theme::BACKGROUND)).child(
+                    .flex().flex_col()
+                    .child(div().id("settings-tabs").flex_none().mx(px(12.)).my_3().flex().gap(px(3.)).overflow_x_scroll().children(tabs))
+                    .child(div().id("settings-content").flex_1().min_h_0().overflow_y_scroll().px(px(12.)).pb_5().child(
                         super::motion::page(div().children(content), ("settings-page", self.tab as usize)),
                     )),
             )

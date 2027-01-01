@@ -112,6 +112,24 @@ impl Archive {
         }
     }
 
+    pub fn scope(&self) -> &str {
+        &self.scope
+    }
+
+    pub fn serial(store: &Store, vault: Uuid, port: &str) -> Self {
+        Self {
+            store: store.clone(),
+            scope: digest(&serde_json::json!([vault, "serial", port]).to_string()),
+        }
+    }
+
+    pub fn pair(mut self, other: Self) -> Self {
+        let mut scopes = [self.scope, other.scope];
+        scopes.sort();
+        self.scope = digest(&scopes.concat());
+        self
+    }
+
     fn folder(&self) -> std::path::PathBuf {
         self.store
             .path()
@@ -149,6 +167,9 @@ impl Archive {
         }
         for turn in &mut turns {
             turn.question = masked_question(&turn.question, key);
+            if let Some(summary) = &mut turn.attachment_summary {
+                *summary = masked_question(summary, key);
+            }
             turn.answer = masked_question(&turn.answer, key);
         }
         let id = previous.map_or_else(Uuid::new_v4, |v| v.id);
@@ -182,6 +203,40 @@ impl Archive {
             .ok_or_else(|| tr("Could not open this saved chat.").to_owned())
     }
 
+    fn files(&self) -> Result<Vec<(std::fs::DirEntry, Uuid)>, String> {
+        let failed = || tr("Could not load saved chats.").to_owned();
+        let files = match std::fs::read_dir(self.folder()) {
+            Ok(files) => files,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+            Err(_) => return Err(failed()),
+        };
+        let mut chats = Vec::new();
+        for file in files {
+            let file = file.map_err(|_| failed())?;
+            let path = file.path();
+            if path.extension().is_none_or(|ext| ext != "bin") {
+                continue;
+            }
+            if let Some(id) = path
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .and_then(|s| Uuid::parse_str(s).ok())
+            {
+                chats.push((file, id));
+            }
+        }
+        Ok(chats)
+    }
+
+    pub fn latest(&self) -> Option<Entry> {
+        let (_, id) = self
+            .files()
+            .ok()?
+            .into_iter()
+            .max_by_key(|(file, _)| file.metadata().and_then(|m| m.modified()).ok())?;
+        Some(self.open(id).ok()?.entry)
+    }
+
     pub fn list(&self, query: &str) -> Result<Listing, String> {
         let query = query.trim();
         let mut listing = Listing::default();
@@ -193,29 +248,13 @@ impl Archive {
                     .map_err(|_| tr("Try a shorter search.").to_owned())?,
             );
         }
-        let failed = || tr("Could not load saved chats.").to_owned();
-        let files = match std::fs::read_dir(self.folder()) {
-            Ok(files) => files,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(listing),
-            Err(_) => return Err(failed()),
-        };
-        for file in files {
-            let path = file.map_err(|_| failed())?.path();
-            if path.extension().is_none_or(|ext| ext != "bin") {
-                continue;
-            }
-            if let Some(id) = path
-                .file_stem()
-                .and_then(|s| s.to_str())
-                .and_then(|s| Uuid::parse_str(s).ok())
-            {
-                match self.open(id) {
-                    Ok(snapshot) => match &listing.pattern {
-                        Some(pattern) => listing.entries.extend(snapshot.search(pattern)),
-                        None => listing.entries.push(snapshot.entry),
-                    },
-                    Err(_) => listing.unreadable = true,
-                }
+        for (_, id) in self.files()? {
+            match self.open(id) {
+                Ok(snapshot) => match &listing.pattern {
+                    Some(pattern) => listing.entries.extend(snapshot.search(pattern)),
+                    None => listing.entries.push(snapshot.entry),
+                },
+                Err(_) => listing.unreadable = true,
             }
         }
         listing

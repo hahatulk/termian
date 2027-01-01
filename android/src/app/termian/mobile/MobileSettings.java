@@ -37,6 +37,8 @@ final class MobileSettings {
 
     void open() { active = app.wide() ? "account" : ""; }
 
+    void openAccount() { active = "account"; }
+
     boolean back() {
         if (app.wide() || active.isEmpty()) return false;
         active = "";
@@ -99,8 +101,8 @@ final class MobileSettings {
     private String icon(String id) {
         switch (id) {
             case "account": return "person";
-            case "terminal": return "terminal";
-            case "sftp": return "sftp";
+            case "terminal": return "brand";
+            case "sftp": return "open_folder";
             case "logs": return "logs";
             case "shortcuts": return "backspace";
             case "version": return "cloud_download";
@@ -112,7 +114,7 @@ final class MobileSettings {
     private LinearLayout card(LinearLayout page, String title) {
         LinearLayout card = app.column();
         card.setPadding(app.dp(12), app.dp(8), app.dp(12), app.dp(12));
-        card.setBackground(app.style.shape(TermianStyle.SURFACE, 10));
+        card.setBackground(app.style.shape(TermianStyle.SURFACE, 18));
         card.addView(app.label(text(title), 16, TermianStyle.TEXT));
         LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(-1, -2);
         params.bottomMargin = app.dp(12);
@@ -203,6 +205,19 @@ final class MobileSettings {
     }
 
     private void terminal(LinearLayout page) {
+
+        LinearLayout appearance=card(page,"Appearance");
+        String[] modes={"Dark","Light","System"};
+        int mode=app.appearanceMode();
+        description(appearance,"Application theme");
+        action(appearance,text(modes[mode]),() -> choose("Application theme",modes,mode,value -> app.appearance(value,TermianStyle.compact)));
+        Switch dense=new Switch(app);
+        dense.setText(text("Compact server list"));
+        dense.setTextColor(TermianStyle.TEXT);
+        dense.setMinHeight(app.dp(48));
+        dense.setChecked(TermianStyle.compact);
+        dense.setOnCheckedChangeListener((button,value) -> app.appearance(mode,value));
+        appearance.addView(dense,new LinearLayout.LayoutParams(-1,-2));
         JSONObject state = app.call("terminalSettings");
         LinearLayout general = card(page, "Terminal settings");
         if (state.has("error")) {

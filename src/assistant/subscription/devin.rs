@@ -209,34 +209,7 @@ fn decode(buf: &[u8], field: u64) -> Result<String, String> {
     Ok(result)
 }
 
-fn parse(mut frames: &[u8]) -> Result<String, String> {
-    let mut result = String::new();
-    while frames.len() >= 5 {
-        let flag = frames[0];
-        let len = u32::from_be_bytes(frames[1..5].try_into().unwrap()) as usize;
-        frames = &frames[5..];
-        let (payload, rest) = frames.split_at_checked(len).ok_or_else(invalid)?;
-        match flag {
-            0 => result.push_str(&decode(payload, 3)?),
-            2 => {
-                let end: Value = serde_json::from_slice(payload).map_err(|_| invalid())?;
-                if !rest.is_empty()
-                    || !end.is_object()
-                    || !end["error"].is_null()
-                    || result.trim().is_empty()
-                {
-                    return Err(early());
-                }
-                return Ok(result);
-            }
-            _ => return Err(invalid()),
-        }
-        frames = rest;
-    }
-    Err(early())
-}
-
-pub(super) async fn ask(key: &str, model: &str, messages: &[Value]) -> Result<String, String> {
+pub(super) async fn ask(key: &str, model: &str, messages: &[Value], mut on_delta: impl FnMut(super::Delta)) -> Result<String, String> {
     let rpc = |path: &str, content: &str| -> Result<_, String> {
         Ok(post(&format!("{DEVIN_DEFAULT_BASE_URL}{path}"), "")?
             .header("content-type", content)
@@ -251,5 +224,38 @@ pub(super) async fn ask(key: &str, model: &str, messages: &[Value]) -> Result<St
     }
     let body = encode_chat_request(key, &jwt, model, messages);
     let chat = rpc(CHAT_MESSAGE_PATH, "application/connect+proto")?.body(frame_connect(&body));
-    parse(&response_bytes(send(chat).await?, 1_048_576).await?)
+    let mut reply = send(chat).await?;
+    let mut frames = Vec::new();
+    let mut cursor = 0;
+    let mut result = String::new();
+    while let Some(bytes) = reply.chunk().await.map_err(|_| invalid())? {
+        if bytes.len() > 1_048_576 - frames.len() {
+            return Err(invalid());
+        }
+        frames.extend_from_slice(&bytes);
+        while frames.len() - cursor >= 5 {
+            let frame = &frames[cursor..];
+            let len = u32::from_be_bytes(frame[1..5].try_into().unwrap()) as usize;
+            let Some(payload) = frame[5..].get(..len) else { break };
+            cursor += 5 + len;
+            match frame[0] {
+                0 => {
+                    let part = decode(payload, 3)?;
+                    if !part.is_empty() {
+                        result.push_str(&part);
+                        on_delta(super::Delta::Answer(part));
+                    }
+                }
+                2 => {
+                    let end: Value = serde_json::from_slice(payload).map_err(|_| invalid())?;
+                    if cursor != frames.len() || !end.is_object() || !end["error"].is_null() || result.trim().is_empty() {
+                        return Err(early());
+                    }
+                    return Ok(result);
+                }
+                _ => return Err(invalid()),
+            }
+        }
+    }
+    Err(early())
 }

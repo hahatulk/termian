@@ -1,6 +1,11 @@
 mod browser;
+mod page;
 mod chats;
+mod commands;
 mod message;
+mod models;
+use models::{Menu, Picker};
+mod transcript;
 use super::{
     dialog::{self, Kind},
     pointer::PointerFeedback,
@@ -8,10 +13,48 @@ use super::{
 };
 use crate::Shell;
 use futures::StreamExt;
-use gpui::{div, prelude::*, px, rgb, ClipboardItem, Context, Div, KeyDownEvent, Window};
-use termian_native::assistant::{Account, masked_question, suggestion, ChatTurn, FileEdit, Provider, UndoEdit, PROVIDERS};
+use crate::ui::appearance::rgb;
+use gpui::{div, prelude::*, px, ClipboardItem, Context, Div, KeyDownEvent, Window};
+use termian_native::assistant::{CommandIdea, CommandPlan, report::Report, effort_label, Delta, Efforts, ModelList, Progress, Prepared, Purpose, Account, masked_question, suggestion, ChatTurn, FileEdit, Provider, UndoEdit, PROVIDERS};
 use termian_native::{language::text as tr, theme};
+use std::sync::Arc;
 use zeroize::Zeroizing;
+
+fn icon_button(id: &str, name: &str, label: &'static str) -> gpui::Stateful<Div> {
+    div().id(gpui::SharedString::from(id.to_owned()))
+        .flex_none().size(px(32.)).rounded(px(10.))
+        .flex().items_center().justify_center().icon_feedback()
+        .tooltip(move |_, cx| cx.new(|_| super::cloud::Tooltip(tr(label).into())).into())
+        .child(gpui::svg().path(super::assets::icon(name))
+            .size(px(18.))
+            .text_color(rgb(theme::TEXT_MUTED)))
+}
+
+fn separator() -> Div {
+    div().flex_none().h(px(1.)).bg(rgb(theme::INPUT)).my_2().mx_2()
+}
+
+fn menu_action(id: &'static str, icon: &str, label: &'static str) -> gpui::Stateful<Div> {
+    div().id(id).flex_none().min_h(px(36.)).px_2().py_1()
+        .flex().items_center().gap_2().rounded(px(9.)).icon_feedback()
+        .child(gpui::svg().path(super::assets::icon(icon)).size(px(16.)).flex_none()
+            .text_color(rgb(theme::TEXT_MUTED)))
+        .child(div().min_w_0().flex_1().child(tr(label)))
+}
+
+fn compact_button(id: &str, label: &str, kind: Kind, disabled: bool) -> gpui::Stateful<Div> {
+    dialog::button(id, label, kind, disabled)
+        .flex_none().min_h(px(32.)).py_1().text_center()
+        .text_size(px(13.)).line_height(px(18.))
+}
+
+fn welcome_title() -> Div {
+    div().flex_none().flex().items_center().justify_center().gap_2()
+        .child(gpui::svg().path(super::assets::icon("assistant"))
+            .size(px(22.)).flex_none().text_color(rgb(theme::ACCENT)))
+        .child(div().min_w_0().text_center().text_size(px(20.)).line_height(px(27.))
+            .font_weight(gpui::FontWeight::EXTRA_BOLD).child(tr("How can I help?")))
+}
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 enum Field {
@@ -20,6 +63,7 @@ enum Field {
     Model,
     Token,
     Question,
+    Command,
     RemotePath,
     ChatName,
     ArchiveSearch,
@@ -41,11 +85,9 @@ pub(super) enum CommandState {
     Idle,
     Active {
         id: uuid::Uuid,
-        turn: uuid::Uuid,
         expected: String,
         interrupted: bool,
     },
-    Exited(i32),
     PromptReturned,
 }
 
@@ -57,12 +99,12 @@ impl CommandState {
         }
     }
 
-    pub(super) fn exited(&mut self, command: Option<&str>, code: i32) -> Option<uuid::Uuid> {
-        if let Self::Active { expected, turn, .. } = self {
-            if Some(expected.as_str()) == command {
-                let turn = *turn;
-                *self = Self::Exited(code);
-                return Some(turn);
+    pub(super) fn exited(&mut self, command: &str) -> Option<uuid::Uuid> {
+        if let Self::Active { expected, id, .. } = self {
+            if expected.as_str() == command {
+                let id = *id;
+                *self = Self::Idle;
+                return Some(id);
             }
         }
         None
@@ -84,12 +126,13 @@ enum Request {
 
 enum Reply {
     LoggedIn(Account),
-    Models(Vec<String>),
-    Answer(String, Vec<message::Block>),
+    Models(ModelList),
+    Answer(ChatTurn, Vec<message::Block>, Vec<CommandIdea>),
 }
 
 struct Exchange {
-    turn: ChatTurn,
+    progress: Option<Progress>,
+    turn: Arc<ChatTurn>,
     blocks: Vec<message::Block>,
     question_marks: message::Marks,
     saved: Vec<SavedEdit>,
@@ -99,7 +142,8 @@ struct Pending {
     id: uuid::Uuid,
     _cancel: tokio::sync::oneshot::Sender<()>,
     question: Option<String>,
-    partial: String,
+    draft: Option<String>,
+    progress: Progress,
 }
 
 const MAX_FILES: usize = 8;
@@ -194,22 +238,27 @@ impl Proposal {
 pub(super) struct Assistant {
     provider: Provider,
     account: Option<Account>,
-    provider_index: usize,
-    provider_scroll: gpui::ScrollHandle,
+    picker: Option<Picker>,
+    model_query: String,
+    settings_error: Option<String>,
     base: String,
     model: String,
     models: Option<Vec<String>>,
+    efforts: Arc<Efforts>,
     token: Zeroizing<String>,
     login_input: Zeroizing<String>,
     capture: Option<termian_native::assistant::CommandOutput>,
     saving: Option<uuid::Uuid>,
     reading: Option<uuid::Uuid>,
     settings_collapsed: bool,
-    providers_open: bool,
+    effort: Option<&'static str>,
+    storage: Option<termian_native::assistant::archive::Archive>,
     chat: Chat,
     others: Vec<Chat>,
     chats_open: bool,
     archive: Option<chats::Page>,
+    loading_recent: Option<uuid::Uuid>,
+    recent: Option<termian_native::assistant::archive::Entry>,
     archive_query: String,
     rename: Option<String>,
     enabled: bool,
@@ -219,30 +268,43 @@ pub(super) struct Assistant {
 
 #[derive(Default)]
 struct Chat {
+    commands: CommandPlan,
+    separate_channel: bool,
+    commands_generation: u64,
+    review_command: Option<uuid::Uuid>,
+    review_plan: bool,
+    comparison: String,
     number: usize,
     name: String,
     storage: chats::ChatStorage,
     question: String,
     draft_scroll: gpui::ScrollHandle,
-    result: Option<String>,
+    expanded_result: Option<uuid::Uuid>,
     attachments: Vec<Attachment>,
     proposals: Vec<Proposal>,
     remote_path: String,
     files_open: bool,
+    files_scroll: gpui::ScrollHandle,
     folder: Option<browser::Folder>,
-    scroll: gpui::ScrollHandle,
-    preview: bool,
+    transcript: std::cell::OnceCell<gpui::ListState>,
+    copied: Option<(String, gpui::Task<()>)>,
+    diagnostics: bool,
+    confirm_step: Option<usize>,
+    sharing: bool,
+    share_notice: Option<&'static str>,
+    report: Report,
+    purpose: Purpose,
+    edited_command: Option<(uuid::Uuid, String)>,
     history: Vec<Exchange>,
     restored: bool,
-    jump: std::cell::Cell<Option<(uuid::Uuid, bool)>>,
     error: Option<String>,
 }
 impl Assistant {
     pub(super) fn start_capture(&mut self, state: &CommandState, command: &str) {
         self.capture = match state {
-            CommandState::Active { expected, turn, .. }
+            CommandState::Active { expected, id, .. }
                 if expected == command
-                    && self.chat.history.last().is_some_and(|t| t.turn.id == *turn) =>
+                    && self.chat.commands.next_step().is_some_and(|step| step.id == *id) =>
             {
                 Some(Default::default())
             }
@@ -263,27 +325,30 @@ impl Assistant {
     pub(super) fn record_exit(
         &mut self,
         id: uuid::Uuid,
-        code: i32,
+        command: &str,
+        code: Option<i32>,
         cx: &mut Context<super::terminal_view::TerminalView>,
     ) {
-        if let Some(turn) = self.chat.history.iter_mut().find(|t| t.turn.id == id) {
-            turn.turn.exit_code = Some(code);
-            if self.chat.history.last().is_some_and(|t| t.turn.id == id) {
-                self.chat.result = self
-                    .capture
-                    .take()
-                    .map(|output| output.preview(&self.token));
-                self.chat.scroll.scroll_to_bottom();
-            }
-            self.autosave(cx);
-        }
+        let Some(output) = self.capture.take() else { return };
+        if !self.chat.commands.next_step().is_some_and(|step| step.id == id) { return; }
+        let preview = output.preview(&self.token);
+        self.chat.commands.finish(id, command, code.map(i64::from), &preview, &self.token);
+        self.chat.end_edit();
+        self.field = Field::Question;
+        self.chat.expanded_result = Some(id);
+        cx.emit(super::terminal_view::TerminalEvent::AssistantChanged);
     }
 
-    fn message(&self) -> String {
+    fn message(&self, include_files: bool) -> String {
         let mut text = self.chat.question.clone();
+        self.chat.report.append_to(&mut text);
         for (index, file) in self.chat.attachments.iter().enumerate() {
-            text.push_str(&format!("\n\nFile {}: {}\n", index + 1, file.name));
-            text.push_str(&file.masked);
+            if include_files {
+                text.push_str(&format!("\n\nFile {}: {}\n", index + 1, file.name));
+                text.push_str(&file.masked);
+            } else {
+                text.push_str(&format!("\n{}. {}", index + 1, file.name));
+            }
         }
         text
     }
@@ -344,18 +409,33 @@ impl Assistant {
         }
         self.chat.attachments.extend(added);
         self.chat.files_open = false;
-        self.chat.preview = true;
-        self.chat.scroll.scroll_to_bottom();
+        self.field = Field::Question;
+        self.chat.follow_latest();
         Ok(())
+    }
+
+    fn finish_request(&mut self, completed: bool) -> Option<Progress> {
+        let pending = self.request.take()?;
+        if !completed {
+            if let Some(mut draft) = pending.draft {
+                if !self.chat.question.is_empty() {
+                    draft.push('\n');
+                    draft.push_str(&self.chat.question);
+                }
+                self.chat.question = draft;
+            }
+        }
+        Some(pending.progress.finish())
     }
 
     fn clear_chat(&mut self) {
         self.chat = Chat {
             number: self.chat.number,
-            name: std::mem::take(&mut self.chat.name),
             question: std::mem::take(&mut self.chat.question),
             ..Default::default()
         };
+        self.recent = None;
+        self.loading_recent = None;
         self.saving = None;
         self.capture = None;
         self.reading = None;
@@ -375,7 +455,6 @@ impl Assistant {
 
     fn select_provider(&mut self, index: usize, shell: &Shell) {
         let (_, provider, base) = PROVIDERS[index];
-        self.providers_open = false;
         if self.provider == provider && !self.base.is_empty() {
             return;
         }
@@ -384,13 +463,6 @@ impl Assistant {
             Ok(account) => self.account = account,
             Err(error) => self.chat.error = Some(error),
         }
-        self.field = if provider.requires_key() || (provider.login_field().is_some() && self.account.is_none()) {
-            Field::Token
-        } else if provider.subscription() && self.account.is_none() {
-            Field::Question
-        } else {
-            Field::Model
-        };
     }
 
     fn set_base(&mut self, base: String) {
@@ -403,8 +475,10 @@ impl Assistant {
             self.account = None;
             self.token = Default::default();
             self.login_input = Default::default();
+            self.effort = None;
             self.model.clear();
             self.models = None;
+            self.efforts = Arc::default();
             self.provider = provider;
             self.base = base;
         }
@@ -413,7 +487,7 @@ impl Assistant {
 
 impl Shell {
     pub(super) fn assistant_key(&mut self, event: &KeyDownEvent, cx: &mut Context<Self>) {
-        let Some(view) = self.active_terminal() else {
+        let Some(view) = self.assistant_view(cx) else {
             return;
         };
         let id = view.entity_id();
@@ -421,14 +495,14 @@ impl Shell {
         if !a.enabled {
             return;
         }
+        if a.chat.sharing || a.chat.diagnostics
+            || !a.settings_collapsed && a.picker.is_none() && matches!(a.field, Field::Question | Field::Command | Field::RemotePath)
+        {
+            cx.stop_propagation();
+            return;
+        }
         let field = a.field;
         if a.chats_open {
-            if event.keystroke.key == "escape" {
-                view.update(cx, |v, _| v.assistant.close_chats());
-                cx.stop_propagation();
-                cx.notify();
-                return;
-            }
             if a.rename.is_none() && !a.searching_archive() {
                 cx.stop_propagation();
                 return;
@@ -444,20 +518,17 @@ impl Shell {
                 return;
             }
         }
-        if a.providers_open {
-            view.update(cx, |v, _| {
-                let a = &mut v.assistant;
-                match event.keystroke.key.as_str() {
-                    "escape" => a.providers_open = false,
-                    "enter" => a.select_provider(a.provider_index, self),
-                    "up" => a.provider_index = a.provider_index.saturating_sub(1),
-                    "down" => a.provider_index = (a.provider_index + 1).min(PROVIDERS.len()-1),
-                    _ => return,
-                }
-                a.provider_scroll.scroll_to_item(a.provider_index);
-            });
+        if a.picker.is_some() && view.update(cx, |v, _| v.assistant.picker_key(event, self)) {
             cx.stop_propagation();
             cx.notify();
+            return;
+        }
+        let a = &view.read(cx).assistant;
+        if event.keystroke.key == "enter" && !a.settings_collapsed && a.picker.is_none()
+            && matches!(field, Field::Token | Field::Url) && a.configured()
+        {
+            cx.stop_propagation();
+            if !event.is_held { self.open_picker(Menu::Model, cx); }
             return;
         }
         if event.keystroke.key == "enter" && field == Field::Token && a.provider.subscription() {
@@ -465,23 +536,31 @@ impl Shell {
             self.request_assistant(Request::Login, cx);
             return;
         }
-        if field == Field::Question
+        if field == Field::RemotePath && a.chat.files_open && event.keystroke.key == "enter" {
+            cx.stop_propagation();
+            if !event.is_held { self.attach_file(true, cx); }
+            return;
+        }
+        if field == Field::Question && a.settings_collapsed
             && event.keystroke.key == "enter"
             && !event.keystroke.modifiers.shift
         {
             cx.stop_propagation();
-            self.request_assistant(Request::Message, cx);
+            if !event.is_held {
+                self.request_assistant(Request::Message, cx);
+            }
             return;
         }
         let mut value = Zeroizing::new(match field {
             Field::ChatName => a.rename.clone().unwrap_or_default(),
             Field::ArchiveSearch => a.archive_query.clone(),
             Field::Url => a.base.clone(),
-            Field::Model => a.model.clone(),
+            Field::Model => a.model_query.clone(),
             Field::Token if a.provider.subscription() => a.login_input.to_string(),
             Field::Token => a.token.to_string(),
             Field::RemotePath => a.chat.remote_path.clone(),
             Field::Question => a.chat.question.clone(),
+            Field::Command => a.chat.edited_command.as_ref().map(|(_, c)| c.clone()).unwrap_or_default(),
         });
         let scroll = a.chat.draft_scroll.clone();
         if field == Field::Question && matches!(event.keystroke.key.as_str(), "pageup" | "pagedown") {
@@ -512,19 +591,27 @@ impl Shell {
                     Field::Url => a.set_base(std::mem::take(&mut *value)),
                     Field::RemotePath => a.chat.remote_path = std::mem::take(&mut *value),
                     Field::Model => {
-                        a.request = None;
-                        a.model = std::mem::take(&mut *value);
+                        a.model_query = std::mem::take(&mut *value);
+                        a.show_picker(Menu::Model);
                     }
                     Field::Token if a.provider.subscription() => {
                         a.request = None;
                         a.login_input = value;
                     }
                     Field::Token => {
-                        a.clear_all_chats();
+                        if a.request.is_some() || !a.chat.restored
+                            || a.others.iter().any(|chat| !chat.restored && !chat.history.is_empty())
+                        {
+                            a.clear_all_chats();
+                        }
                         a.models = None;
                         a.token = value;
                     }
                     Field::Question => a.chat.question = std::mem::take(&mut *value),
+                    Field::Command => if let Some((_, command)) = &mut a.chat.edited_command {
+                        *command = std::mem::take(&mut *value);
+                        a.chat.review_command=None;
+                    },
                 }
             });
             if field == Field::ArchiveSearch {
@@ -539,7 +626,7 @@ impl Shell {
 
     fn attach_file(&mut self, remote: bool, cx: &mut Context<Self>) {
         use termian_native::editor_file::{self, Access, Request};
-        let Some(view) = self.active_terminal() else {
+        let Some(view) = self.assistant_view(cx) else {
             return;
         };
         let v = view.read(cx);
@@ -633,7 +720,7 @@ impl Shell {
     }
 
     fn save_proposal(&mut self, id: uuid::Uuid, cx: &mut Context<Self>) {
-        let Some(view) = self.active_terminal() else {
+        let Some(view) = self.assistant_view(cx) else {
             return;
         };
         let v = view.read(cx);
@@ -761,18 +848,24 @@ impl Shell {
     }
 
     fn request_assistant(&mut self, action: Request, cx: &mut Context<Self>) {
-        let Some(view) = self.active_terminal() else {
+        let Some(view) = self.assistant_view(cx) else {
             return;
         };
         let a = &view.read(cx).assistant;
         let settings = matches!(action, Request::Models | Request::Login);
-        let continuing = matches!(action, Request::Continue(_));
-        if !a.enabled
-            || a.saving.is_some()
-            || a.request.is_some()
-            || a.base.trim().is_empty()
-            || (!matches!(action, Request::Login) && a.provider.subscription() && a.account.is_none())
-            || (!settings && (a.reading.is_some() || a.model.trim().is_empty()))
+        if view.read(cx).assistant_command.active_id().is_some() { return; }
+        if !a.enabled || a.saving.is_some() || a.request.is_some() || !settings && a.reading.is_some() {
+            return;
+        }
+        if matches!(action, Request::Message) && a.chat.question.trim().is_empty() {
+            return;
+        }
+        if !settings && (!a.configured() || a.model.is_empty()) {
+            self.open_picker(Menu::Model, cx);
+            return;
+        }
+        if a.base.trim().is_empty()
+            || matches!(action, Request::Models) && a.provider.subscription() && a.account.is_none()
         {
             return;
         }
@@ -810,56 +903,76 @@ impl Shell {
             None
         };
         let a = &view.read(cx).assistant;
+        let continuing = matches!(action, Request::Continue(_));
         let message = match action {
-            Request::Models | Request::Login => String::new(),
-            Request::Message if !a.chat.question.trim().is_empty() => a.message(),
-            Request::Continue(id)
-                if a.chat.history.last().is_some_and(|turn| turn.turn.id == id) =>
-            {
-                let Some(output) = &a.chat.result else { return };
-                format!("{}\n{}", tr("Continue using this command output:"), output)
+            Request::Models | Request::Login => None,
+            Request::Message => Some(a.message(true)),
+            Request::Continue(id) => {
+                if !a.chat.history.last().is_some_and(|t| t.turn.id == id) {
+                    return;
+                }
+                let Some(log) = a.chat.commands.log() else { return };
+                Some(log)
             }
-            _ => return,
         };
+        let attachment_summary = if continuing {
+            Some(format!("{} · {}", tr("Command log"), a.chat.commands.selected()))
+        } else {
+            (!settings && !a.chat.attachments.is_empty())
+                .then(|| masked_question(&a.message(false), &a.token))
+        };
+        let question = attachment_summary.clone()
+            .or_else(|| message.as_ref().map(|message| masked_question(message, &a.token)));
+        let chat = message.map(|text| (a.chat.snapshot(), text));
+        let purpose = a.chat.purpose;
+        let terminal = self.active_terminal().is_some();
+        let separate_channel = purpose == Purpose::Commands && view.read(cx).assistant_ssh().is_some();
+        let model = a.model.clone();
+        let efforts = a.efforts.clone();
+        let effort = a.effort.filter(|level| efforts.levels(a.provider, &model).contains(level));
         let provider = a.provider;
         let base = a.base.clone();
         let key = a.token.clone();
         let account = a.account.clone();
         let store = self.store.clone();
         let vault = self.vaults.selected();
-        let draft = a.chat.question.clone();
-        let sent = masked_question(&message, &key);
-        let chat = (!settings).then(|| {
-            (
-                a.model.clone(),
-                a.chat
-                    .history
-                    .iter()
-                    .map(|e| e.turn.clone())
-                    .collect::<Vec<_>>(),
-                message,
-            )
-        });
         let id = uuid::Uuid::new_v4();
         let (cancel, stopped) = tokio::sync::oneshot::channel();
         view.update(cx, |view, _| {
             view.assistant.request = Some(Pending {
                 id,
                 _cancel: cancel,
-                question: (!settings).then(|| sent.clone()),
-                partial: String::new(),
+                question,
+                draft: matches!(action, Request::Message).then(|| std::mem::take(&mut view.assistant.chat.question)),
+                progress: Progress::new(effort.map(|level| effort_label(Some(level)))),
             });
             view.assistant.chat.error = None;
-            if settings {
-                view.assistant.models = None;
-            } else {
+            if !settings {
                 view.assistant.settings_collapsed = true;
-                view.assistant.providers_open = false;
-                view.assistant.chat.scroll.scroll_to_bottom();
+                view.assistant.chat.files_open = false;
+                view.assistant.field = Field::Question;
+                view.assistant.chat.commands_generation = view.generation;
+                view.assistant.chat.end_edit();
+                view.assistant.picker = None;
+                view.assistant.chat.follow_latest();
             }
         });
         let view = view.downgrade();
-        let (tx, rx) = futures::channel::mpsc::unbounded::<String>();
+        if !settings {
+            let timer_view = view.clone();
+            cx.spawn(async move |this, cx| {
+                loop {
+                    gpui::Timer::after(std::time::Duration::from_secs(1)).await;
+                    let waiting = timer_view.read_with(cx, |v, _| {
+                        v.assistant.request.as_ref().is_some_and(|p| p.id == id && p.progress.partial.is_empty())
+                    });
+                    if !waiting.unwrap_or(false) || this.update(cx, |_, cx| cx.notify()).is_err() {
+                        break;
+                    }
+                }
+            }).detach();
+        }
+        let (tx, rx) = futures::channel::mpsc::unbounded::<Delta>();
         let request = cx.background_spawn(async move {
             let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build()
                 .map_err(|_| tr("Could not reach the model server").to_owned())?;
@@ -871,17 +984,31 @@ impl Shell {
                         if let Some(login) = login {
                             return login.finish(&store, vault).await.map(Reply::LoggedIn);
                         }
+                        let prepared = if let Some((turns, text)) = chat {
+                            let history: Vec<_> = turns.collect();
+                            Some(Prepared::new(provider, &base, &model, &key, &history, &text, purpose)?
+                                .with_effort(&efforts, effort))
+                        } else {
+                            None
+                        };
                         let key = match account {
                             Some(account) => account.access().await?,
                             None => key,
                         };
-                        match chat {
-                            Some((model, history, question)) => termian_native::assistant::ask(provider, &base, &model, &key, &history, &question, |delta| {
-                                let _ = tx.unbounded_send(delta.to_owned());
-                            }).await.map(|answer| {
-                                let blocks=message::parse(&answer);
-                                Reply::Answer(answer,blocks)
-                            }),
+                        match prepared {
+                            Some(prepared) => {
+                                let question = prepared.question().to_owned();
+                                let answer = termian_native::assistant::ask(prepared, &key, |delta| {
+                                    let _ = tx.unbounded_send(delta);
+                                }).await?;
+                                let commands = if terminal && !answer.lines().any(|line| line == "```edit_file") {
+                                    CommandIdea::parse(&answer)
+                                } else {
+                                    Vec::new()
+                                };
+                                let blocks = message::parse(&answer);
+                                Ok(Reply::Answer(ChatTurn { id, question, answer, attachment_summary, exit_code: None }, blocks, commands))
+                            }
                             None => termian_native::assistant::list_models(provider, &base, &key).await.map(Reply::Models),
                         }
                     } => result.map(Some),
@@ -901,12 +1028,7 @@ impl Shell {
                                     return false;
                                 };
                                 for part in parts {
-                                    pending.partial.push_str(&part);
-                                }
-                                if a.chat.scroll.max_offset().height + a.chat.scroll.offset().y
-                                    <= px(24.)
-                                {
-                                    a.chat.scroll.scroll_to_bottom();
+                                    pending.progress.push(part);
                                 }
                                 true
                             })
@@ -929,11 +1051,12 @@ impl Shell {
                     if a.request.as_ref().map(|r| r.id) != Some(id) {
                         return;
                     }
-                    a.request = None;
+                    let progress = a.finish_request(matches!(result, Ok(Some(_))));
                     match result {
-                        Ok(Some(Reply::Answer(answer, blocks))) => {
+                        Ok(Some(Reply::Answer(turn, blocks, commands))) => {
+                            let answer = &turn.answer;
                             a.chat.proposals = match Proposal::prepare(
-                                &answer,
+                                answer,
                                 if continuing { &[] } else { &a.chat.attachments },
                             ) {
                                 Ok(proposal) => proposal,
@@ -942,26 +1065,21 @@ impl Shell {
                                     Vec::new()
                                 }
                             };
+                            a.chat.commands.replace(commands, continuing);
+                            a.chat.separate_channel = separate_channel;
+                            a.chat.expanded_result = None;
                             a.chat.restored = false;
+                            a.recent = None;
+                            a.loading_recent = None;
                             a.chat.history.push(Exchange {
+                                progress,
                                 blocks,
                                 question_marks: Vec::new(),
                                 saved: Vec::new(),
-                                turn: ChatTurn {
-                                    id,
-                                    question: sent,
-                                    answer,
-                                    exit_code: None,
-                                },
+                                turn: Arc::new(turn),
                             });
-                            a.chat.result = None;
-                            a.chat.scroll.scroll_to_bottom();
                             if !continuing {
                                 a.chat.attachments.clear();
-                                a.chat.preview = false;
-                                if a.chat.question == draft {
-                                    a.chat.question.clear();
-                                }
                             }
                             a.autosave(cx);
                         }
@@ -969,14 +1087,21 @@ impl Shell {
                             load_models = true;
                             a.account = Some(account);
                             a.login_input = Default::default();
-                            a.field = Field::Model;
+                            a.show_picker(Menu::Model);
                         }
-                        Ok(Some(Reply::Models(models))) => a.models = Some(models),
+                        Ok(Some(Reply::Models(models))) => {
+                            a.efforts = Arc::new(models.efforts);
+                            a.models = Some(models.ids);
+                            a.effort = a.effort.filter(|level| a.efforts.levels(a.provider, &a.model).contains(level));
+                            if a.menu() == Some(Menu::Model) {
+                                a.show_picker(Menu::Model);
+                            }
+                        }
                         Ok(None) => {}
                         Err(error) => a.chat.error = Some(error),
                     }
                 });
-                if load_models && shell.active_terminal().is_some_and(|active| active.entity_id() == view.entity_id()) {
+                if load_models && shell.assistant_view(cx).is_some_and(|active| active.entity_id() == view.entity_id()) {
                     shell.request_assistant(Request::Models, cx);
                 }
                 cx.notify();
@@ -986,8 +1111,63 @@ impl Shell {
         cx.notify();
     }
 
+    fn assistant_input(
+        &self,
+        view: &gpui::Entity<super::terminal_view::TerminalView>,
+        field: Field,
+        label: &'static str,
+        value: &str,
+        window: &Window,
+        cx: &Context<Self>,
+    ) -> Div {
+        let a = &view.read(cx).assistant;
+        let key = ("assistant", view.entity_id(), a.chat.number, field);
+        let focused = a.field == field && self.panel_focus.is_focused(window);
+        let question = field == Field::Question;
+        let search = matches!(field, Field::Model | Field::ArchiveSearch);
+        let hint = if question { tr("Ask a question…") } else if search { tr(label) } else { "" };
+        let text = text_input::text(key, value, hint, focused, field.mode(), cx);
+        let input = if question {
+            text.id(label).w_full().min_h(px(44.)).max_h(px(132.)).px_2()
+                .text_size(px(14.)).line_height(px(22.))
+                .overflow_y_scroll().track_scroll(&a.chat.draft_scroll)
+        } else {
+            div().id(label).flex().h(px(36.)).items_center().gap_2()
+                .when(search, |d| d.child(gpui::svg().path(super::assets::icon("search"))
+                    .size(px(15.)).flex_none().text_color(rgb(theme::TEXT_MUTED))))
+                .child(text).px_2().rounded(px(10.)).bg(rgb(theme::INPUT))
+                .border_1().border_color(rgb(if focused { theme::TEXT_MUTED } else { theme::INPUT }))
+        };
+        div().flex_none().flex().flex_col().gap_1()
+            .when(!question && !search, |d| d.child(div().text_xs().text_color(rgb(theme::TEXT_MUTED)).child(tr(label))))
+            .child(text_input::field(
+                input,
+                key,
+                field.mode(),
+                move |shell, window, cx| {
+                    if let Some(view) = shell.assistant_view(cx) {
+                        view.update(cx, |v, _| {
+                            if field != Field::Model { v.assistant.close_picker(); }
+                            v.assistant.field = field;
+                            if field == Field::Question {
+                                v.assistant.chat.files_open = false;
+                            }
+                        });
+                        window.focus(&shell.panel_focus);
+                    }
+                },
+                cx,
+            ))
+    }
+
     pub(super) fn render_assistant(&self, window: &Window, cx: &mut Context<Self>) -> Div {
-        let chrome = self.panel_colors(cx);
+        let chrome = theme::Chrome {
+            panel: theme::BACKGROUND,
+            input: theme::INPUT,
+            tab: theme::SURFACE,
+            tab_active: theme::SURFACE_ACTIVE,
+            ..self.panel_colors(cx)
+        };
         let mut body = div()
             .id("assistant-panel")
             .p(px(2.))
@@ -997,21 +1177,16 @@ impl Shell {
             .flex()
             .flex_col()
             .gap_2()
-            .text_color(rgb(theme::TEXT))
-            .child(div().font_weight(gpui::FontWeight::SEMIBOLD).child(tr("AI assistant")))
-            .child(div().text_xs().text_color(rgb(theme::TEXT_MUTED))
-                .child(tr("Review your question before sending. Terminal output is included only if you add it.")));
-        let Some(view) = self.active_terminal() else {
+            .text_color(rgb(theme::TEXT));
+        let Some(view) = self.assistant_view(cx) else {
             return div().child(body);
         };
         let a = &view.read(cx).assistant;
         let target = view.clone();
         let generation = view.read(cx).generation;
-        body = body.track_scroll(&a.chat.scroll);
-        let available = view.read(cx).accepts_input();
+        let has_terminal = self.active_terminal().is_some();
         let enabled = a.enabled;
-        body = body.child(
-            dialog::button(
+        let consent = compact_button(
                 "assistant-consent",
                 tr(if enabled {
                     "Disable assistant"
@@ -1019,28 +1194,34 @@ impl Shell {
                     "Enable assistant for this session"
                 }),
                 if enabled { Kind::Text } else { Kind::Accent },
-                !available,
+                false,
             )
             .on_click(cx.listener(move |shell, _, window, cx| {
-                target.update(cx, |v, _| {
-                    if v.generation != generation
-                        || !v.accepts_input()
-                        || v.assistant.enabled != enabled
-                    {
-                        return;
+                if shell.assistant_view(cx).as_ref() != Some(&target) { return; }
+                let activated = target.update(cx, |v, _| {
+                    if v.generation != generation || v.assistant.enabled != enabled {
+                        return false;
                     }
+                    let draft=std::mem::take(&mut v.assistant.chat.question);
                     v.assistant = Assistant {
                         enabled: !enabled,
+                        settings_collapsed: true,
                         ..Default::default()
                     };
                     if !enabled {
-                        v.assistant.select_provider(0, shell);
+                        v.assistant.chat.question=draft;
+                        v.assistant.storage = Some(shell.chat_archive(v.serial_path.as_deref()));
+                        v.assistant.restore_selection(shell);
+                        if v.assistant_ssh().is_some() { v.assistant.chat.purpose = Purpose::Diagnostics; }
                         window.focus(&shell.panel_focus);
                     }
+                    !enabled
                 });
+                if activated {
+                    shell.recent_chat(&target, cx);
+                }
                 cx.notify();
-            })),
-        );
+            }));
         let mut controls = div()
             .flex_none()
             .flex()
@@ -1061,7 +1242,7 @@ impl Shell {
                         "Command sent. Waiting for the shell."
                     })))
                     .child(
-                        dialog::button(
+                        compact_button(
                             "interrupt-command",
                             tr("Interrupt command"),
                             Kind::Regular,
@@ -1073,13 +1254,6 @@ impl Shell {
                         })),
                     );
             }
-            CommandState::Exited(code) if enabled => {
-                controls = controls.child(div().text_xs().child(format!(
-                    "{}: {}",
-                    tr("Command exit code"),
-                    code
-                )));
-            }
             CommandState::PromptReturned if enabled => {
                 controls = controls.child(
                     div()
@@ -1090,61 +1264,38 @@ impl Shell {
             _ => {}
         }
         if !enabled {
-            return div().flex_1().min_h_0().flex().flex_col().child(body).child(controls);
+            let welcome = div().flex().flex_col().items_center().text_center().gap_3()
+                .child(welcome_title())
+                .child(div().max_w(px(280.)).text_sm().text_color(rgb(theme::TEXT_MUTED))
+                    .child(tr("Terminal output is shared only when you add it to a message.")))
+                .child(consent.w_full().min_h(px(40.)).py_2())
+                .child(div().max_w(px(280.)).text_xs().text_color(rgb(theme::TEXT_MUTED))
+                    .child(tr("Chats are saved on this device. You can turn off autosave in chat history.")))
+                .child(controls);
+            return div().flex_1().min_h_0().flex().flex_col().items_center().justify_center()
+                .child(div().id("assistant-welcome").w_full().max_w(px(344.)).min_h_0()
+                    .overflow_y_scroll().p_2().child(welcome));
         }
-        if a.request.is_some() {
+        if a.chat.sharing { return self.share_page(&view, cx); }
+        if a.chat.diagnostics { return self.diagnostics_page(&view, cx); }
+        let streaming = a.request.as_ref().is_some_and(|p| p.question.is_some());
+        if let Some(request) = a.request.as_ref().filter(|_| !streaming) {
+            let id = request.id;
             let target = view.clone();
-            controls = controls.child(
-                dialog::button(
-                    "cancel-question",
-                    tr("Cancel request"),
-                    Kind::Regular,
-                    false,
-                )
-                .on_click(cx.listener(move |_, _, _, cx| {
-                    target.update(cx, |v, _| {
-                        v.assistant.request = None;
-                    });
-                    cx.notify();
-                })),
-            );
+            controls = controls.child(div().flex().items_center().justify_between()
+                .child(div().text_sm().text_color(rgb(theme::TEXT_MUTED)).child(tr("Working…")))
+                .child(compact_button("cancel-settings", tr("Cancel request"), Kind::Regular, false)
+                    .on_click(cx.listener(move |_, _, _, cx| {
+                        target.update(cx, |v, _| {
+                            if v.assistant.request.as_ref().is_some_and(|p| p.id == id) {
+                                v.assistant.finish_request(false);
+                            }
+                        });
+                        cx.notify();
+                    }))));
         }
-        let field_input = |field: Field, label: &'static str, value: &str, cx: &Context<Self>| {
-            let key = ("assistant", view.entity_id(), a.chat.number, field);
-            let focused = a.field == field && self.panel_focus.is_focused(window);
-            let text = text_input::text(key, value, "", focused, field.mode(), cx);
-            let input = if field == Field::Question {
-                text.id(label).h(px(96.)).w_full().overflow_y_scroll().track_scroll(&a.chat.draft_scroll)
-            } else {
-                div().id(label).flex().h(px(32.)).items_center().child(text)
-            }
-            .flex_none()
-            .px_2()
-            .rounded_md()
-            .bg(rgb(chrome.input))
-            .border_1()
-            .border_color(rgb(if focused { theme::ACCENT } else { chrome.input }));
-            div()
-                .flex_none()
-                .flex()
-                .flex_col()
-                .gap_1()
-                .child(div().text_xs().text_color(rgb(chrome.muted)).child(tr(label)))
-                .child(text_input::field(
-                    input,
-                    key,
-                    field.mode(),
-                    move |shell, window, cx| {
-                        if let Some(view) = shell.active_terminal() {
-                            view.update(cx, |v, _| {
-                                v.assistant.providers_open = false;
-                                v.assistant.field = field;
-                            });
-                            window.focus(&shell.panel_focus);
-                        }
-                    },
-                    cx,
-                ))
+        let field_input = |field, label, value: &str, cx: &Context<Self>| {
+            self.assistant_input(&view, field, label, value, window, cx)
         };
         if a.chats_open {
             let input = if a.searching_archive() {
@@ -1161,688 +1312,70 @@ impl Shell {
             };
             return self.chat_list(a, input, cx);
         }
-        let header = self.chat_header(a, command, cx);
-        let target = view.clone();
-        body = body.child(
-            dialog::button(
-                "chat-settings",
-                tr(if a.settings_collapsed {
-                    "Show model settings"
-                } else {
-                    "Hide model settings"
-                }),
-                Kind::Regular,
-                false,
-            )
-            .on_click(cx.listener(move |_, _, _, cx| {
-                target.update(cx, |v, _| {
-                    if v.generation == generation && v.assistant.enabled {
-                        v.assistant.settings_collapsed = !v.assistant.settings_collapsed;
-                        v.assistant.field = Field::Question;
-                        v.assistant.providers_open = false;
-                    }
-                });
-                cx.notify();
-            })),
-        );
         if !a.settings_collapsed {
-            let selected = PROVIDERS.iter().position(|item| item.1 == a.provider).unwrap_or_default();
-            let target = view.clone();
-            let open = a.providers_open;
-            body = body
-                .child(div().text_xs().text_color(rgb(chrome.muted)).child(tr("Model provider")))
-                .child(div().id("assistant-provider").h(px(32.)).flex_none()
-                    .flex().items_center().px_2().rounded_md()
-                    .bg(rgb(chrome.input)).surface_feedback(chrome.input)
-                    .child(div().flex_1().min_w_0().truncate().child(PROVIDERS[selected].0))
-                    .child(gpui::svg().path(super::assets::icon("caret_down")).size(px(10.))
-                        .text_color(rgb(chrome.muted))
-                        .when(open, |s| s.with_transformation(gpui::Transformation::rotate(gpui::percentage(0.5)))))
-                    .on_click(cx.listener(move |shell, _, window, cx| {
-                        target.update(cx, |v, _| {
-                            if v.generation == generation && v.assistant.enabled {
-                                v.assistant.providers_open = !open;
-                                v.assistant.provider_index = selected;
-                                v.assistant.provider_scroll.scroll_to_item(selected);
-                                window.focus(&shell.panel_focus);
-                            }
-                        });
-                        cx.notify();
-                    })));
-            if open {
-                let mut menu = div().id("assistant-providers").track_scroll(&a.provider_scroll).flex_none().max_h(px(210.))
-                    .p_1().rounded_md().bg(rgb(chrome.tab)).overflow_y_scroll();
-                for (index, &(name, _, _)) in PROVIDERS.iter().enumerate() {
-                    let target = view.clone();
-                    menu = menu.child(super::settings_terminal::menu_item(name.into(), name, a.provider_index == index)
-                        .on_click(cx.listener(move |shell, _, window, cx| {
+            return self.model_settings(&view, window, consent, controls, cx);
+        }
+        let remote_files = a.chat.files_open && a.field == Field::RemotePath;
+        if a.chat.files_open {
+            body = body.track_scroll(&a.chat.files_scroll)
+                .flex_initial().max_h(gpui::relative(0.98)).gap_1()
+                .occlude().bg(rgb(theme::SURFACE)).shadow_lg().text_size(px(13.5))
+                .p(px(6.)).rounded(px(14.)).border_1().border_color(rgb(theme::HOVER));
+            if remote_files {
+                let valid = a.reading.is_none() && a.chat.remote_path.starts_with('/')
+                    && !a.chat.remote_path.chars().any(char::is_control);
+                let target = view.clone();
+                body = body.child(div().flex_none().flex().gap_1().items_center()
+                    .child(icon_button("file-menu-back", "chat_back", "Back")
+                        .on_click(cx.listener(move |_, _, _, cx| {
                             target.update(cx, |v, _| {
-                                if v.generation != generation || !v.assistant.enabled { return; }
-                                v.assistant.select_provider(index, shell);
-                                window.focus(&shell.panel_focus);
+                                v.assistant.field = Field::Question;
+                                v.assistant.chat.files_scroll.set_offset(Default::default());
                             });
                             cx.notify();
-                        })));
+                        })))
+                    .child(div().font_weight(gpui::FontWeight::SEMIBOLD).child(tr("Browse server files"))))
+                    .child(div().flex_none().flex().items_end().gap_1().px_1()
+                        .child(field_input(Field::RemotePath, "Absolute path on server", &a.chat.remote_path, cx)
+                            .flex_1().min_w_0())
+                        .child(icon_button("attach-remote", "chat_forward", "Read via SFTP")
+                            .when(!valid, |d| d.opacity(0.4))
+                            .when(valid, |d| d.on_click(cx.listener(|shell, _, _, cx| shell.attach_file(true, cx))))));
+                if let Some(folder) = &a.chat.folder {
+                    body = body.child(folder.render(chrome, cx));
                 }
-                body = body.child(menu);
-            }
-            for (field, label, value) in [
-                (Field::Url, "API base URL", a.base.as_str()),
-                (Field::Model, "Model", a.model.as_str()),
-                (
-                    Field::Token,
-                    if a.provider.requires_key() {
-                        "API key"
-                    } else {
-                        "API key (optional)"
-                    },
-                    a.token.as_str(),
-                ),
-            ] {
-                if a.provider.configurable() || field == Field::Model && (!a.provider.subscription() || a.account.is_some()) {
-                    body = body.child(field_input(field, label, value, cx));
-                }
-            }
-            let subscription = a.provider.subscription();
-            if a.account.is_none() {
-                if let Some(label) = a.provider.login_field() {
-                    if a.provider == Provider::Devin {
-                        body = body.child(div().text_xs().text_color(rgb(chrome.muted)).child(tr(
-                            "Open Windsurf in your browser, paste the sign-in token here, then click Log in.",
-                        )));
-                    }
-                    body = body.child(field_input(Field::Token, label, &a.login_input, cx));
-                }
-            }
-            let can_request = !a.base.trim().is_empty() && a.request.is_none();
-            if subscription {
-                body = body.child(
-                    dialog::button(
-                        "assistant-login",
-                        tr(if a.account.is_some() {
-                            "Log out"
-                        } else if a.provider == Provider::Devin && !a.login_input.trim().is_empty() {
-                            "Log in"
-                        } else {
-                            "Log in through browser"
-                        }),
-                        if a.account.is_none() { Kind::Accent } else { Kind::Regular },
-                        !can_request,
-                    )
-                    .when(can_request, |d| {
-                        d.on_click(cx.listener(|shell, _, _, cx| shell.request_assistant(Request::Login, cx)))
-                    }),
-                );
-            }
-            if !subscription || a.account.is_some() {
-                body = body.child(
-                    dialog::button("assistant-list-models", tr("Load model list"), Kind::Regular, !can_request)
-                        .when(can_request, |d| {
-                            d.on_click(cx.listener(|shell, _, _, cx| shell.request_assistant(Request::Models, cx)))
-                        }),
-                );
-            }
-            if let Some(models) = &a.models {
-                let mut matching = models
-                    .iter()
-                    .filter(|id| id.contains(a.model.trim()))
-                    .peekable();
-                if matching.peek().is_none() {
-                    body = body.child(div().text_xs().child(tr(if models.is_empty() {
-                        "The server returned no models."
-                    } else {
-                        "No matching model. Edit the Model field."
-                    })));
-                }
-                for (index, id) in matching.by_ref().take(20).enumerate() {
+            } else {
+                body = body.child(menu_action("attach-local", "file", "Choose local files")
+                    .on_click(cx.listener(|shell, _, _, cx| shell.attach_file(false, cx))));
+                if view.read(cx).assistant_ssh().is_some() {
                     let target = view.clone();
-                    let model = id.clone();
-                    body = body.child(
-                        dialog::button(
-                            &format!("assistant-model-{index}"),
-                            id,
-                            Kind::Regular,
-                            false,
-                        )
-                        .on_click(cx.listener(
-                            move |shell, _, window, cx| {
+                    body = body
+                        .child(menu_action("browse-server", "open_folder", "Browse server files")
+                            .when(a.reading.is_some(), |d| d.opacity(0.5))
+                            .on_click(cx.listener(|shell, _, _, cx| shell.browse_server(None, cx))))
+                        .child(menu_action("path-on-server", "sftp", "Absolute path on server")
+                            .on_click(cx.listener(move |_, _, _, cx| {
                                 target.update(cx, |v, _| {
-                                    if v.generation == generation
-                                        && v.assistant
-                                            .models
-                                            .as_ref()
-                                            .is_some_and(|ids| ids.binary_search(&model).is_ok())
-                                    {
-                                        v.assistant.model = model.clone();
-                                        v.assistant.models = None;
-                                        v.assistant.field = Field::Question;
-                                        window.focus(&shell.panel_focus);
-                                    }
+                                    v.assistant.field = Field::RemotePath;
+                                    v.assistant.chat.files_scroll.set_offset(Default::default());
                                 });
                                 cx.notify();
-                            },
-                        )),
-                    );
-                }
-                if matching.peek().is_some() {
-                    body = body.child(
-                        div()
-                            .text_xs()
-                            .child(tr("Type part of a model ID to narrow the list.")),
-                    );
+                            })));
                 }
             }
         }
-        if !a.settings_collapsed {
-            let mut cli = div().flex_none().flex().flex_wrap().gap_1();
-            for (label, executable) in [
-                ("Codex CLI", "codex"),
-                ("Claude CLI", "claude"),
-                ("Grok CLI", "grok"),
-            ] {
-                let target = view.clone();
-                cli = cli.child(
-                    dialog::button(label, label, Kind::Regular, false).px_2().text_xs().on_click(
-                        cx.listener(move |shell, _, window, cx| {
-                            let current = target.read(cx);
-                            if current.generation != generation || !current.assistant.enabled {
-                                return;
-                            }
-                            if let Err(error) = shell.open_assistant_cli(label, executable, window, cx) {
-                                target.update(cx, |v, _| v.assistant.chat.error = Some(error));
-                            }
-                            cx.notify();
-                        }),
-                    ),
-                );
-            }
-            body = body
-                .child(div().text_xs().child(tr("Local CLI, separate terminal tab")))
-                .child(cli);
+        let focused = a.field == Field::Question && self.panel_focus.is_focused(window);
+        let mut composer = div().relative().flex_none().flex().flex_col().gap_2().p_2()
+            .pt_3().rounded(px(18.)).bg(rgb(theme::SURFACE)).border_1()
+            .border_color(rgb(if focused { theme::ACCENT } else { theme::INPUT }));
+        let has_summary = !a.chat.report.summary().is_empty();
+        if has_summary || a.chat.purpose == Purpose::Commands {
+            composer = composer.child(div().flex().gap_2().text_xs().text_color(rgb(theme::ACCENT))
+                .when(a.chat.purpose == Purpose::Commands, |d| d.child(tr("Commands")))
+                .when(has_summary, |d| d.child(tr("Server data"))));
         }
-        let jump = a.chat.jump.take();
-        let anchor = |d: Div| {
-            let scroll = a.chat.scroll.clone();
-            div()
-                .flex_none()
-                .child(d)
-                .on_children_prepainted(move |children, window, _| {
-                    if let Some(message) = children.first() {
-                        let mut offset = scroll.offset();
-                        offset.y += scroll.bounds().top() - message.top();
-                        scroll.set_offset(offset);
-                        window.request_animation_frame();
-                    }
-                })
-        };
-        for Exchange {
-            turn,
-            blocks,
-            question_marks,
-            saved,
-        } in &a.chat.history
-        {
-            body = body
-                .child(
-                    div()
-                        .flex_none()
-                        .rounded_md()
-                        .bg(rgb(chrome.tab_active))
-                        .p_2()
-                        .child(
-                            div()
-                                .text_xs()
-                                .text_color(rgb(theme::TEXT_MUTED))
-                                .child(tr("You")),
-                        )
-                        .child(
-                            div().child(
-                                gpui::StyledText::new(turn.question.clone())
-                                    .with_highlights(question_marks.clone()),
-                            ),
-                        )
-                        .when(jump == Some((turn.id, false)), anchor),
-                )
-                .child(
-                    div()
-                        .flex_none()
-                        .rounded_md()
-                        .bg(rgb(chrome.tab))
-                        .p_2()
-                        .child(
-                            div()
-                                .text_xs()
-                                .text_color(rgb(theme::TEXT_MUTED))
-                                .child(div().font_weight(gpui::FontWeight::SEMIBOLD).child(tr("AI assistant"))),
-                        )
-                        .child(message::render(blocks, turn.id, chrome, cx))
-                        .when(jump == Some((turn.id, true)), anchor),
-                );
-            for edit in saved {
-                let id = edit.id;
-                let status = tr(if edit.undo.is_some() {
-                    "File saved"
-                } else {
-                    "File edit undone"
-                });
-                let origin = tr(if edit.target.remote {
-                    "Server file"
-                } else {
-                    "Local file"
-                });
-                let busy = a.request.is_some() || a.saving.is_some();
-                let mut card = div()
-                    .flex_none()
-                    .flex()
-                    .flex_col()
-                    .gap_1()
-                    .rounded_md()
-                    .p_2()
-                    .bg(rgb(chrome.tab))
-                    .child(div().text_color(rgb(theme::ACCENT)).child(status))
-                    .child(div().text_xs().child(format!(
-                        "{}: {}",
-                        origin,
-                        edit.target.path.display()
-                    )));
-                if edit.undo.is_some() {
-                    card = card.child(
-                        dialog::button(
-                            &format!("undo-file-{id}"),
-                            tr(if a.saving == Some(id) {
-                                "Undoing edit…"
-                            } else {
-                                "Undo file edit"
-                            }),
-                            Kind::Regular,
-                            busy,
-                        )
-                        .when(!busy, |d| {
-                            d.on_click(
-                                cx.listener(move |shell, _, _, cx| shell.save_proposal(id, cx)),
-                            )
-                        }),
-                    );
-                }
-                body = body.child(card);
-            }
-            if let Some(code) = turn.exit_code {
-                body = body.child(
-                    div()
-                        .text_xs()
-                        .child(format!("{}: {code}", tr("Command exit code"))),
-                );
-            }
-        }
-        if let Some(request) = &a.request {
-            if let Some(question) = &request.question {
-                body = body
-                    .child(
-                        div()
-                            .flex_none()
-                            .rounded_md()
-                            .bg(rgb(chrome.tab_active))
-                            .p_2()
-                            .child(
-                                div()
-                                    .text_xs()
-                                    .text_color(rgb(theme::TEXT_MUTED))
-                                    .child(tr("You")),
-                            )
-                            .child(div().child(question.clone())),
-                    )
-                    .child(
-                        div()
-                            .flex_none()
-                            .rounded_md()
-                            .bg(rgb(chrome.tab))
-                            .p_2()
-                            .child(
-                                div()
-                                    .text_xs()
-                                    .text_color(rgb(theme::TEXT_MUTED))
-                                    .child(div().font_weight(gpui::FontWeight::SEMIBOLD).child(tr("AI assistant"))),
-                            )
-                            .child(div().child(if request.partial.is_empty() {
-                                tr("Waiting for server…").to_owned()
-                            } else {
-                                request.partial.clone()
-                            })),
-                    );
-            }
-        } else if let Some(Exchange { turn, saved, .. }) = a.chat.history.last() {
-            let turn_id = turn.id;
-            if a.chat.restored {
-                body = body.child(div().text_xs().text_color(rgb(theme::TEXT_MUTED)).child(tr(
-                    "Your next message will include this saved conversation.",
-                )));
-            } else if turn.answer.lines().any(|line| line == "```edit_file") {
-                if a.chat.proposals.is_empty() && saved.is_empty() {
-                    body = body.child(div().text_xs().child(tr("Edit not applied")));
-                }
-                for edit in &a.chat.proposals {
-                    let edit_id = edit.id;
-                    let busy = a.saving.is_some() || a.request.is_some();
-                    let target = view.clone();
-                    body = body
-                        .child(div().flex_none().child(tr(if edit.target.remote {
-                            "Server file"
-                        } else {
-                            "Local file"
-                        })))
-                        .child(
-                            div()
-                                .flex_none()
-                                .child(edit.target.path.display().to_string()),
-                        );
-                    for (line, change) in &edit.changes {
-                        body = body.child(div().text_xs().child(format!(
-                            "{}: {}",
-                            tr("Starting line"),
-                            line
-                        )));
-                        for (prefix, text, color) in [
-                            ("-", &change.old, theme::ERROR),
-                            ("+", &change.new, theme::ACCENT),
-                        ] {
-                            let lines = text
-                                .split('\n')
-                                .map(|l| format!("{prefix} {l}"))
-                                .collect::<Vec<_>>()
-                                .join("\n");
-                            body = body.child(
-                                div()
-                                    .flex_none()
-                                    .rounded_md()
-                                    .bg(rgb(chrome.input))
-                                    .p_2()
-                                    .font_family("Menlo")
-                                    .text_xs()
-                                    .text_color(rgb(color))
-                                    .child(lines),
-                            );
-                        }
-                    }
-                    body = body
-                        .child(
-                            dialog::button(
-                                &format!("apply-file-edit-{edit_id}"),
-                                tr(if a.saving == Some(edit_id) {
-                                    "Saving file…"
-                                } else {
-                                    "Apply file edit"
-                                }),
-                                Kind::Accent,
-                                busy,
-                            )
-                            .when(!busy, |d| {
-                                d.on_click(cx.listener(move |shell, _, _, cx| {
-                                    shell.save_proposal(edit_id, cx)
-                                }))
-                            }),
-                        )
-                        .child(
-                            dialog::button(
-                                &format!("reject-file-edit-{edit_id}"),
-                                tr("Discard edit"),
-                                Kind::Regular,
-                                busy,
-                            )
-                            .when(!busy, |d| {
-                                d.on_click(cx.listener(move |_, _, _, cx| {
-                                    target.update(cx, |v, _| {
-                                        let a = &mut v.assistant;
-                                        if a.chat
-                                            .history
-                                            .last()
-                                            .is_some_and(|t| t.turn.id == turn_id)
-                                            && a.saving.is_none()
-                                        {
-                                            a.chat.proposals.retain(|p| p.id != edit_id);
-                                            a.chat.error = None;
-                                        }
-                                    });
-                                    cx.notify();
-                                }))
-                            }),
-                        );
-                }
-            } else if let Some(output) = &a.chat.result {
-                body = body
-                    .child(
-                        div()
-                            .flex_none()
-                            .text_xs()
-                            .child(tr("Command output for review")),
-                    )
-                    .child(
-                        div()
-                            .id("command-output")
-                            .flex_none()
-                            .max_h(px(180.))
-                            .overflow_y_scroll()
-                            .bg(rgb(chrome.input))
-                            .rounded_md()
-                            .p_2()
-                            .font_family("Menlo")
-                            .text_xs()
-                            .child(if output.trim().is_empty() {
-                                tr("No output").to_owned()
-                            } else {
-                                output.clone()
-                            }),
-                    );
-                let ready =
-                    a.request.is_none() && a.reading.is_none() && !a.model.trim().is_empty();
-                body = body.child(
-                    dialog::button(
-                        "continue-command",
-                        tr("Send result and continue"),
-                        Kind::Accent,
-                        !ready,
-                    )
-                    .when(ready, |d| {
-                        d.on_click(cx.listener(move |shell, _, _, cx| {
-                            shell.request_assistant(Request::Continue(turn_id), cx)
-                        }))
-                    }),
-                );
-            } else if let Some(command) = suggestion(&turn.answer, "```sh") {
-                let target = view.clone();
-                let command = command.to_owned();
-                let ready = a.request.is_none() && view.read(cx).automation_ready();
-                body = body.child(div().child(command.clone())).child(
-                    dialog::button(
-                        "approve-command",
-                        tr("Run this command"),
-                        Kind::Accent,
-                        !ready,
-                    )
-                    .when(ready, |d| {
-                        d.on_click(cx.listener(move |shell, _, _, cx| {
-                            if shell.active_terminal().as_ref() != Some(&target) {
-                                return;
-                            }
-                            target.update(cx, |v, _| {
-                                if v.assistant.enabled
-                                    && v.generation == generation
-                                    && v.assistant
-                                        .chat
-                                        .history
-                                        .last()
-                                        .is_some_and(|t| t.turn.id == turn_id)
-                                    && v.assistant.request.is_none()
-                                    && v.assistant.chat.result.is_none()
-                                    && v.automation_ready()
-                                {
-                                    v.run(&command);
-                                    v.assistant_command = CommandState::Active {
-                                        id: uuid::Uuid::new_v4(),
-                                        turn: turn_id,
-                                        expected: command.clone(),
-                                        interrupted: false,
-                                    };
-                                }
-                            });
-                            cx.notify();
-                        }))
-                    }),
-                );
-            } else if let Some(path) = suggestion(&turn.answer, "```list_directory")
-                .filter(|path| path.starts_with('/') && view.read(cx).assistant_ssh().is_some())
-            {
-                let path = path.to_owned();
-                let ready = a.request.is_none() && a.reading.is_none();
-                body = body.child(div().flex_none().child(path.clone())).child(
-                    dialog::button(
-                        "approve-folder",
-                        tr("Review server folder"),
-                        Kind::Accent,
-                        !ready,
-                    )
-                    .when(ready, |d| {
-                        d.on_click(cx.listener(move |shell, _, _, cx| {
-                            let Some(view) = shell.active_terminal() else {
-                                return;
-                            };
-                            if view
-                                .read(cx)
-                                .assistant
-                                .chat
-                                .history
-                                .last()
-                                .is_some_and(|t| t.turn.id == turn_id)
-                            {
-                                shell.browse_server(Some(path.clone()), cx);
-                            }
-                        }))
-                    }),
-                );
-            } else if let Some(path) = suggestion(&turn.answer, "```read_file")
-                .filter(|path| path.starts_with('/') && view.read(cx).assistant_ssh().is_some())
-            {
-                let path = path.to_owned();
-                let ready = a.request.is_none() && a.reading.is_none();
-                body = body.child(div().flex_none().child(path.clone())).child(
-                    dialog::button(
-                        "approve-read",
-                        tr("Read file for review"),
-                        Kind::Accent,
-                        !ready,
-                    )
-                    .when(ready, |d| {
-                        d.on_click(cx.listener(move |shell, _, _, cx| {
-                            let Some(view) = shell.active_terminal() else {
-                                return;
-                            };
-                            let v = view.read(cx);
-                            if v.generation != generation
-                                || !v
-                                    .assistant
-                                    .chat
-                                    .history
-                                    .last()
-                                    .is_some_and(|t| t.turn.id == turn_id)
-                            {
-                                return;
-                            }
-                            view.update(cx, |v, _| v.assistant.chat.remote_path = path.clone());
-                            shell.attach_file(true, cx);
-                        }))
-                    }),
-                );
-            }
-            body = body.child(
-                dialog::button("copy-model-answer", tr("Copy answer"), Kind::Regular, false)
-                    .on_click(cx.listener(move |shell, _, _, cx| {
-                        if let Some(view) = shell.active_terminal() {
-                            if let Some(turn) = view
-                                .read(cx)
-                                .assistant
-                                .chat
-                                .history
-                                .last()
-                                .filter(|t| t.turn.id == turn_id)
-                            {
-                                cx.write_to_clipboard(ClipboardItem::new_string(
-                                    turn.turn.answer.clone(),
-                                ));
-                            }
-                        }
-                    })),
-            );
-            let target = view.clone();
-            body = body.child(
-                dialog::button(
-                    "clear-chat",
-                    tr("Clear chat"),
-                    Kind::Text,
-                    a.saving.is_some(),
-                )
-                .on_click(cx.listener(move |_, _, _, cx| {
-                    target.update(cx, |v, _| {
-                        if v.generation == generation && v.assistant.saving.is_none() {
-                            v.assistant.clear_chat();
-                        }
-                    });
-                    cx.notify();
-                })),
-            );
-        }
-        if a.chat.files_open {
-            body = body.child(
-                dialog::button(
-                    "attach-local",
-                    tr("Choose local files"),
-                    Kind::Regular,
-                    false,
-                )
-                .on_click(cx.listener(|shell, _, _, cx| shell.attach_file(false, cx))),
-            );
-            if view.read(cx).assistant_ssh().is_some() {
-                let owner = view.entity_id();
-                body = body.child(
-                    dialog::button(
-                        "browse-server",
-                        tr("Browse server files"),
-                        Kind::Regular,
-                        a.reading.is_some(),
-                    )
-                    .on_click(cx.listener(move |shell, _, _, cx| {
-                        if shell.active_terminal().is_some_and(|v| {
-                            v.entity_id() == owner && v.read(cx).generation == generation
-                        }) {
-                            shell.browse_server(None, cx);
-                        }
-                    })),
-                );
-                let valid = a.chat.remote_path.starts_with('/')
-                    && !a.chat.remote_path.chars().any(char::is_control);
-                body = body
-                    .child(field_input(
-                        Field::RemotePath,
-                        "Absolute path on server",
-                        &a.chat.remote_path,
-                        cx,
-                    ))
-                    .child(
-                        dialog::button("attach-remote", tr("Read via SFTP"), Kind::Regular, !valid)
-                            .when(valid, |d| {
-                                d.on_click(
-                                    cx.listener(|shell, _, _, cx| shell.attach_file(true, cx)),
-                                )
-                            }),
-                    );
-            }
-        }
-        let mut composer = div()
-            .flex_none()
-            .flex()
-            .flex_col()
-            .gap_1()
-            .text_color(rgb(theme::TEXT));
         let target = view.clone();
-        if !a.chat.attachments.is_empty() {
+        if !streaming && !a.chat.attachments.is_empty() {
             let mut list = div()
                 .id("attached-files")
                 .max_h(px(84.))
@@ -1880,12 +1413,7 @@ impl Shell {
                                 .child(div().truncate().child(file.name.clone())),
                         )
                         .child(
-                            dialog::button(
-                                &format!("remove-{file_id}"),
-                                tr("Remove"),
-                                Kind::Text,
-                                a.request.is_some(),
-                            )
+                            icon_button(&format!("remove-{file_id}"), "chat_close", "Remove")
                             .on_click(cx.listener(
                                 move |_, _, _, cx| {
                                     target.update(cx, |v, _| {
@@ -1906,166 +1434,130 @@ impl Shell {
             }
             composer = composer.child(list);
         }
-        composer = composer.child(
-            dialog::button(
-                "attach-file",
-                tr(if a.reading.is_some() {
-                    "Reading file…"
-                } else if a.chat.files_open {
-                    "Hide file options"
-                } else {
-                    "Attach file"
-                }),
-                Kind::Regular,
-                a.reading.is_some() || a.request.is_some(),
-            )
+        let files_open = a.chat.files_open;
+        let attaching_blocked = a.saving.is_some() || streaming || command.active_id().is_some();
+        let attach = icon_button("attach-file", if a.chat.files_open { "chat_close" } else { "chat_attach" },
+            if a.chat.files_open { "Hide file options" } else { "Attach file" })
+            .when(files_open, |d| d.bg(rgb(theme::INPUT)))
+            .when(attaching_blocked, |d| d.opacity(0.45))
             .on_click(cx.listener(move |_, _, _, cx| {
                 target.update(cx, |v, _| {
                     let a = &mut v.assistant;
-                    if v.generation == generation && a.reading.is_none() && a.request.is_none() {
-                        a.chat.files_open = !a.chat.files_open;
-                        a.chat.scroll.scroll_to_bottom();
+                    if !attaching_blocked && v.generation == generation && a.request.is_none() {
+                        a.chat.files_open = !files_open;
+                        if a.chat.files_open {
+                            a.chat.files_scroll.set_offset(Default::default());
+                        }
+                        a.close_picker();
                     }
                 });
                 cx.notify();
-            })),
-        );
-        composer = composer.child(field_input(
-            Field::Question,
-            "Message (Shift+Enter for a new line)",
-            &a.chat.question,
-            cx,
-        ));
-        body = body.child(
-            dialog::button("assistant-output", tr("Add recent terminal output"), Kind::Regular, false)
+            }));
+        let ready = !a.chat.question.trim().is_empty() && a.reading.is_none()
+            && a.request.is_none() && a.saving.is_none() && command.active_id().is_none();
+        let button = div().flex_none().size(px(34.)).rounded_full().flex().items_center().justify_center();
+        let send = if let Some(request) = a.request.as_ref().filter(|_| streaming) {
+            let id = request.id;
+            let target = view.clone();
+            button.id("stop-message").bg(rgb(theme::TEXT)).surface_feedback(theme::TEXT)
+                .tooltip(|_, cx| cx.new(|_| super::cloud::Tooltip(tr("Cancel request").into())).into())
+                .child(gpui::svg().path(super::assets::icon("stop")).size(px(20.))
+                    .text_color(rgb(theme::BACKGROUND)))
+                .on_click(cx.listener(move |_, _, _, cx| {
+                    target.update(cx, |v, _| {
+                        if v.assistant.request.as_ref().is_some_and(|r| r.id == id) {
+                            v.assistant.finish_request(false);
+                        }
+                    });
+                    cx.notify();
+                }))
+        } else {
+            button.id("send-message")
+                .tooltip(|_, cx| cx.new(|_| super::cloud::Tooltip(tr("Send message").into())).into())
+                .bg(rgb(if ready { theme::ACCENT } else { theme::INPUT }))
+                .child(gpui::svg().path(super::assets::icon("arrow_up")).size(px(20.))
+                    .text_color(rgb(if ready { theme::ON_ACCENT } else { theme::TEXT_MUTED })))
+                .when(ready, |d| d.surface_feedback(theme::ACCENT)
+                    .on_click(cx.listener(|shell, _, _, cx| shell.request_assistant(Request::Message, cx))))
+        };
+        composer = composer
+            .child(field_input(Field::Question, "Message", &a.chat.question, cx))
+            .child(div().flex_none().flex().items_center().gap_2()
+                .child(attach).child(self.assistant_model(a, self.assistant_panel_width(window, cx) < 400., cx)).child(send));
+        if a.chat.files_open && !remote_files && has_terminal {
+            body = body.child(
+                menu_action("assistant-output", "chat_terminal", "Add recent terminal output")
+                    .on_click(cx.listener(|shell, _, window, cx| {
+                        if let Some(view) = shell.assistant_view(cx) {
+                            view.update(cx, |v, _| {
+                                let output = v.output_for_assistant(&v.assistant.token);
+                                if output.is_empty() {
+                                    v.assistant.chat.error = Some(tr("No output").into());
+                                } else {
+                                    v.assistant.chat.draft_scroll.scroll_to_bottom();
+                                    v.assistant.chat.files_open = false;
+                                    v.assistant.chat.question.push_str(&format!("\n{}\n{}", tr("Terminal output:"), output));
+                                    v.assistant.field = Field::Question;
+                                    window.focus(&shell.panel_focus);
+                                }
+                            });
+                            cx.notify();
+                        }
+                    })),
+            );
+            body = body.child(
+                menu_action("assistant-selection", "code", "Add terminal selection")
                 .on_click(cx.listener(|shell, _, window, cx| {
-                    if let Some(view) = shell.active_terminal() {
+                    if let Some(view) = shell.assistant_view(cx) {
                         view.update(cx, |v, _| {
-                            let output = v.output_for_assistant(&v.assistant.token);
-                            if output.is_empty() {
-                                v.assistant.chat.error = Some(tr("No output").into());
-                            } else {
+                            if let Some(text) = v.selected_for_assistant() {
+                                if !v.assistant.chat.question.is_empty() {
+                                    v.assistant.chat.question.push('\n');
+                                }
+                                let selection = termian_native::assistant::masked_question(
+                                    &text,
+                                    &v.assistant.token,
+                                );
                                 v.assistant.chat.draft_scroll.scroll_to_bottom();
-                                v.assistant.chat.question.push_str(&format!("\n{}\n{}", tr("Terminal output:"), output));
+                                v.assistant.chat.files_open = false;
+                                v.assistant.chat.question.push_str(&selection);
                                 v.assistant.field = Field::Question;
                                 window.focus(&shell.panel_focus);
+                            } else {
+                                v.assistant.chat.error = Some(tr("Select terminal text first").into());
                             }
                         });
                         cx.notify();
                     }
                 })),
-        );
-        body = body.child(
-            dialog::button(
-                "assistant-selection",
-                tr("Add terminal selection"),
-                Kind::Regular,
-                false,
-            )
-            .on_click(cx.listener(|shell, _, window, cx| {
-                if let Some(view) = shell.active_terminal() {
-                    view.update(cx, |v, _| {
-                        if let Some(text) = v.selected_for_assistant() {
-                            if !v.assistant.chat.question.is_empty() {
-                                v.assistant.chat.question.push('\n');
-                            }
-                            let selection = termian_native::assistant::masked_question(
-                                &text,
-                                &v.assistant.token,
-                            );
-                            v.assistant.chat.draft_scroll.scroll_to_bottom();
-                            v.assistant.chat.question.push_str(&selection);
-                            v.assistant.field = Field::Question;
-                            window.focus(&shell.panel_focus);
-                        } else {
-                            v.assistant.chat.error = Some(tr("Select terminal text first").into());
-                        }
-                    });
-                    cx.notify();
-                }
-            })),
-        );
-        if !a.chat.question.is_empty() || !a.chat.attachments.is_empty() {
-            let target = view.clone();
-            body = body.child(
-                dialog::button(
-                    "assistant-preview",
-                    tr(if a.chat.preview {
-                        "Hide message preview"
-                    } else {
-                        "Preview masked message"
-                    }),
-                    Kind::Regular,
-                    false,
-                )
-                .on_click(cx.listener(move |_, _, _, cx| {
-                    target.update(cx, |v, _| {
-                        if v.generation == generation && v.assistant.enabled {
-                            v.assistant.chat.preview = !v.assistant.chat.preview;
-                            if v.assistant.chat.preview {
-                                v.assistant.chat.scroll.scroll_to_bottom();
-                            }
-                        }
-                    });
-                    cx.notify();
-                })),
-            );
-            if a.chat.preview {
-                body = body.child(
-                    div()
-                        .flex_none()
-                        .child(masked_question(&a.message(), &a.token)),
-                );
-            }
-        }
-        if a.chat.files_open {
-            if let Some(folder) = &a.chat.folder {
-                body = body.child(folder.render(chrome, cx));
-            }
-        }
-        let enabled = a.saving.is_none()
-            && a.reading.is_none()
-            && a.request.is_none()
-            && !a.base.trim().is_empty()
-            && (!a.provider.subscription() || a.account.is_some())
-            && !a.model.trim().is_empty()
-            && !a.chat.question.trim().is_empty();
-        composer = composer.child(
-            dialog::button(
-                "ask-model",
-                tr(if a.request.is_some() {
-                    "Waiting for server…"
-                } else {
-                    "Send message"
-                }),
-                Kind::Accent,
-                !enabled,
-            )
-            .when(enabled, |d| {
-                d.on_click(
-                    cx.listener(|shell, _, _, cx| shell.request_assistant(Request::Message, cx)),
-                )
-            }),
-        );
-        if let Some(error) = &a.chat.error {
-            composer = composer.child(
-                div()
-                    .max_h(px(64.))
-                    .id("chat-error")
-                    .overflow_y_scroll()
-                    .text_color(rgb(theme::ERROR))
-                    .child(error.clone()),
             );
         }
-        div()
-            .flex_1()
-            .min_h_0()
-            .flex()
-            .flex_col()
-            .gap_2()
-            .child(header)
-            .child(body)
-            .child(controls)
+        let mut history = div().relative().flex_1().min_h_0().flex().flex_col()
+            .child(self.transcript(&view, chrome, streaming, cx));
+        if files_open {
+            if !remote_files {
+                body = body.child(self.chat_context(&view, cx));
+            }
+            history = history.child(div().absolute().inset_0().flex().flex_col().justify_end()
+                .child(div().id("dismiss-attachments").flex_1().occlude()
+                    .on_mouse_down(gpui::MouseButton::Left, cx.listener(|shell, _, window, cx| {
+                        shell.assistant_back(window, cx);
+                        cx.stop_propagation();
+                    })))
+                .child(body));
+        }
+        if a.picker.is_some() {
+            history = history.child(self.picker_layer(&view, window, cx));
+        }
+        let mut panel = div().flex_1().min_h_0().flex().flex_col().gap_2().child(history);
+        if let Some(error) = a.settings_error.as_ref().or(a.chat.error.as_ref()).filter(|_| a.picker.is_none()) {
+            panel = panel.child(div().id("chat-error").max_h(px(64.)).overflow_y_scroll()
+                .text_color(rgb(theme::ERROR)).child(error.clone()));
+        }
+        if a.reading.is_some() {
+            panel = panel.child(div().text_sm().text_color(rgb(theme::TEXT_MUTED)).child(tr("Loading…")));
+        }
+        panel.when(a.request.is_some() && !streaming && a.picker.is_none() || !matches!(command, CommandState::Idle), |d| d.child(controls))
             .child(composer)
     }
 }

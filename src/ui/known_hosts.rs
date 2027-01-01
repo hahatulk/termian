@@ -10,7 +10,7 @@ use termian_native::theme;
 
 use super::dialog::{self, Kind};
 use super::host_editor::{menu_panel, menu_row};
-use super::hosts::{card, section_title, tile, tool_button};
+use super::hosts::{card, flag_tile, section_title, tile, tool_button};
 use super::sections::{empty_state, page};
 use crate::Shell;
 
@@ -41,13 +41,14 @@ impl Shell {
             let file = self.listed("knownHosts", &file, |(_, e)| e.hostnames.as_str(), |(id, _)| *id);
             let legacy = self.listed("knownHosts", legacy, |e| e.host.as_str(), |e| e.id);
             let mut cards = Vec::new();
+            let known_tile = |names: &str| flag_tile(tile("known_hosts", theme::TILE_BLUE), self.countries.known_host(names), 40.);
             for (i, entry) in file.into_iter().map(|(id, e)| (*id, e)) {
                 let item = Item::File(entry.clone());
                 let listener = cx.listener(move |shell, event: &MouseDownEvent, _, cx| {
                     shell.known_menu = Some(KnownMenu { item: item.clone(), position: event.position, confirm_remove: false });
                     cx.notify();
                 });
-                cards.push(card(format!("known-file-{i}").into(), tile("known_hosts", theme::TILE_BLUE), entry.hostnames.clone(), entry.key_type.clone()).on_mouse_down(MouseButton::Right, listener));
+                cards.push(card(format!("known-file-{i}").into(), known_tile(&entry.hostnames), entry.hostnames.clone(), entry.key_type.clone()).on_mouse_down(MouseButton::Right, listener));
             }
             for entry in legacy {
                 let item = Item::Legacy(entry.id);
@@ -55,7 +56,7 @@ impl Shell {
                     shell.known_menu = Some(KnownMenu { item: item.clone(), position: event.position, confirm_remove: false });
                     cx.notify();
                 });
-                cards.push(card(format!("known-{}", entry.id).into(), tile("known_hosts", theme::TILE_BLUE), entry.host.clone(), String::new()).on_mouse_down(MouseButton::Right, listener));
+                cards.push(card(format!("known-{}", entry.id).into(), known_tile(&entry.host), entry.host.clone(), String::new()).on_mouse_down(MouseButton::Right, listener));
             }
             div().child(section_title(tr("Known Hosts"))).child(self.cards("knownHosts").children(cards))
         };

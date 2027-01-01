@@ -3,8 +3,9 @@ use std::fmt::Debug;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::ops::Range;
 
+use crate::ui::appearance::rgb;
 use gpui::{
-    anchored, canvas, deferred, div, fill, point, prelude::*, px, rgb, rgba, size, App, Bounds,
+    anchored, canvas, deferred, div, fill, point, prelude::*, px, rgba, size, App, Bounds,
     ClipboardItem, ContentMask, Context, Div, EntityId, Global, Keystroke, Modifiers, MouseButton,
     Pixels, Point, SharedString, Stateful, TextRun, Window,
 };
@@ -500,18 +501,6 @@ pub fn text<T: 'static>(
             .flex_none()
             .bg(rgb(theme::TEXT))
     };
-    if value.is_empty() {
-        return div()
-            .min_w_0()
-            .flex()
-            .items_center()
-            .when(focused, |d| d.child(caret()))
-            .child(
-                div()
-                    .text_color(rgb(theme::TEXT_MUTED))
-                    .child(placeholder.to_owned()),
-            );
-    }
     let mut at = 0;
     let mut column = div()
         .min_w_0()
@@ -521,7 +510,11 @@ pub fn text<T: 'static>(
     for line in value.split('\n') {
         let end = at + line.len();
         let mut row = div().flex_none().min_h(px(16.)).flex().items_center().flex_wrap();
-        if focused && range.is_empty() && (at..=end).contains(&cursor) {
+        if value.is_empty() {
+            row = row.relative().text_color(rgb(theme::TEXT_MUTED))
+                .when(focused, |d| d.child(caret().absolute().left(px(-3.))))
+                .child(placeholder.to_owned());
+        } else if focused && range.is_empty() && (at..=end).contains(&cursor) {
             row = row
                 .child(show(&value[at..cursor]))
                 .child(caret())

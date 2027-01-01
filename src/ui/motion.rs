@@ -2,7 +2,7 @@ use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
 use gpui::{
-    div, prelude::*, px, rgb, rgba, Animation, AnimationExt, AnyElement, ElementId, Window,
+    div, prelude::*, px, rgba, Animation, AnimationExt, AnyElement, ElementId, Window,
 };
 
 #[cfg(target_os = "macos")]
@@ -36,7 +36,7 @@ fn system_animations() -> bool {
 
 pub fn enabled() -> bool {
     static ENABLED: OnceLock<bool> = OnceLock::new();
-    *ENABLED.get_or_init(system_animations)
+    !super::appearance::reduce_motion() && *ENABLED.get_or_init(system_animations)
 }
 
 fn ease(t: f32) -> f32 {
@@ -93,24 +93,6 @@ pub fn slide_in(
 
 pub fn toast(panel: impl Styled + IntoElement + 'static) -> AnyElement {
     enter(panel, "toast-enter", 285, |d, t| d.opacity(t))
-}
-
-pub fn sidebar_marker(color: u32) -> AnyElement {
-    div()
-        .absolute()
-        .left_0()
-        .top_1()
-        .bottom_1()
-        .w(px(2.))
-        .flex()
-        .items_center()
-        .child(enter(
-            div().rounded_full().bg(rgb(color)).w_full(),
-            "selection-enter",
-            240,
-            |d, t| d.h(gpui::relative(0.2 + 0.8 * t)),
-        ))
-        .into_any_element()
 }
 
 pub struct Tween {

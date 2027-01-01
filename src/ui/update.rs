@@ -4,7 +4,8 @@
 //! sessions are never cut off by an update.
 
 use termian_native::{language::text as tr, theme};
-use gpui::{div, prelude::*, px, rgb, Context, Div, FontWeight, Stateful, Task};
+use crate::ui::appearance::rgb;
+use gpui::{div, prelude::*, px, Context, Div, FontWeight, Stateful, Task};
 use std::time::Duration;
 use termian_native::updater::{self, Channel, Mode, Package, Schedule, State, Status};
 
@@ -195,7 +196,7 @@ impl Shell {
                 .py(px(14.))
                 .border_1()
                 .border_color(rgb(theme::INPUT))
-                .rounded(px(10.))
+                .rounded(px(20.))
                 .bg(rgb(theme::SURFACE))
                 .shadow_lg()
                 .text_color(rgb(theme::TEXT))

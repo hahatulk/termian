@@ -6,8 +6,9 @@
 use termian_native::language::text as tr;
 use std::collections::VecDeque;
 
+use crate::ui::appearance::rgb;
 use gpui::{
-    div, prelude::*, px, rgb, svg, AnyElement, App, Context, Div, ExternalPaths, FontWeight, KeyDownEvent, MouseButton, PathPromptOptions,
+    div, prelude::*, px, svg, AnyElement, App, Context, Div, ExternalPaths, FontWeight, KeyDownEvent, MouseButton, PathPromptOptions,
     Pixels, Point, Render, SharedString, Stateful, Window,
 };
 use std::path::{Path, PathBuf};
@@ -15,7 +16,7 @@ use std::time::Duration;
 use uuid::Uuid;
 
 use termian_native::edits::{open_path, Associations, EditId, Edited, Edits};
-use termian_native::files::{delete_title, format_size, format_time, join, list_local, name_error, parent, Entry, PERMISSION_BITS};
+use termian_native::files::{delete_title, format_size, format_time, join, list_local, name_error, Entry, PERMISSION_BITS};
 use termian_native::remote_fs::{self, Operation, TransferId};
 use termian_native::sftp_queue::{Endpoint, Queue, QueuedCopy};
 use termian_native::store::Store;
@@ -48,6 +49,7 @@ pub struct Menu {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Action {
+    Direct, Copy, Cut, Paste, NewFile, Link,
     Open,
     OpenWith,
     CodeEditor,
@@ -63,6 +65,9 @@ enum Action {
 }
 
 pub enum Dialog {
+    Create{side:Side,link:Option<String>,input:String},
+    Secrets(Vec<(Vec<Item>,Side,String,String)>),
+    Direct(Side,Vec<Entry>),
     Rename { side: Side, from: String, input: String },
     NewFolder { side: Side, input: String },
     Delete { side: Side, items: Vec<Entry> },
@@ -111,10 +116,6 @@ pub struct TransferRow {
 /// What happens when a transfer ends, besides refreshing the destination.
 enum After {
     Nothing,
-    /// A remote file downloaded for Open: start the app.
-    Open { edit: EditId, app: Option<PathBuf> },
-    /// An edited copy went back to the server.
-    Uploaded(EditId),
     /// Host-to-host, first half: downloaded into `temp`; now upload it to `to`.
     Relay { to: Side, temp: tempfile::TempDir, destination_dir: String, planned: Planned },
     /// Host-to-host, second half: the temporary copy can go.
@@ -137,7 +138,7 @@ impl Render for DragPreview {
             .font_family(theme::UI_FONT)
             .px_3()
             .py_1()
-            .rounded_md()
+            .rounded(px(12.))
             .bg(rgb(theme::ACCENT))
             .text_sm()
             .text_color(rgb(theme::ON_ACCENT))
@@ -176,6 +177,11 @@ fn relay_dir() -> Result<tempfile::TempDir, String> {
 
 impl SftpState {
     pub fn forget_side(&mut self, side: Side) {
+        for id in self.actions.edit_sides.iter().filter_map(|(&k, &v)| (v == side).then_some(k)).collect::<Vec<_>>() {
+            self.actions.edits.discard(id);
+            self.actions.edit_sides.remove(&id);
+        }
+        if self.actions.clipboard.as_ref().is_some_and(|c|c.0==side){self.actions.clipboard=None;}
         let abandoned: Vec<_> = self.actions.transfers.iter().filter(|row| matches!(&row.after, After::Relay { to, .. } if *to == side))
             .map(|row| (row.conn, row.id)).collect();
         for (conn, id) in abandoned {
@@ -270,21 +276,6 @@ impl SftpState {
                 }
                 match after {
                     After::Nothing => {}
-                    After::Open { edit, app } if finished => {
-                        self.actions.edits.downloaded(edit);
-                        let app = app.or_else(|| self.actions.edits.get(edit).and_then(|f| self.actions.associations.app_for(&f.name()).map(PathBuf::from)));
-                        if let Some(file) = self.actions.edits.get(edit) {
-                            if let Err(error) = open_path(&file.local_path, app.as_deref()) {
-                                self.actions.dialog = Some(Dialog::Error(error));
-                            }
-                        }
-                    }
-                    After::Open { edit, .. } => self.actions.edits.discard(edit),
-                    After::Uploaded(edit) => {
-                        if finished {
-                            self.actions.edits.uploaded(edit);
-                        }
-                    }
                     After::Relay { to, temp, destination_dir, planned } if finished => {
                         // The copy is here: send it on to the other host.
                         let source = Planned { item: Item { name: planned.target.clone(), is_dir: planned.item.is_dir }, ..planned };
@@ -344,11 +335,14 @@ impl SftpState {
 
 /// State of the actions; part of `SftpState`.
 pub struct Actions {
+    publishing: std::collections::HashSet<EditId>,
+    clipboard: Option<(Side, String, Vec<Entry>, bool)>,
+    pub(super) message: String,
     pub menu: Option<Menu>,
     pub dialog: Option<Dialog>,
     pub resolving: VecDeque<Resolving>,
     pub transfers: Vec<TransferRow>,
-    queue: Option<Queue>,
+    pub(super) queue: Option<Queue>,
     queue_error: Option<String>,
     /// Counter for [`RemoteFs::names`] requests.
     next_request: u64,
@@ -373,6 +367,9 @@ impl Actions {
             menu: None,
             dialog: None,
             resolving: VecDeque::new(),
+            clipboard: None,
+            message: String::new(),
+            publishing: Default::default(),
             transfers: Vec::new(),
             queue,
             queue_error,
@@ -447,11 +444,28 @@ impl Shell {
         if self.sftp.is_host(side) {
             items.push((Action::Close, tr("Close"), true, false));
         }
+        items.push((Action::NewFile, tr("New file"), false, false));
+        if self.sftp.is_host(side) {
+            items.extend([
+                (Action::Copy, tr("Copy"), false, selected == 0),
+                (Action::Cut, tr("Cut"), false, selected == 0),
+                (Action::Paste, tr("Paste"), false, !self.sftp.actions.clipboard.as_ref().is_some_and(|c| c.0 == side)),
+                (Action::Link, tr("Create symbolic link"), false, selected != 1),
+            ]);
+            if self.sftp.remote(other(side)).is_some() {
+                items.push((
+                    Action::Direct,
+                    tr("Direct SSH copy"),
+                    false,
+                    !can_copy || panel.selected_entries().iter().any(|e| e.is_dir || e.is_link),
+                ));
+            }
+        }
         if kind == MenuKind::Context {
             items.retain(|(action, ..)| {
                 matches!(
                     action,
-                    Action::Open
+                    Action::Open|Action::Direct|Action::Cut|Action::Copy|Action::Paste|Action::Link|Action::NewFile
                         | Action::OpenWith
                         | Action::CodeEditor
                         | Action::CopyToTarget
@@ -471,11 +485,58 @@ impl Shell {
         cx.notify();
     }
 
+    fn transfer_state(&mut self, id: termian_native::tabs::TabId) -> Option<&mut SftpState> {
+        if self.sftp_id == id {
+            Some(&mut self.sftp)
+        } else {
+            self.transfer_tabs.get_mut(&id)
+        }
+    }
+    fn run_file_task(&mut self,side:Side,task:remote_fs::explorer::Action,cx:&mut Context<Self>){
+        use remote_fs::explorer::Event;
+        use futures::StreamExt;
+        let Some(remote)=self.sftp.remote(side)else{return};
+        let mut events=remote.connection.explore(task,std::env::temp_dir());
+        let owner=self.sftp_id;
+        cx.spawn(async move|this,cx|{
+            let mut controls=None;
+            while let Some(event)=events.next().await{
+                let message=match event{
+                    Event::Progress(s)=>s,
+                    Event::Control(c)=>{controls=Some(c);continue}
+                    Event::Conflict(file,answer)=>{let _=answer.send(false);format!("{}: {file}",tr("File already exists"))}
+                    Event::Retry(error)=>{if let Some(c)=&controls{let _=c.unbounded_send(Control::Cancel);}error}
+                    Event::Done(result)=>result.err().unwrap_or_else(||tr("Done").to_owned()),
+                    _=>continue
+                };
+
+                let _=this.update(cx,|sh,cx|if let Some(s)=sh.transfer_state(owner){s.actions.message=message;cx.notify()});
+            }
+            let _=this.update(cx,|sh,cx|if let Some(s)=sh.transfer_state(owner){s.reload(side);cx.notify()});
+        }).detach()
+    }
     fn run_action(&mut self, side: Side, action: Action, window: &mut Window, cx: &mut Context<Self>) {
         self.sftp.actions.menu = None;
         let Some(panel) = self.sftp.panel_mut(side) else { return };
         let (selected, first, show_hidden) = (panel.selected_entries(), panel.selected.first().cloned(), panel.show_hidden);
         match action {
+            Action::Direct=>self.open_dialog(Dialog::Direct(side,selected),window),
+            Action::Copy|Action::Cut=>self.sftp.actions.clipboard=Some((side,panel.path.clone(),selected,action==Action::Cut)),
+            Action::Paste=>{
+                let dest=panel.path.clone();
+                let Some((source,dir,entries,move_items))=self.sftp.actions.clipboard.clone()else{return};
+                if source!=side{return}
+                use remote_fs::explorer::{Action as Task,job};
+                let task=if move_items{
+                    self.sftp.actions.clipboard=None;
+                    Task::Change(entries.iter().map(|e|Operation::Rename{from:join(&dir,&e.name),to:join(&dest,&e.name)}).collect())
+                }else{Task::Copy(entries.into_iter().map(|e|job(Direction::Download,dir.clone(),dest.clone(),e.name,e.is_dir)).collect())};
+                self.run_file_task(side,task,cx);
+            }
+            Action::NewFile | Action::Link => {
+                let link = first.filter(|_| action == Action::Link).map(|name| join(&panel.path, &name));
+                self.open_dialog(Dialog::Create { side, link, input: String::new() }, window)
+            }
             Action::Open => {
                 if let Some(entry) = selected.into_iter().next() {
                     self.open_entry(side, &entry, None, window, cx);
@@ -557,27 +618,35 @@ impl Shell {
                 }
             }
             true => {
-                let file = match self.sftp.actions.edits.prepare(&join(&dir, &entry.name)) {
-                    Ok(file) => file.clone(),
+                let Some(remote) = self.sftp.remote(side) else { return };
+                let Some(endpoint) = remote.endpoint.as_ref() else { return };
+                let base = self.store.path().with_file_name("file-drafts").join(self.vaults.selected().to_string());
+                let draft = match termian_native::draft::Draft::new(&base, &endpoint.address(), &join(&dir, &entry.name)) {
+                    Ok(d) => d,
                     Err(error) => return self.open_dialog(Dialog::Error(error), window),
                 };
-                self.sftp.actions.edit_sides.insert(file.id, side);
-                let Some(remote) = self.sftp.remote_mut(side) else { return };
-                let item = Item { name: entry.name.clone(), is_dir: false };
-                let planned = Planned { target: entry.name.clone(), item, destination: Destination::Create };
-                let job = Job { direction: Direction::Download, source_dir: dir, destination_dir: file.local_dir(), planned };
-                let id = remote.connection.transfer(job);
-                self.sftp.actions.transfers.push(TransferRow {
-                    id,
-                    conn: side,
-                    label: entry.name.clone(),
-                    is_dir: false,
-                    direction: Direction::Download,
-                    progress: Progress::default(),
-                    failure: None,
-                    saved: None,
-                    after: After::Open { edit: file.id, app },
-                });
+                let result=draft.sync(&remote.connection.channels(),false);
+                let owner=self.sftp_id;
+                let endpoint=endpoint.clone();
+                cx.spawn(async move|this,cx|{
+                    let reply=result.await.unwrap_or_else(|_|Err("SFTP connection closed".into()));
+                    let _=this.update(cx,|sh,cx|{
+                        let Some(state)=sh.transfer_state(owner)else{return};
+                        if state.remote(side).and_then(|r|r.endpoint.as_ref())!=Some(&endpoint){return}
+                        match reply.and_then(|_|open_path(&draft.path,app.as_deref())){
+                            Err(e)=>state.actions.dialog=Some(Dialog::Error(e)),
+                            Ok(())=>{
+                                let id=state.actions.edits.track(draft);
+                                state.actions.edit_sides.insert(id,side);
+                            }
+                        }
+                        let previous = sh.sftp_id;
+                        sh.select_sftp(owner);
+                        sh.watch_edits(cx);
+                        sh.select_sftp(previous);
+                        cx.notify();
+                    });
+                }).detach();
                 self.watch_edits(cx);
             }
         }
@@ -585,6 +654,7 @@ impl Shell {
 
     /// Open with…: asks for an app, remembers it for the extension, then opens.
     fn open_entry_with(&mut self, side: Side, entry: Entry, window: &mut Window, cx: &mut Context<Self>) {
+        let owner = self.sftp_id;
         let answer = cx.prompt_for_paths(PathPromptOptions {
             files: true,
             directories: false,
@@ -595,6 +665,7 @@ impl Shell {
             let Ok(Ok(Some(paths))) = answer.await else { return };
             let Some(app) = paths.into_iter().next() else { return };
             let _ = this.update_in(cx, |shell, window, cx| {
+                if shell.sftp_id!=owner{return}
                 if let Err(error) = shell.sftp.actions.associations.remember(&entry.name, app.clone()) {
                     shell.open_dialog(Dialog::Error(error), window);
                 }
@@ -611,17 +682,19 @@ impl Shell {
             return;
         }
         self.sftp.actions.watching = true;
+        let owner = self.sftp_id;
         cx.spawn(async move |this, cx| loop {
             cx.background_executor().timer(Duration::from_secs(1)).await;
             let running = this.update(cx, |shell, cx| {
-                let edits = &mut shell.sftp.actions.edits;
+                let Some(state)=(if shell.sftp_id==owner{Some(&mut shell.sftp)}else{shell.transfer_tabs.get_mut(&owner)}) else{return false};
+                let edits = &mut state.actions.edits;
                 if edits.poll() {
                     cx.notify();
                 }
-                if edits.is_empty() && shell.sftp.actions.transfers.is_empty() {
-                    shell.sftp.actions.watching = false;
+                if edits.is_empty() && state.actions.transfers.is_empty() {
+                    state.actions.watching = false;
                 }
-                shell.sftp.actions.watching
+                state.actions.watching
             });
             if !matches!(running, Ok(true)) {
                 break;
@@ -631,31 +704,24 @@ impl Shell {
     }
 
     /// UPLOAD: sends a saved copy back over the remote file.
-    fn upload_edit(&mut self, edit: EditId) {
-        let side = self.sftp.actions.edit_sides.get(&edit).copied().unwrap_or(Side::Right);
-        let Some(file) = self.sftp.actions.edits.get(edit).cloned() else { return };
-        let Some(remote) = self.sftp.remote_mut(side) else { return };
-        let Some(destination_dir) = parent(&file.remote_path) else { return };
-        let name = file.name();
-        let item = Item { name: name.clone(), is_dir: false };
-        let job = Job {
-            direction: Direction::Upload,
-            source_dir: file.local_dir(),
-            destination_dir,
-            planned: Planned { target: name.clone(), item, destination: Destination::Replace },
-        };
-        let id = remote.connection.transfer(job);
-        self.sftp.actions.transfers.push(TransferRow {
-            id,
-            conn: side,
-            label: name,
-            is_dir: false,
-            direction: Direction::Upload,
-            progress: Progress::default(),
-            failure: None,
-            saved: None,
-            after: After::Uploaded(edit),
-        });
+    fn upload_edit(&mut self,edit:EditId,cx:&mut Context<Self>){
+        let Some(side)=self.sftp.actions.edit_sides.get(&edit).copied()else{return};
+        let Some(draft)=self.sftp.actions.edits.get(edit).and_then(|f|f.draft.clone())else{return};
+        let Some(channels)=self.sftp.remote(side).map(|r|r.connection.channels())else{return};
+        if !self.sftp.actions.publishing.insert(edit){return}
+        let result=draft.sync(&channels,true);
+        let owner=self.sftp_id;
+        cx.spawn(async move|this,cx|{
+            let reply=result.await.unwrap_or_else(|_|Err("SFTP connection closed".into()));
+            let _=this.update(cx,|sh,cx|if let Some(state)=sh.transfer_state(owner){
+                state.actions.publishing.remove(&edit);
+                match reply{Ok(())=>{
+                    if !draft.changed(){state.actions.edits.uploaded(edit);}
+                    state.reload(side);
+                },Err(e)=>state.actions.dialog=Some(Dialog::Error(e))}
+                cx.notify()
+            });
+        }).detach();
     }
 
     fn open_dialog(&mut self, dialog: Dialog, window: &mut Window) {
@@ -672,13 +738,15 @@ impl Shell {
                 }
             }
             false => {
+                let owner = self.sftp_id;
                 let task = cx.background_spawn(async move { remote_fs::operate_locally(operations) });
                 cx.spawn(async move |this, cx| {
                     let result = task.await;
                     let _ = this.update(cx, |shell, cx| {
-                        shell.sftp.reload(side);
+                        let Some(state)=(if shell.sftp_id==owner{Some(&mut shell.sftp)}else{shell.transfer_tabs.get_mut(&owner)}) else{return};
+                        state.reload(side);
                         if let Err(error) = result {
-                            shell.sftp.actions.dialog = Some(Dialog::Error(error));
+                            state.actions.dialog = Some(Dialog::Error(error));
                         }
                         cx.notify();
                     });
@@ -691,6 +759,43 @@ impl Shell {
     fn confirm_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(dialog) = self.sftp.actions.dialog.take() else { return };
         match dialog {
+            Dialog::Secrets(jobs)=>for (items,conn,source_dir,destination_dir) in jobs{
+                self.queue_checked(items,conn,Direction::Upload,None,source_dir,destination_dir,window,cx);
+            },
+            Dialog::Create{side,link,input}=>{
+                let Some(panel)=self.sftp.panel(side)else{return};
+                if name_error(&input,&panel.names(),None).is_some(){self.sftp.actions.dialog=Some(Dialog::Create{side,link,input});return}
+                let path=join(&panel.path,&input);
+                if self.sftp.is_host(side){
+                    use remote_fs::explorer::Action as Task;
+                    self.run_file_task(
+                        side,
+                        match link {
+                            Some(from) => Task::Symlink(from, path),
+                            None => Task::Create(path),
+                        },
+                        cx,
+                    )
+                } else if let Err(e) = std::fs::File::create_new(path) {
+                    self.open_dialog(Dialog::Error(e.to_string()), window)
+                } else {
+                    self.sftp.reload(side)
+                }
+            }
+            Dialog::Direct(side,entries)=>{
+                let Some(endpoint)=self.sftp.remote(other(side)).and_then(|r|r.endpoint.clone())else{return};
+                let (Some(from),Some(to),Some(remote))=(self.panel_dir(side),self.panel_dir(other(side)),self.sftp.remote(side))else{return};
+                let paths=entries.into_iter().map(|e|(join(&from,&e.name),join(&to,&e.name))).collect();
+                let result=remote.connection.channels().direct(endpoint,paths);
+                let owner=self.sftp_id;
+                self.sftp.actions.message=tr("Direct SSH copy").into();
+                cx.spawn(async move|this,cx|{
+                    let message=match result.await{Ok(Ok(n))=>format!("SHA-256 verified: {n}"),Ok(Err(e))=>e,Err(_)=>tr("Connection closed").to_owned()};
+                    let _=this.update(cx,|sh,cx|{
+                        if let Some(state)=sh.transfer_state(owner){state.actions.message=message;state.reload(other(side));cx.notify()}
+                    });
+                }).detach();
+            }
             Dialog::Rename { side, from, input } => {
                 let (Some(dir), Some(panel)) = (self.panel_dir(side), self.sftp.panel(side)) else { return };
                 if name_error(&input, &panel.names(), Some(&from)).is_some() {
@@ -757,7 +862,7 @@ impl Shell {
             return;
         }
         let input = match &mut self.sftp.actions.dialog {
-            Some(Dialog::Rename { input, .. } | Dialog::NewFolder { input, .. }) => Some(input),
+            Some(Dialog::Rename { input, .. } | Dialog::NewFolder { input, .. } | Dialog::Create { input, .. }) => Some(input),
             _ => None,
         };
         match text_input::edit("dialog-input", input, &event.keystroke, Mode::Line, cx) {
@@ -791,6 +896,14 @@ impl Shell {
     /// destination folder as it is now, not as it was last listed.
     #[allow(clippy::too_many_arguments)]
     fn queue_copy(&mut self, items: Vec<Item>, conn: Side, direction: Direction, relay_to: Option<Side>, source_dir: String, destination_dir: String, window: &mut Window, cx: &mut Context<Self>) {
+        if direction==Direction::Upload && items.iter().any(|i|i.is_dir||termian_native::files::sensitive(&i.name)){
+            let record=(items,conn,source_dir,destination_dir);
+            if let Some(Dialog::Secrets(batch))=&mut self.sftp.actions.dialog{batch.push(record)}else{self.open_dialog(Dialog::Secrets(vec![record]),window)}
+            return;
+        }
+        self.queue_checked(items, conn, direction, relay_to, source_dir, destination_dir, window, cx)
+    }
+    fn queue_checked(&mut self, items: Vec<Item>, conn: Side, direction: Direction, relay_to: Option<Side>, source_dir: String, destination_dir: String, window: &mut Window, cx: &mut Context<Self>) {
         let mut copy = Resolving { resolver: None, items, waiting: None, direction, conn, relay_to, source_dir, destination_dir, question: None, apply_all: false };
         // The side the files land on: the host uploaded to, the relay's host, or the disk.
         let destination = relay_to.unwrap_or(if direction == Direction::Upload { conn } else { conn.other() });
@@ -1003,7 +1116,7 @@ impl Shell {
             .flex()
             .items_center()
             .gap_1()
-            .rounded_md()
+            .rounded(px(12.))
             .text_sm()
             .text_color(rgb(if open { theme::ACCENT } else { theme::TEXT }))
             .icon_feedback()
@@ -1073,13 +1186,13 @@ impl Shell {
                 }))
                 .child(super::motion::popover(
                     div()
-                        .id("menu")
+                        .id("menu").max_h(viewport.height-px(16.)).overflow_y_scroll()
                         .absolute()
                         .left(left)
                         .top(top)
                         .w(px(MENU_WIDTH))
                         .p_1()
-                        .rounded_md()
+                        .rounded(px(12.))
                         .bg(rgb(theme::SURFACE))
                         .border_1()
                         .border_color(rgb(theme::SURFACE_ACTIVE))
@@ -1101,6 +1214,38 @@ impl Shell {
         };
         let focused = self.sftp_dialog_focus.is_focused(window);
         match dialog {
+            Dialog::Secrets(jobs) => dialog::card(
+                tr("The upload may include private keys or secrets."),
+                true,
+                close,
+                dialog::text(&jobs.iter().flat_map(|(items, ..)| items.iter().map(|i| i.name.clone())).collect::<Vec<_>>().join(", ")),
+                vec![confirm("confirm-keys", tr("Upload"), Kind::Error, false).into_any_element()],
+            ),
+            Dialog::Direct(side, entries) => {
+                let dest = self.sftp.remote(other(*side)).and_then(|r| r.endpoint.as_ref()).map(Endpoint::address).unwrap_or_default();
+                dialog::card(
+                    tr("Direct SSH copy"),
+                    false,
+                    close,
+                    dialog::text(&format!(
+                        "{} → {dest}\n{}",
+                        entries.iter().map(|e| e.name.clone()).collect::<Vec<_>>().join(", "),
+                        tr("Requires SSH key access from the source. Copy stops if the destination exists.")
+                    )),
+                    vec![confirm("go-direct", tr("Copy"), Kind::Accent, false).into_any_element()],
+                )
+            }
+            Dialog::Create { side, link, input } => {
+                let names = self.sftp.panel(*side).map(|p| p.names()).unwrap_or_default();
+                let error = name_error(input, &names, None);
+                dialog::card(
+                    tr(if link.is_some() { "Create symbolic link" } else { "New file" }),
+                    false,
+                    close,
+                    dialog::field(tr("Name"), input, error, &self.sftp_dialog_focus, focused, cx),
+                    vec![confirm("confirm-file", tr("Create"), Kind::Accent, error.is_some()).into_any_element()],
+                )
+            }
             Dialog::Rename { side, from, input } => {
                 let taken = self.sftp.panel(*side).map(|p| p.names()).unwrap_or_default();
                 let error = name_error(input, &taken, Some(from));
@@ -1203,7 +1348,7 @@ impl Shell {
                 .child(text.to_owned())
         };
         let column = || div().w(gpui::relative(0.22)).flex().justify_end();
-        let mut grid = div().mb(px(20.)).flex().flex_col().child(
+        let mut grid = div().mb(px(12.)).flex().flex_col().child(
             row()
                 .pt_0()
                 .child(name(tr("File Access"), true))
@@ -1226,7 +1371,7 @@ impl Shell {
             .child(row().pt_0().font_weight(FontWeight::BOLD).child(tr("Ownership")))
             .child(row().justify_between().text_color(rgb(theme::TEXT_MUTED)).child(tr("User")).child(user))
             .child(row().justify_between().text_color(rgb(theme::TEXT_MUTED)).child(tr("Group")).child(group));
-        let body = div().flex().flex_col().child(div().mb(px(20.)).child(path)).child(grid).child(ownership);
+        let body = div().flex().flex_col().child(div().mb(px(12.)).child(path)).child(grid).child(ownership);
         dialog::card(tr("Edit permissions"), false, close, body, vec![
             dialog::button("dialog-confirm", tr("Save"), Kind::Accent, false)
                 .on_click(cx.listener(|shell, _, window, cx| shell.confirm_dialog(window, cx)))
@@ -1244,7 +1389,7 @@ impl Shell {
             question.name
         ));
         if !question.single {
-            body = div().child(body).child(div().mt(px(25.)).child(dialog::checkbox("apply-all", tr("Apply to All"), *apply_all).on_click(
+            body = div().child(body).child(div().mt(px(12.)).child(dialog::checkbox("apply-all", tr("Apply to All"), *apply_all).on_click(
                 cx.listener(|shell, _, _, cx| {
                     if let Some(front) = shell.sftp.actions.resolving.front_mut() {
                         front.apply_all = !front.apply_all;
@@ -1278,7 +1423,7 @@ impl Shell {
                 .text_xs()
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(rgb(theme::TEXT))
-                .hover(|s| s.bg(rgb(theme::SURFACE_ACTIVE)))
+                .hover(super::pointer::hover)
                 .child(label.to_owned())
         };
         let percentage = row.progress.percentage().clamp(0., 100.);
@@ -1327,8 +1472,8 @@ impl Shell {
             .items_center()
             .gap_2()
             .text_xs()
-            .when(in_dialog, |d| d.rounded_lg().bg(rgb(theme::DIALOG_ROW)))
-            .child(svg().path(icon(if row.is_dir { "folder" } else { "file" })).size(px(18.)).flex_none().text_color(rgb(if row.is_dir { super::sftp::FOLDER } else { theme::TEXT })))
+            .when(in_dialog, |d| d.rounded(px(18.)).bg(rgb(theme::DIALOG_ROW)))
+            .child(svg().path(icon(if row.is_dir { "folder" } else { "file" })).size(px(18.)).flex_none().text_color(rgb(if row.is_dir { super::sftp::FOLDER } else { super::hosts::icon_color("file") })))
             .child(
                 div()
                     .flex_1()
@@ -1364,7 +1509,7 @@ impl Shell {
             .items_center()
             .gap_2()
             .text_xs()
-            .when(in_dialog, |d| d.rounded_lg().bg(rgb(theme::DIALOG_ROW)))
+            .when(in_dialog, |d| d.rounded(px(18.)).bg(rgb(theme::DIALOG_ROW)))
             .child(div().flex_1().min_w_0().flex().flex_col()
                 .child(div().truncate().text_color(rgb(theme::TEXT)).child(copy.job.planned.target.clone()))
                 .child(div().truncate().text_color(rgb(theme::TEXT_MUTED)).child(
@@ -1403,7 +1548,7 @@ impl Shell {
                 .text_xs()
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(rgb(if accent { theme::ACCENT } else { theme::TEXT }))
-                .hover(|s| s.bg(rgb(theme::SURFACE_ACTIVE)))
+                .hover(super::pointer::hover)
                 .child(label.to_owned())
         };
         let row = |file: &Edited| {
@@ -1414,19 +1559,19 @@ impl Shell {
                 .flex()
                 .items_center()
                 .gap_2()
-                .rounded_md()
+                .rounded(px(12.))
                 .bg(rgb(theme::DIALOG_ROW))
                 .text_xs()
-                .child(svg().path(icon("file")).size(px(18.)).flex_none().text_color(rgb(theme::TEXT)))
+                .child(super::hosts::colored_icon("file", 18.))
                 .child(div().flex_1().min_w_0().truncate().text_color(rgb(theme::TEXT)).child(file.name()))
                 .child(div().flex_none().text_color(rgb(theme::TEXT_MUTED)).child(format_size(file.size())))
                 .child(div().flex_none().text_color(rgb(theme::TEXT_MUTED)).child(file.modified().map(format_time).unwrap_or_default()))
                 .child(link(format!("edit-upload-{id}"), tr("UPLOAD"), true).on_click(cx.listener(move |shell, _, _, cx| {
-                    shell.upload_edit(id);
+                    shell.upload_edit(id, cx);
                     cx.notify();
                 })))
                 .child(link(format!("edit-discard-{id}"), tr("Discard"), false).on_click(cx.listener(move |shell, _, _, cx| {
-                    shell.sftp.actions.edits.discard(id);
+                    shell.sftp.actions.edits.erase(id);
                     cx.notify();
                 })))
         };
@@ -1444,13 +1589,13 @@ impl Shell {
             .child(div().flex_1().child(format!("{} opened files were changed", changed.len())))
             .child(link("edits-upload-all".into(), tr("UPLOAD ALL"), true).on_click(cx.listener(move |shell, _, _, cx| {
                 for id in &ids {
-                    shell.upload_edit(*id);
+                    shell.upload_edit(*id, cx);
                 }
                 cx.notify();
             })))
             .child(link("edits-discard-all".into(), tr("DISCARD ALL"), false).on_click(cx.listener(|shell, _, _, cx| {
                 for id in shell.sftp.actions.edits.changed().iter().map(|f| f.id).collect::<Vec<_>>() {
-                    shell.sftp.actions.edits.discard(id);
+                    shell.sftp.actions.edits.erase(id);
                 }
                 cx.notify();
             })))
@@ -1478,7 +1623,9 @@ impl Shell {
         let newest = self.sftp.actions.transfers.last().map(|row| self.render_transfer(row, false, cx))
             .or_else(|| self.sftp.actions.pending_copies().next_back().map(|copy| self.render_pending_copy(copy, false, cx)));
         if count == 0 && self.sftp.actions.queue_error.is_none() {
-            return None;
+            return Some(div().flex_none().px_3().py_3().rounded_t(px(7.)).rounded_b(px(26.))
+                .bg(rgb(theme::WARM)).text_size(px(16.)).font_weight(gpui::FontWeight::BOLD)
+                .child(format!("{} · 0", tr("Transfers"))));
         }
         let details = if count > 1 { format!("All transfers ({count})") } else { tr("Details").to_owned() };
         Some(
@@ -1487,7 +1634,7 @@ impl Shell {
                 .pr(px(10.))
                 .flex()
                 .items_center()
-                .bg(rgb(theme::DIALOG_HEADER))
+                .bg(rgb(theme::WARM)).rounded_b(px(26.))
                 .border_t_1()
                 .border_color(rgb(theme::TITLE_BAR))
                 .child(div().flex_1().min_w_0().children(newest))
@@ -1507,7 +1654,7 @@ impl Shell {
                         .text_xs()
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(rgb(theme::TEXT))
-                        .hover(|s| s.bg(rgb(theme::SURFACE_ACTIVE)))
+                        .hover(super::pointer::hover)
                         .child(details)
                         .on_click(cx.listener(|shell, _, window, cx| {
                             shell.open_dialog(Dialog::Transfers, window);

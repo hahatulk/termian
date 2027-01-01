@@ -2,7 +2,8 @@
 //! close cross, 30 px of padding, text, then right-aligned buttons. Escape
 //! closes and Enter confirms, as in the legacy `MessageDialog`.
 
-use gpui::{div, prelude::*, px, rgb, svg, AnyElement, Context, Div, FocusHandle, FontWeight, SharedString, Stateful};
+use crate::ui::appearance::rgb;
+use gpui::{div, prelude::*, px, svg, AnyElement, Context, Div, FocusHandle, FontWeight, SharedString, Stateful};
 use termian_native::theme;
 
 use super::assets::icon;
@@ -22,23 +23,22 @@ pub fn button(id: &str, label: &str, kind: Kind, disabled: bool) -> Stateful<Div
     let (bg, fg) = match kind {
         Kind::Accent => (Some(theme::ACCENT), theme::ON_ACCENT),
         Kind::Error => (Some(theme::ERROR), theme::ON_ACCENT),
-        Kind::Regular | Kind::Text => (None, theme::TEXT),
+        Kind::Regular => (Some(theme::INPUT), theme::TEXT),
+        Kind::Text => (None, theme::TEXT),
     };
     div()
         .id(SharedString::from(id.to_owned()))
-        .min_h(px(36.))
-        .px_4()
+        .min_h(px(40.))
+        .px_3()
         .flex()
         .items_center()
         .justify_center()
-        .rounded_md()
+        .rounded_full()
         .font_weight(FontWeight::SEMIBOLD)
         .text_color(rgb(fg))
-        .when(kind == Kind::Regular, |d| d.bg(gpui::rgba(0xffffff1a)))
         .when_some(bg, |d, bg| d.bg(rgb(bg)))
         .when(!disabled, |d| match bg {
             Some(color) => d.surface_feedback(color),
-            None if kind == Kind::Regular => d.pointer_feedback(gpui::rgba(0xffffff2a), gpui::rgba(0xffffff40)),
             None => d.icon_feedback(),
         })
         .when(disabled, |d| d.opacity(0.5))
@@ -80,23 +80,23 @@ pub fn card(title: &str, error: bool, close: Stateful<Div>, body: Div, buttons: 
         .flex_col()
         .child(
             div()
-                .h(px(76.))
+                .h(px(56.))
                 .flex_none()
-                .px(px(28.))
+                .px(px(16.))
                 .flex()
                 .items_center()
-                .bg(rgb(if error { theme::ERROR } else { theme::DIALOG_HEADER }))
-                .child(div().flex_1().truncate().text_size(px(18.)).text_color(rgb(0xffffff)).child(title.to_owned()))
+                .bg(rgb(theme::DIALOG_HEADER))
+                .child(div().flex_1().truncate().text_size(px(20.)).font_weight(FontWeight::EXTRA_BOLD).text_color(rgb(if error { theme::ERROR } else { theme::TEXT })).child(title.to_owned()))
                 .child(close),
         )
         .child(
             div()
-                .p(px(30.))
+                .px(px(16.)).pb(px(16.)).pt_1()
                 .flex()
                 .flex_col()
                 .text_color(rgb(theme::TEXT))
                 .child(body)
-                .when(!buttons.is_empty(), |d| d.child(div().mt(px(20.)).flex().flex_wrap().gap(px(10.)).justify_end().children(buttons))),
+                .when(!buttons.is_empty(), |d| d.child(div().mt(px(14.)).flex().flex_wrap().gap(px(10.)).justify_end().children(buttons))),
         )
 }
 
@@ -111,7 +111,7 @@ pub fn backdrop(card: Div) -> Stateful<Div> {
         .flex()
         .items_center()
         .justify_center()
-        .child(motion::scrim(0x00000099))
+        .child(motion::scrim(0x080f1788))
         .child(motion::modal(
             div()
                 .id("dialog-scroll")
@@ -120,8 +120,8 @@ pub fn backdrop(card: Div) -> Stateful<Div> {
                 .max_h_full()
                 .min_h_0()
                 .overflow_y_scroll()
-                .rounded_lg()
-                .bg(rgb(theme::BACKGROUND))
+                .rounded(px(28.))
+                .bg(rgb(theme::SURFACE))
                 .shadow_lg()
                 .child(card),
         ))
@@ -154,7 +154,7 @@ pub fn checkbox(id: &str, label: &str, checked: bool) -> Stateful<Div> {
                 .border_1()
                 .border_color(rgb(if checked { theme::ACCENT } else { theme::TEXT_MUTED }))
                 .when(checked, |d| d.bg(rgb(theme::ACCENT)))
-                .when(checked, |d| d.child(svg().path(icon("check")).size(px(10.)).text_color(rgb(0xffffff)))),
+                .when(checked, |d| d.child(svg().path(icon("check")).size(px(10.)).text_color(rgb(theme::ON_ACCENT)))),
         )
         .child(label.to_owned())
 }
@@ -163,7 +163,7 @@ pub fn checkbox(id: &str, label: &str, checked: bool) -> Stateful<Div> {
 pub fn field<T: 'static>(label: &str, value: &str, error: Option<&str>, focus: &FocusHandle, focused: bool, cx: &Context<T>) -> Div {
     use super::text_input::{self, Mode};
     let input = div().id("dialog-input").h(px(40.)).px_3().flex().items_center()
-        .rounded_md().bg(rgb(theme::INPUT)).border_1()
+        .rounded(px(14.)).bg(rgb(theme::INPUT)).border_1()
         .border_color(rgb(match (error.is_some(), focused) {
             (true, _) => theme::ERROR,
             (false, true) => theme::ACCENT,

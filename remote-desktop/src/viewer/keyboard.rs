@@ -161,6 +161,24 @@ fn shifted(symbol: u32) -> u32 {
         .map_or(byte.to_ascii_uppercase(), |i| SHIFT[i]) as u32
 }
 
+pub(crate) fn paste_key(ch: char) -> Option<(u16, bool)> {
+    let symbol = match ch {
+        '\n' | '\r' => 0xff0d,
+        '\t' => 0xff09,
+        ' '..='~' => u32::from(ch),
+        _ => return None,
+    };
+    ROWS.iter().flat_map(|row| row.iter()).find_map(|cap| {
+        if cap.symbol == symbol {
+            Some((cap.scan, false))
+        } else if shifted(cap.symbol) == symbol {
+            Some((cap.scan, true))
+        } else {
+            None
+        }
+    })
+}
+
 fn modifier(scan: u16) -> bool {
     matches!(scan, 29 | 42 | 54 | 56 | 0x11d | 0x138 | 0x15b | 0x15c)
 }
@@ -182,6 +200,52 @@ impl Session {
 
     fn shift(&self) -> bool {
         self.held.contains_key(&42) || self.held.contains_key(&54)
+    }
+
+    pub(super) fn tab_key(
+        &mut self,
+        name: &str,
+        physical: Option<&str>,
+        text: Option<String>,
+        down: bool,
+        mut mods: Modifiers,
+    ) {
+        let physical = physical.and_then(Key::from_name);
+        let logical = match name {
+            "up" => Some(ArrowUp),
+            "down" => Some(ArrowDown),
+            "left" => Some(ArrowLeft),
+            "right" => Some(ArrowRight),
+            "return" => Some(Enter),
+            "esc" => Some(Escape),
+            _ if name.len() == 1 && name.as_bytes()[0].is_ascii_punctuation() => {
+                let symbol = u32::from(name.as_bytes()[0]);
+                let base = ROWS
+                    .iter()
+                    .flat_map(|row| row.iter())
+                    .find(|cap| (33..=126).contains(&cap.symbol) && shifted(cap.symbol) == symbol);
+                if let Some(cap) = base {
+                    mods.shift |= physical.is_none();
+                    cap.key
+                } else {
+                    Key::from_name(name)
+                }
+            }
+            _ if name.len() == 1 => Key::from_name(name),
+            _ => Key::ALL.iter().copied().find(|k| k.name().eq_ignore_ascii_case(name)),
+        };
+        let text = if down && !self.direct && self.latched.is_empty() && !mods.command && !mods.alt {
+            text.or_else(|| (logical.is_none() && name.chars().count() == 1).then(|| name.to_owned()))
+                .filter(|s| !s.is_empty() && !s.chars().any(char::is_control))
+        } else {
+            None
+        };
+        if let Some(key) = logical.or(physical) {
+            self.hardware_key(key, physical, down, mods, text.is_some());
+        }
+        if let Some(text) = text {
+            self.send_text(text);
+        }
     }
 
     pub(super) fn hardware_key(
@@ -249,11 +313,13 @@ impl Session {
     }
 
     pub(super) fn shortcut(&mut self, scan: u16, symbol: u32) {
-        self.release();
-        self.key(29, 0xffe3, true);
+        if self.held.len() != 1 || !self.held.contains_key(&29) || self.buttons != 0 {
+            self.release();
+            self.key(29, 0xffe3, true);
+        }
         self.key(scan, symbol, true);
         self.key(scan, symbol, false);
-        self.key(29, 0xffe3, false);
+        self.release();
     }
 
     fn latched_ctrl(&self) -> bool {
@@ -285,6 +351,59 @@ impl Session {
         }
     }
 
+    pub(super) fn tap_scan(&mut self, scan: u16) {
+        if let Some(cap) = ROWS.iter().flat_map(|row| row.iter()).find(|cap| cap.scan == scan) {
+            self.tap(*cap);
+        }
+    }
+
+    pub(super) fn key_caps(&self) -> Vec<crate::profile::DesktopKey> {
+        let display = self.output.display.lock().unwrap();
+        let mut keys = Vec::with_capacity(104);
+        for (row, caps) in ROWS.iter().enumerate() {
+            let mut x = 0.;
+            for &cap in *caps {
+                let (left, width) = match cap.scan {
+                    1 => (0., 2.),
+                    59 | 63 | 67 => (x + 0.5, 1.),
+                    14 => (x, 2.),
+                    15 | 43 => (x, 1.5),
+                    CAPS_LOCK => (x, 1.75),
+                    28 | 42 => (x, 2.25),
+                    54 => (x, 2.75),
+                    57 => (x, 6.25),
+                    29 | 0x15b | 56 | 0x138 | 0x15c | 0x15d | 0x11d => (x, 1.25),
+                    0x137 | 0x152 | 0x153 | 0x14b => (15.5, 1.),
+                    0x148 => (16.5, 1.),
+                    NUM_LOCK | 71 | 75 | 79 => (19., 1.),
+                    82 => (19., 2.),
+                    _ => (x, 1.),
+                };
+                x = left + width;
+                let label = if self.shift() && (33..=126).contains(&cap.symbol) {
+                    (shifted(cap.symbol) as u8 as char).to_string()
+                } else {
+                    cap.label.to_owned()
+                };
+                keys.push(crate::profile::DesktopKey {
+                    scan: cap.scan,
+                    label,
+                    left,
+                    width,
+                    row: row as u8,
+                    tall: matches!(cap.scan, 78 | 0x11c),
+                    pressed: self.held.contains_key(&cap.scan),
+                    lit: match cap.scan {
+                        CAPS_LOCK => display.caps_lock,
+                        NUM_LOCK => display.num_lock,
+                        _ => false,
+                    },
+                });
+            }
+        }
+        keys
+    }
+
     pub(super) fn keyboard(&mut self, ui: &mut egui::Ui) {
         let unit = (ui.available_width() / 23.).clamp(35., 54.);
         let height = (unit * 0.8).min(36.);
@@ -294,55 +413,20 @@ impl Session {
                 ui.spacing_mut().item_spacing = egui::vec2(0., 3.);
                 let origin = ui.cursor().min;
                 ui.allocate_space(egui::vec2(23. * unit, 6. * (height + 3.)));
-                for (row, keys) in ROWS.iter().enumerate() {
-                    let mut x = 0.;
-                    for &cap in *keys {
-                        let (left, width) = match cap.scan {
-                            1 => (0., 2.),
-                            59 | 63 | 67 => (x + 0.5, 1.),
-                            14 => (x, 2.),
-                            15 | 43 => (x, 1.5),
-                            CAPS_LOCK => (x, 1.75),
-                            28 | 42 => (x, 2.25),
-                            54 => (x, 2.75),
-                            57 => (x, 6.25),
-                            29 | 0x15b | 56 | 0x138 | 0x15c | 0x15d | 0x11d => (x, 1.25),
-                            0x137 | 0x152 | 0x153 | 0x14b => (15.5, 1.),
-                            0x148 => (16.5, 1.),
-                            NUM_LOCK | 71 | 75 | 79 => (19., 1.),
-                            82 => (19., 2.),
-                            _ => (x, 1.),
-                        };
-                        x = left + width;
-                        let top = origin + egui::vec2(left * unit, row as f32 * (height + 3.));
-                        let h = if matches!(cap.scan, 78 | 0x11c) {
-                            height * 2. + 3.
-                        } else {
-                            height
-                        };
-                        let rect = egui::Rect::from_min_size(top, egui::vec2(width * unit - 3., h));
-                        let text = if self.shift() && (33..=126).contains(&cap.symbol) {
-                            (shifted(cap.symbol) as u8 as char).to_string()
-                        } else {
-                            cap.label.to_owned()
-                        };
-                        let button = egui::Button::new(egui::RichText::new(text).size(12.))
-                            .selected(self.held.contains_key(&cap.scan));
-                        let response = ui.put(rect, button);
-                        response.surrender_focus();
-                        if response.clicked() {
-                            self.tap(cap);
-                        }
-                        let lit = match cap.scan {
-                            CAPS_LOCK => self.output.display.lock().unwrap().caps_lock,
-                            NUM_LOCK => self.output.display.lock().unwrap().num_lock,
-                            _ => false,
-                        };
-                        if lit {
-                            let center = response.rect.right_top() + egui::vec2(-6., 6.);
-                            let color = crate::desktop_style::color(crate::theme::ACCENT);
-                            ui.painter().circle_filled(center, 3., color);
-                        }
+                for cap in self.key_caps() {
+                    let top = origin + egui::vec2(cap.left * unit, cap.row as f32 * (height + 3.));
+                    let h = if cap.tall { height * 2. + 3. } else { height };
+                    let rect = egui::Rect::from_min_size(top, egui::vec2(cap.width * unit - 3., h));
+                    let button = egui::Button::new(egui::RichText::new(cap.label).size(12.)).selected(cap.pressed);
+                    let response = ui.put(rect, button);
+                    response.surrender_focus();
+                    if response.clicked() {
+                        self.tap_scan(cap.scan);
+                    }
+                    if cap.lit {
+                        let center = response.rect.right_top() + egui::vec2(-6., 6.);
+                        let color = crate::desktop_style::color(crate::theme::ACCENT);
+                        ui.painter().circle_filled(center, 3., color);
                     }
                 }
             });

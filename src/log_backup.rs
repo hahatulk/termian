@@ -324,7 +324,7 @@ mod tests {
         let active = [active_id].into_iter().collect();
         let client = cloud.validate().unwrap();
         assert!(client.fetch().unwrap().is_none());
-        assert_eq!(prepare_logs(&mut a, &source, &active).as_deref(), Some("Журналы будут отправлены при следующей синхронизации после создания снимка."));
+        assert_eq!(prepare_logs(&mut a, &source, &active).as_deref(), Some("Logs will be uploaded on the next sync after the snapshot is created."));
         sync(&mut a, &backups).unwrap();
         assert!(client.fetch().unwrap().is_some());
         assert!(!restore(&client, &target, a.history_entry_mut(a_id).unwrap().log.as_ref().unwrap()).unwrap());
@@ -385,7 +385,7 @@ mod tests {
         fs::write(logs.join(session_log::file_name(&name)), file).unwrap();
         let client = config.validate().unwrap();
         assert!(client.fetch().unwrap().is_none(), "this test requires an empty test server");
-        assert_eq!(crate::self_cloud::prepare_logs(&mut source, &logs, &Default::default()).as_deref(), Some("Журналы будут отправлены при следующей синхронизации после создания снимка."));
+        assert_eq!(crate::self_cloud::prepare_logs(&mut source, &logs, &Default::default()).as_deref(), Some("Logs will be uploaded on the next sync after the snapshot is created."));
         crate::self_cloud::sync(&mut source, &backups).unwrap();
         assert!(client.fetch().unwrap().is_some());
         assert!(client.get_log(&session_log::file_name(&name)).unwrap().is_none());

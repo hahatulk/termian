@@ -23,6 +23,10 @@ use tokio::sync::Mutex;
 use crate::login::{Answer, HostKeyDecision, HostKeyInfo, LoginEvent, Stage};
 
 pub(crate) mod route;
+mod tcp;
+mod tasks;
+pub use tasks::{Execution,TaskResult};
+pub use tcp::tcp;
 #[cfg(not(target_os = "android"))]
 mod openssh;
 #[cfg(not(target_os = "android"))]
@@ -42,7 +46,27 @@ pub enum SessionEvent {
     History(Vec<String>),
 }
 
+#[derive(Default)]
+pub(crate) struct ServerState {
+    version: std::sync::Mutex<Option<String>>,
+    pub routes: std::sync::Mutex<std::collections::HashMap<u32, (String, u16)>>,
+}
+pub(crate) type ChannelTask = Box<dyn FnOnce(Arc<Handle<Verifier>>,Arc<ServerState>)->BoxFuture<'static,()> + Send>;
+#[derive(Clone)]
+pub struct Channels(Arc<dyn Fn(ChannelTask) + Send + Sync>);
+impl Channels {
+    pub(crate) fn new(send: impl Fn(ChannelTask) + Send + Sync + 'static) -> Self {
+        Self(Arc::new(send))
+    }
+    pub(crate) fn spawn(&self, task: ChannelTask) {
+        (self.0)(task)
+    }
+}
+
 enum Input {
+    Channel(ChannelTask),
+    Recover(crate::assistant::report::Recovery, futures::channel::oneshot::Sender<bool>),
+    Report(futures::channel::oneshot::Sender<Option<crate::assistant::report::Report>>),
     Cpu(futures::channel::oneshot::Sender<Option<u8>>),
     Data { bytes: Vec<u8>, raw: bool },
     Answer(Answer),
@@ -54,8 +78,21 @@ enum Input {
     Close,
 }
 
+#[derive(Default, Debug)]
+pub struct Traffic {
+    sent: std::sync::atomic::AtomicU64,
+    received: std::sync::atomic::AtomicU64,
+}
+impl Traffic {
+    pub fn bytes(&self) -> (u64, u64) {
+        use std::sync::atomic::Ordering::Relaxed;
+        (self.sent.load(Relaxed), self.received.load(Relaxed))
+    }
+}
 /// A running session. Dropping it closes the connection.
 pub struct Session {
+    counters: Arc<Traffic>,
+    username: Arc<std::sync::OnceLock<String>>,
     input: UnboundedSender<Input>,
     events: Option<Receiver<SessionEvent>>,
     server_child: Option<ServerChild>,
@@ -76,6 +113,30 @@ impl Drop for ServerChild {
 }
 
 impl Session {
+    pub fn channels(&self) -> Channels {
+        let input = self.input.clone();
+        Channels::new(move |task| {
+            let _ = input.unbounded_send(Input::Channel(task));
+        })
+    }
+    pub fn username(&self) -> Option<&str> {
+        self.username.get().map(String::as_str)
+    }
+    pub fn traffic(&self) -> (u64, u64) {
+        self.counters.bytes()
+    }
+    pub fn recover(&self, step: crate::assistant::report::Recovery) -> futures::channel::oneshot::Receiver<bool> {
+        let (reply, result) = futures::channel::oneshot::channel();
+        let _ = self.input.unbounded_send(Input::Recover(step, reply));
+        result
+    }
+
+    pub fn assistant_report(&self) -> futures::channel::oneshot::Receiver<Option<crate::assistant::report::Report>> {
+        let (reply, result) = futures::channel::oneshot::channel();
+        let _ = self.input.unbounded_send(Input::Report(reply));
+        result
+    }
+
     pub fn cpu_usage(&self) -> futures::channel::oneshot::Receiver<Option<u8>> {
         let (reply, result) = futures::channel::oneshot::channel();
         let _ = self.input.unbounded_send(Input::Cpu(reply));
@@ -163,7 +224,12 @@ impl EventTx {
 fn channels() -> (UnboundedSender<Input>, UnboundedReceiver<Input>, EventTx, Session) {
     let (input, input_rx) = unbounded();
     let (events_tx, events) = futures::channel::mpsc::channel(32);
-    (input.clone(), input_rx, EventTx(events_tx), Session { input, events: Some(events), server_child: None })
+    (
+        input.clone(),
+        input_rx,
+        EventTx(events_tx),
+        Session { counters: Default::default(), username: Default::default(), input, events: Some(events), server_child: None },
+    )
 }
 
 /// A finished session's output, replayed read-only (Logs).
@@ -272,7 +338,15 @@ fn local_command_with_history(command: portable_pty::CommandBuilder, columns: u1
                 Input::Resize(cols, rows) => {
                     let _ = master.resize(size(cols, rows));
                 }
-                Input::Answer(_) | Input::TextFile(..) | Input::Browse(..) | Input::Explorer(..) | Input::Files(..) | Input::Cpu(_) => {}
+                Input::Answer(_)
+                | Input::TextFile(..)
+                | Input::Browse(..)
+                | Input::Explorer(..)
+                | Input::Files(..)
+                | Input::Cpu(_)
+                | Input::Report(_)
+                | Input::Recover(..)
+                | Input::Channel(_) => {}
                 Input::Close => break,
             }
         }
@@ -378,7 +452,16 @@ pub fn serial(options: &crate::serial::SerialOptions) -> Result<Session, String>
                     }
                 }
                 Input::Close => break,
-                Input::Resize(..) | Input::Answer(_) | Input::TextFile(..) | Input::Browse(..) | Input::Explorer(..) | Input::Files(..) | Input::Cpu(_) => {}
+                Input::Resize(..)
+                | Input::Answer(_)
+                | Input::TextFile(..)
+                | Input::Browse(..)
+                | Input::Explorer(..)
+                | Input::Files(..)
+                | Input::Cpu(_)
+                | Input::Report(_)
+                | Input::Recover(..)
+                | Input::Channel(_) => {}
             }
         }
         closed.store(true, std::sync::atomic::Ordering::Relaxed);
@@ -388,7 +471,7 @@ pub fn serial(options: &crate::serial::SerialOptions) -> Result<Session, String>
 
 // -------------------------------------------------------------------- ssh --
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct SshTarget {
     pub host: String,
     pub port: u16,
@@ -427,6 +510,8 @@ impl LoginKey {
 /// Settings → Terminal values a connection uses.
 #[derive(Clone, Debug, PartialEq)]
 pub struct SshOptions {
+    pub gateway: Option<Result<Box<SshTarget>, String>>,
+    pub tmux: Option<String>,
     /// «Terminal emulation type», sent with the PTY request.
     pub term: String,
     /// «Keepalive Interval» in seconds; 0 sends none, as in legacy.
@@ -450,7 +535,20 @@ pub struct SshOptions {
 
 impl Default for SshOptions {
     fn default() -> Self {
-        Self { term: "xterm-256color".into(), keepalive: crate::terminal_settings::TerminalSettings::default().keep_alive, pqc_kex: true, detect_os: false, import_history: false, verbose: false, env: Vec::new(), agent_forwarding: false, charset: None, route: SshRoute::default() }
+        Self {
+            gateway: None,
+            tmux: None,
+            term: "xterm-256color".into(),
+            keepalive: crate::terminal_settings::TerminalSettings::default().keep_alive,
+            pqc_kex: true,
+            detect_os: false,
+            import_history: false,
+            verbose: false,
+            env: Vec::new(),
+            agent_forwarding: false,
+            charset: None,
+            route: SshRoute::default(),
+        }
     }
 }
 
@@ -515,6 +613,22 @@ impl SshTarget {
         };
         if let Some(port) = host.port { target.port = port; }
         let settings = &host.settings;
+        if settings.card.tmux {
+            target.options.tmux = Some(format!("termian-{}", uuid::Uuid::new_v4().simple()));
+        }
+        target.options.gateway = if settings.card.gateway_missing {
+            Some(Err("Choose a new jump host or clear the missing gateway.".into()))
+        } else {
+            settings.gateway.map(|id| {
+                let hop = vault.host(id).filter(|h| {
+                    h.id != host.id && h.settings.desktop.is_none() && h.settings.gateway.is_none()
+                        && !h.settings.card.gateway_missing && h.settings.route.jumps.trim().is_empty()
+                }).ok_or("Select a directly accessible SSH jump host.")?;
+                let mut gateway = Self::for_host(hop, vault);
+                gateway.options.tmux = None;
+                Ok(Box::new(gateway))
+            })
+        };
         target.options.env = settings.env.iter().map(|v| (v.name.clone(), v.value.clone())).collect();
         target.options.agent_forwarding = settings.agent_forwarding;
         target.options.charset = settings.charset.clone();
@@ -551,6 +665,8 @@ const PASSWORD_ATTEMPTS: usize = 3;
 
 pub fn ssh(target: SshTarget, columns: u16, rows: u16) -> Session {
     let (_, input_rx, events_tx, session) = channels();
+    let traffic = session.counters.clone();
+    let username = session.username.clone();
     std::thread::spawn(move || {
         let runtime = match tokio::runtime::Builder::new_current_thread().enable_all().build() {
             Ok(runtime) => runtime,
@@ -559,7 +675,7 @@ pub fn ssh(target: SshTarget, columns: u16, rows: u16) -> Session {
                 return;
             }
         };
-        let result = runtime.block_on(run_ssh(target, input_rx, events_tx.clone(), (columns, rows)));
+        let result = runtime.block_on(run_ssh(target, traffic, username, input_rx, events_tx.clone(), (columns, rows)));
         let _ = events_tx.send(SessionEvent::Closed(result.err()));
     });
     session
@@ -633,7 +749,7 @@ pub(crate) struct Verifier {
     /// Remote port forwarding: where connections the server sends back go.
     pub(crate) forward_to: Option<(String, u16)>,
     /// The server's version line, recorded once a channel opens.
-    server_id: Arc<std::sync::Mutex<Option<String>>>,
+    server_id: Arc<ServerState>,
     _jump: Option<Handle<Verifier>>,
     /// «Agent Forwarding»: agent channels the server opens go to `SSH_AUTH_SOCK`.
     #[cfg(unix)]
@@ -648,7 +764,7 @@ impl client::Handler for Verifier {
     type Error = russh::Error;
 
     async fn channel_open_confirmation(&mut self, _: russh::ChannelId, _: u32, _: u32, session: &mut client::Session) -> Result<(), Self::Error> {
-        let mut id = self.server_id.lock().unwrap();
+        let mut id = self.server_id.version.lock().unwrap();
         if id.is_none() {
             *id = Some(String::from_utf8_lossy(session.remote_sshid()).into_owned());
         }
@@ -659,13 +775,14 @@ impl client::Handler for Verifier {
         &mut self,
         channel: russh::Channel<client::Msg>,
         _: &str,
-        _: u32,
+        connected_port: u32,
         _: &str,
         _: u32,
         reply: client::ChannelOpenHandle,
         _: &mut client::Session,
     ) -> Result<(), Self::Error> {
-        let Some((host, port)) = self.forward_to.clone() else {
+        let Some((host, port)) = self.forward_to.clone().or_else(|| self.server_id.routes.lock().unwrap().get(&connected_port).cloned())
+        else {
             reply.reject(russh::ChannelOpenFailure::AdministrativelyProhibited).await;
             return Ok(());
         };
@@ -748,6 +865,8 @@ impl client::Handler for Verifier {
 
 async fn run_ssh(
     target: SshTarget,
+    traffic: Arc<Traffic>,
+    username: Arc<std::sync::OnceLock<String>>,
     mut input: UnboundedReceiver<Input>,
     events: EventTx,
     size: (u16, u16),
@@ -785,8 +904,9 @@ async fn run_ssh(
         answers,
         picked: None,
     }));
-    let server_id = Arc::<std::sync::Mutex<Option<String>>>::default();
-    let (handle, _) = open(&target, prompter.clone(), None, server_id.clone()).await?;
+    let server_id = Arc::<ServerState>::default();
+    let (handle, user) = open(&target, prompter.clone(), None, server_id.clone()).await?;
+    let _ = username.set(user);
     let handle = Arc::new(handle);
     let channel = handle.channel_open_session().await.map_err(|e| e.to_string())?;
     let (cols, rows) = *latest_size.lock().unwrap();
@@ -798,12 +918,15 @@ async fn run_ssh(
         let _ = channel.agent_forward(false).await;
     }
     channel.request_pty(true, &target.options.term, cols as u32, rows as u32, 0, 0, &[]).await.map_err(|e| e.to_string())?;
-    channel.request_shell(true).await.map_err(|e| e.to_string())?;
+    if let Some(name)=&target.options.tmux {
+        if !name.bytes().all(|c|c.is_ascii_alphanumeric()||c==b'-'){return Err("Invalid tmux name.".into())}
+        channel.exec(true,format!("exec tmux new-session -A -s {name}")).await.map_err(|e|e.to_string())?;
+    } else {channel.request_shell(true).await.map_err(|e| e.to_string())?;}
     prompter.lock().await.event(LoginEvent::Stage(Stage::Ready));
     if target.options.detect_os {
-        let (handle, events) = (handle.clone(), events.clone());
+        let (handle, events, server_id) = (handle.clone(), events.clone(), server_id.clone());
         tokio::spawn(async move {
-            let version = server_id.lock().unwrap().clone().unwrap_or_default();
+            let version = server_id.version.lock().unwrap().clone().unwrap_or_default();
             if let Some(os) = detect_os(&handle, &version).await {
                 let _ = events.send(SessionEvent::Os(os.to_owned()));
             }
@@ -818,7 +941,7 @@ async fn run_ssh(
         })
     });
     let charset = target.options.charset.as_deref().and_then(crate::serial::encoding).map(Charset::new);
-    let result = pump(channel, shell_input, events, charset, handle.clone()).await;
+    let result = pump(server_id,traffic,channel, shell_input, events, charset, handle.clone()).await;
     if let Some(history) = history { history.abort(); }
     drop(handle);
     result
@@ -947,6 +1070,7 @@ pub(crate) async fn connect(target: &SshTarget, io: SharedPrompter) -> Result<Ha
     connect_with_username(target, io).await.map(|(handle, _)| handle)
 }
 
+#[cfg(test)]
 pub(crate) async fn connect_with_username(target: &SshTarget, io: SharedPrompter) -> Result<(Handle<Verifier>, String), String> {
     open(target, io, None, Arc::default()).await
 }
@@ -1002,13 +1126,20 @@ where
     }
 }
 
-async fn open(
+pub(crate) async fn open(
     target: &SshTarget,
     io: SharedPrompter,
     forward_to: Option<(String, u16)>,
-    server_id: Arc<std::sync::Mutex<Option<String>>>,
+    server_id: Arc<ServerState>,
 ) -> Result<(Handle<Verifier>, String), String> {
     let mut jumps = Vec::new();
+    if let Some(gateway) = &target.options.gateway {
+        let mut hop = *gateway.clone()?;
+        hop.known_hosts = target.known_hosts.clone();
+        hop.options.keepalive = target.options.keepalive;
+        hop.options.pqc_kex = target.options.pqc_kex;
+        jumps.push(hop);
+    }
     if !target.options.route.jumps.trim().is_empty() {
         for entry in target.options.route.jumps.split(',') {
             let (user, host, port) = route::jump(entry.trim()).ok_or("Invalid SSH jump host. Use [user@]host[:port].")?;
@@ -1028,7 +1159,7 @@ async fn open(
             jumps.push(hop);
         }
     }
-    let proxy = target.options.route.proxy.trim();
+    let proxy = jumps.first().map(|h|h.options.route.proxy.trim()).filter(|p|!p.is_empty()).unwrap_or(target.options.route.proxy.trim());
     let mut jump = None;
     for hop in &jumps {
         let (handle, _) = open_hop(hop, io.clone(), None, Arc::default(), jump, proxy).await?;
@@ -1041,7 +1172,7 @@ async fn open_hop(
     target: &SshTarget,
     io: SharedPrompter,
     forward_to: Option<(String, u16)>,
-    server_id: Arc<std::sync::Mutex<Option<String>>>,
+    server_id: Arc<ServerState>,
     jump: Option<Handle<Verifier>>,
     proxy: &str,
 ) -> Result<(Handle<Verifier>, String), String> {
@@ -1285,6 +1416,8 @@ fn cpu_usage_excludes_idle_wait_and_duplicate_guest_ticks() {
 }
 
 async fn pump(
+    state: Arc<ServerState>,
+    traffic: Arc<Traffic>,
     channel: russh::Channel<client::Msg>,
     mut input: UnboundedReceiver<Input>,
     events: EventTx,
@@ -1296,6 +1429,7 @@ async fn pump(
         tokio::select! {
             message = reader.wait() => match message {
                 Some(ChannelMsg::Data { data } | ChannelMsg::ExtendedData { data, .. }) => {
+                    traffic.received.fetch_add(data.len() as u64,std::sync::atomic::Ordering::Relaxed);
                     let data = match charset.as_mut() {
                         Some(charset) => charset.decode(&data),
                         None => data.to_vec(),
@@ -1318,10 +1452,27 @@ async fn pump(
                         (Some(charset), false) => charset.encode(&bytes).into(),
                         _ => bytes,
                     };
-                    writer.data_bytes(bytes).await.map_err(|e| format!("{CONNECTION_LOST}: {e}"))?
+                    let count=bytes.len();
+                    writer.data_bytes(bytes).await.map_err(|e| format!("{CONNECTION_LOST}: {e}"))?;
+                    traffic.sent.fetch_add(count as u64,std::sync::atomic::Ordering::Relaxed);
                 }
                 Some(Input::Resize(cols, rows)) => {
                     let _ = writer.window_change(cols as u32, rows as u32, 0, 0).await;
+                }
+                Some(Input::Channel(task))=>{tokio::spawn(task(handle.clone(),state.clone()));}
+                Some(Input::Recover(step, reply)) => {
+                    let handle = handle.clone();
+                    tokio::spawn(async move {
+                        let verified = step.current() && exec(&handle, step.command()).await.is_some();
+                        let _ = reply.send(verified);
+                    });
+                }
+                Some(Input::Report(reply)) => {
+                    let handle = handle.clone();
+                    tokio::spawn(async move {
+                        let data = exec(&handle, crate::assistant::report::COLLECT).await;
+                        let _ = reply.send(data.as_deref().and_then(crate::assistant::report::Report::parse));
+                    });
                 }
                 Some(Input::Cpu(reply)) => {
                     let handle = handle.clone();
@@ -1656,6 +1807,14 @@ pub(crate) mod tests {
                 let meta = self.file(&handle)?.metadata().map_err(failed)?;
                 Ok(Attrs { id, attrs: FileAttributes::from(&meta) })
             }
+
+            async fn fsetstat(&mut self, id: u32, handle: String, attrs: FileAttributes) -> Result<Status, StatusCode> {
+                if let Some(size) = attrs.size {
+                    self.file(&handle)?.set_len(size).map_err(failed)?;
+                }
+                Ok(ok(id))
+            }
+
 
             async fn setstat(&mut self, id: u32, path: String, attrs: FileAttributes) -> Result<Status, StatusCode> {
                 if self.fault == Some(SftpFault::DenyMode) { return Err(StatusCode::PermissionDenied); }
@@ -2198,6 +2357,64 @@ pub(crate) mod tests {
         session.answer(Answer::HostKey(HostKeyDecision::Once));
         assert!(collect_until(&mut session, "echo=false>").contains("<prompt root@127.0.0.1's password"));
     }
+
+    #[test]
+    fn draft_uses_the_terminal_connection() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = tempfile::tempdir().unwrap();
+        let remote = root.path().join("Cargo.toml");
+        std::fs::write(&remote, b"tokio").unwrap();
+        let mut target = target(server::start_with_sftp(root.path().to_owned()), dir.path().join("known_hosts"));
+        target.password = Some(server::PASSWORD.into());
+        let mut s = ssh(target, 80, 24);
+        collect_until(&mut s, "<hostkey");
+        s.answer(Answer::HostKey(HostKeyDecision::Once));
+        collect_until(&mut s, "welcome");
+        let channels = s.channels();
+        let draft = crate::draft::Draft::new(dir.path(), s.username().unwrap(), "/Cargo.toml").unwrap();
+        let sync = |publish| futures::executor::block_on(draft.sync(&channels, publish)).unwrap();
+        sync(false).unwrap();
+        assert!(!draft.changed());
+        std::fs::write(&draft.path, b"axum").unwrap();
+        std::fs::write(&remote, b"another version").unwrap();
+        sync(false).unwrap();
+        assert_eq!(std::fs::read(&draft.path).unwrap(),b"axum");
+        assert!(sync(true).unwrap_err().contains("original has changed"));
+        assert_eq!(std::fs::read(&remote).unwrap(), b"another version");
+        std::fs::write(&remote, b"tokio").unwrap();
+        sync(true).unwrap();
+        assert!(!draft.changed());
+        assert_eq!(std::fs::read(&remote).unwrap(),b"axum");
+    }
+
+    #[test]
+    fn plain_tcp_and_telnet_exchange_bytes_on_loopback() {
+        use std::io::{Read, Write};
+        for telnet in [false, true] {
+            let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+            let port = listener.local_addr().unwrap().port();
+            let task = std::thread::spawn(move || {
+                let (mut socket, _) = listener.accept().unwrap();
+                socket.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+                if telnet {
+                    socket.write_all(&[255, 251]).unwrap();
+                    socket.write_all(&[1]).unwrap();
+                    let mut reply = [0; 3];
+                    socket.read_exact(&mut reply).unwrap();
+                    assert_eq!(reply, [255, 253, 1]);
+                }
+                socket.write_all(b"welcome").unwrap();
+                let mut line = vec![0; if telnet { 4 } else { 3 }];
+                socket.read_exact(&mut line).unwrap();
+                assert_eq!(line, if telnet { &b"ok\r\n"[..] } else { &b"ok\r"[..] });
+            });
+            let mut s = tcp("127.0.0.1".into(), port, telnet);
+            assert!(collect_until(&mut s, "welcome").contains("welcome"));
+            s.write(b"ok\r");
+            task.join().unwrap();
+        }
+    }
+
 
     #[test]
     fn explorer_changes_files_on_the_terminal_connection() {

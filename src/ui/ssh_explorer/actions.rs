@@ -10,7 +10,7 @@ use futures::{
 use gpui::{ClipboardItem, KeyDownEvent, PathPromptOptions, Window};
 use std::path::PathBuf;
 use termian_native::{
-    editor_file,
+    draft::Draft as ExternalEdit,
     remote_fs::{
         explorer::{self, Action, Event},
         Operation,
@@ -40,7 +40,7 @@ pub(super) enum Command {
     Permissions,
     Compress,
     Extract,
-    Link,
+    Link, Symlink,
     Refresh,
     Search,
     Usage,
@@ -64,6 +64,7 @@ const MENU: &[(Command, &str, &str)] = &[
     (Folder, "New folder", ""),
     (File, "New file", ""),
     (Link, "Create hard link", ""),
+    (Symlink,"Create symbolic link",""),
     (Refresh, "Refresh", "F5"),
     (Rename, "Rename", "F2"),
     (Delete, "Delete", "Del"),
@@ -78,13 +79,6 @@ impl Command {
     fn label(self) -> &'static str {
         tr(MENU.iter().find(|row| row.0 == self).unwrap().1)
     }
-}
-
-struct ExternalEdit {
-    remote: String,
-    local: tempfile::TempDir,
-    name: String,
-    digest: String,
 }
 
 #[derive(Default)]
@@ -103,6 +97,7 @@ pub(super) struct Tools {
     retry: Option<String>,
     control: Option<UnboundedSender<Control>>,
     external: Option<ExternalEdit>,
+    sensitive: Option<Vec<termian_native::transfer::Job>>,
 }
 impl Tools {
     pub fn reset_view(&mut self) {
@@ -124,7 +119,7 @@ impl Tools {
             Terminal => single && self.selected[0].1.is_dir,
             External => single && !self.selected[0].1.is_dir && self.external.is_none(),
             Link => single && !self.selected[0].1.is_dir,
-            Open | Rename => single,
+            Open | Rename | Symlink => single,
             Copy | Cut | CopyPath | Download | Delete | Backup | Permissions | Compress => any,
             Extract => {
                 any && self.selected.iter().all(|(_, e)| {
@@ -249,7 +244,7 @@ impl TerminalView {
         let Some(cmd) = t.prompt else { return };
         let name = t.input.clone();
         let first = t.selected.first();
-        if matches!(cmd, File | Folder | Rename | Link | Compress)
+        if matches!(cmd, File | Folder | Rename | Link | Symlink | Compress)
             && (!files::valid_entry_name(&name) || name.chars().any(char::is_control))
         {
             self.explorer.error = Some(tr("Invalid file name").into());
@@ -263,13 +258,14 @@ impl TerminalView {
             }
             File => Action::Create(files::join(&dir, &name)),
             Folder => Action::Change(vec![Operation::MakeDir(files::join(&dir, &name))]),
-            Link | Rename | Compress => {
+            Symlink | Link | Rename | Compress => {
                 let from = first.unwrap().0.clone();
                 let parent = files::parent(&from).unwrap();
                 let to = files::join(&parent, &name);
                 match cmd {
                     Rename => Action::Change(vec![Operation::Rename { from, to }]),
                     Link => Action::Hardlink(from, to),
+                    Symlink => Action::Symlink(from, to),
                     _ => Action::Compress(
                         jobs(&t.selected, ""),
                         if name.ends_with(".zip") || name.ends_with(".tar.gz") {
@@ -446,6 +442,9 @@ impl TerminalView {
                 path.is_dir(),
             ));
         }
+        if batch.iter().any(|j|termian_native::files::sensitive(&j.planned.item.name)||j.planned.item.is_dir){
+            self.explorer.tools.sensitive=Some(batch);cx.notify();return
+        }
         self.run_explorer(Action::Transfer(batch), false, cx)
     }
 
@@ -460,88 +459,44 @@ impl TerminalView {
             cx.notify();
             return;
         }
+        let Some(t)=self.connection.as_ref().map(|c|&c.target)else{return};
+        let Some(user)=self.session.username() else{return};
+        let endpoint=termian_native::sftp_queue::Endpoint{host:t.host.clone(),port:t.port,username:user.to_owned()};
+        let draft=match ExternalEdit::new(&self.draft_base,&endpoint.address(),&remote){
+            Ok(d)=>d,Err(error)=>{self.explorer.error=Some(error);cx.notify();return}
+        };
+        self.sync_draft(draft, Some(app), cx)
+    }
+    fn upload_edit(&mut self, cx: &mut Context<Self>) {
+        if let Some(edit) = self.explorer.tools.external.clone() {
+            self.sync_draft(edit, None, cx)
+        }
+    }
+    fn sync_draft(&mut self, draft: ExternalEdit, app: Option<PathBuf>, cx: &mut Context<Self>) {
         let generation = self.explorer.connection;
         self.explorer.tools.progress = Some(tr("Loading…").into());
-        let reply = self.session.text_file(remote.clone(), None);
+        let reply = draft.sync(&self.session.channels(), app.is_none());
         cx.notify();
-        cx.spawn(async move |this, cx| {
-            let text = reply
-                .await
-                .unwrap_or_else(|_| Err(tr("SFTP is not connected.").into()));
-            let _ = this.update(cx, |v, cx| {
-                if v.explorer.connection != generation {
-                    return;
-                }
-                let result = (|| -> Result<ExternalEdit, String> {
-                    let text = text?.ok_or("Missing file contents")?;
-                    let local = tempfile::tempdir().map_err(|e| e.to_string())?;
-                    let file = local.path().join(&entry.name);
-                    std::fs::write(&file, &text).map_err(|e| e.to_string())?;
-                    termian_native::edits::open_path(&file, Some(&app))?;
-                    Ok(ExternalEdit {
-                        remote,
-                        local,
-                        name: entry.name,
-                        digest: editor_file::digest(&text),
-                    })
-                })();
-                v.explorer.tools.progress = None;
-                match result {
-                    Ok(edit) => v.explorer.tools.external = Some(edit),
-                    Err(e) => v.explorer.error = Some(e),
+        cx.spawn(async move|this,cx|{
+            let reply=reply.await.unwrap_or_else(|_|Err(tr("SFTP is not connected.").into()));
+            let _=this.update(cx,|v,cx|{
+                if v.explorer.connection!=generation{return}
+                v.explorer.tools.progress=None;
+                match reply{
+                    Ok(())=>if let Some(app)=app{
+                        match termian_native::edits::open_path(&draft.path,Some(&app)){
+                            Ok(())=>v.explorer.tools.external=Some(draft),
+                            Err(e)=>v.explorer.error=Some(e)
+                        }
+                    }else{
+                        v.explorer.tools.external=None;
+                        v.explorer_navigate(v.explorer.path.clone(),cx);
+                    },
+                    Err(e)=>v.explorer.error=Some(e)
                 }
                 cx.notify();
             });
-        })
-        .detach();
-    }
-
-    fn upload_edit(&mut self, cx: &mut Context<Self>) {
-        let Some(edit) = self.explorer.tools.external.as_ref() else {
-            return;
-        };
-        let path = edit.local.path().join(&edit.name);
-        let text = match editor_file::local(
-            &path,
-            editor_file::Request {
-                access: editor_file::Access::User,
-                save: None,
-            },
-        ) {
-            Ok(Some(text)) => text,
-            Err(error) => {
-                self.explorer.error = Some(error);
-                cx.notify();
-                return;
-            }
-            _ => return,
-        };
-        let request = self
-            .session
-            .text_file(edit.remote.clone(), Some((edit.digest.clone(), text)));
-        let generation = self.explorer.connection;
-        self.explorer.tools.progress = Some(tr("Upload").into());
-        cx.notify();
-        cx.spawn(async move |this, cx| {
-            let result = request
-                .await
-                .unwrap_or_else(|_| Err(tr("SFTP is not connected.").into()));
-            let _ = this.update(cx, |v, cx| {
-                if v.explorer.connection != generation {
-                    return;
-                }
-                v.explorer.tools.progress = None;
-                match result {
-                    Ok(_) => {
-                        v.explorer.tools.external = None;
-                        v.explorer_navigate(v.explorer.path.clone(), cx);
-                    }
-                    Err(e) => v.explorer.error = Some(e),
-                }
-                cx.notify();
-            });
-        })
-        .detach();
+        }).detach();
     }
 
     fn answer_transfer(&mut self, yes: bool, cx: &mut Context<Self>) {
@@ -706,6 +661,14 @@ impl TerminalView {
     pub(super) fn explorer_footer(&self, cx: &Context<Self>) -> Div {
         let t = &self.explorer.tools;
         let mut bar = div().flex_none().flex().flex_col().gap_1().text_xs();
+        if let Some(jobs)=&t.sensitive{
+            bar=bar.child(tr("The upload may include private keys or secrets."))
+                .child(jobs.iter().map(|j|j.planned.item.name.clone()).collect::<Vec<_>>().join(", "))
+                .child(div().flex().gap_1().children([("Upload",true),("Cancel",false)].map(|(label,yes)|
+                    dialog::button(label,tr(label),Kind::Regular,false).on_click(cx.listener(move|v,_,_,cx|{
+                        if let Some(jobs)=v.explorer.tools.sensitive.take().filter(|_|yes){v.run_explorer(Action::Transfer(jobs),false,cx)}cx.notify();
+                    })))));
+        }
         if let Some(edit) = &t.external {
             bar = bar
                 .child(div().truncate().child(edit.remote.clone()))
@@ -733,7 +696,7 @@ impl TerminalView {
                             )
                             .when(!t.occupied(), |d| {
                                 d.on_click(cx.listener(|v, _, _, cx| {
-                                    v.explorer.tools.external = None;
+                                    if let Some(d)=v.explorer.tools.external.take(){d.discard();}
                                     cx.notify()
                                 }))
                             }),
@@ -824,7 +787,7 @@ impl TerminalView {
                         div()
                             .id(label)
                             .px_2()
-                            .rounded_md()
+                            .rounded(px(12.))
                             .h(px(30.))
                             .flex_none()
                             .flex()
@@ -868,7 +831,7 @@ impl TerminalView {
                         .items_center()
                         .h(px(34.))
                         .px_2()
-                        .rounded_md()
+                        .rounded(px(12.))
                         .bg(rgb(chrome.input))
                         .child(text_input::text(
                             "explorer-input",
