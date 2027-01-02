@@ -171,6 +171,12 @@ impl Shell {
 
     fn on_side_panel_key(&mut self, event: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
         let Some(panel) = &mut self.side_panel else { return };
+        if panel.fonts_list_open && event.keystroke.key == "escape" {
+            panel.fonts_list_open = false;
+            cx.stop_propagation();
+            cx.notify();
+            return;
+        }
         // ↑/↓ step through the themes, as in the legacy list.
         if panel.tab == Tab::Theme {
             let step = match event.keystroke.key.as_str() {
@@ -954,7 +960,7 @@ impl Shell {
                     cx.notify();
                 }));
             let list = panel.fonts_list_open.then(|| {
-                let mut list = div().id("panel-font-list").max_h(px(240.)).overflow_y_scroll().p_1().rounded(px(12.)).bg(rgb(chrome.tab)).border_1().border_color(rgb(chrome.tab_active));
+                let mut list = div().id("panel-font-list").p_1().rounded(px(12.)).bg(rgb(chrome.tab)).border_1().border_color(rgb(chrome.tab_active));
                 for (i, family) in FONT_FAMILIES.iter().enumerate() {
                     list = list.child(menu_row(format!("panel-font-{i}"), family, false, false).on_click(cx.listener(move |shell, _, _, cx| {
                         if let Some(panel) = &mut shell.side_panel {
@@ -965,6 +971,11 @@ impl Shell {
                 }
                 list
             });
+            let picker = super::dialog::dropdown(picker, list, cx, |shell, _| {
+                if let Some(panel) = &mut shell.side_panel {
+                    panel.fonts_list_open = false;
+                }
+            });
             let text_size = div()
                 .flex()
                 .items_center()
@@ -972,7 +983,7 @@ impl Shell {
                 .child(step("panel-size-down", "−", size <= MIN_FONT_SIZE).when(size > MIN_FONT_SIZE, |d| d.on_click(cx.listener(move |shell, _, _, cx| shell.update_terminal(|t| t.set_font_size(size - 1), cx)))))
                 .child(div().w(px(46.)).text_center().child(size.to_string()))
                 .child(step("panel-size-up", "+", size >= MAX_FONT_SIZE).when(size < MAX_FONT_SIZE, |d| d.on_click(cx.listener(move |shell, _, _, cx| shell.update_terminal(|t| t.set_font_size(size + 1), cx)))));
-            div().flex().flex_col().gap(px(10.)).child(picker).children(list).child(text_size)
+            div().flex().flex_col().gap(px(10.)).child(picker).child(text_size)
         });
         let current = settings.theme().name.clone();
         let rows = terminal_settings::themes().iter().enumerate().map(|(i, t)| {

@@ -6,7 +6,7 @@
 use termian_native::language::text as tr;
 use crate::ui::appearance::rgb;
 use gpui::{
-    canvas, div, point, prelude::*, px, size, svg, AnyElement, AvailableSpace, Bounds, Context, Div, FontWeight, MouseButton, MouseDownEvent, SharedString, Stateful, Window,
+    div, prelude::*, px, svg, AnyElement, Context, Div, FontWeight, MouseButton, SharedString, Stateful, Window,
 };
 use termian_native::terminal_settings::themes;
 use termian_native::theme;
@@ -21,6 +21,10 @@ use crate::Shell;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Picker {
+    Vpn,
+    Gateway,
+    Group,
+    Vault,
     Backspace,
     Agent,
     Startup,
@@ -53,11 +57,9 @@ pub(super) fn choice(id: String, label: &str, value: Option<&str>, checked: bool
         .children(value.map(|v| div().text_color(rgb(theme::TEXT_MUTED)).child(v.to_owned())))
 }
 
-const LIST_MAX_HEIGHT: f32 = 240.;
-
 pub(super) fn list(id: &str) -> Stateful<Div> {
     // Menus open over other rows: clicks must not reach them.
-    div().id(SharedString::from(id.to_owned())).occlude().max_h(px(LIST_MAX_HEIGHT)).overflow_y_scroll().p_1().rounded(px(12.)).bg(rgb(theme::INPUT)).shadow_lg()
+    div().id(SharedString::from(id.to_owned())).p_1().rounded(px(12.)).bg(rgb(theme::INPUT)).shadow_lg()
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -68,52 +70,13 @@ pub(super) enum CredentialsMenu {
     Certificates,
 }
 
-fn credentials_popup(menu: Stateful<Div>, dismiss: bool, cx: &mut Context<Shell>) -> impl IntoElement {
-    let close = cx.listener(|shell, _: &MouseDownEvent, _, cx| {
+fn credentials_picker(anchor: impl IntoElement, menu: Option<Stateful<Div>>, cx: &mut Context<Shell>) -> AnyElement {
+    super::dialog::dropdown(anchor, menu, cx, |shell, _| {
         if let Some(editor) = &mut shell.host_editor {
             editor.credentials_menu = None;
+            editor.suggestions_hidden = true;
         }
-        cx.notify();
-    });
-    canvas(
-        move |anchor, window, cx| {
-            let viewport = window.content_mask().bounds;
-            let visible = viewport.intersect(&anchor);
-            let gap = px(4.);
-            let above = (anchor.top() - viewport.top() - gap).max(px(0.));
-            let below = (viewport.bottom() - anchor.bottom() - gap).max(px(0.));
-            let max_height = above.max(below).min(px(LIST_MAX_HEIGHT));
-            if visible.is_empty() || max_height <= px(0.) {
-                return None;
-            }
-
-            let mut menu = menu.w(anchor.size.width).max_h(max_height).into_any_element();
-            let size = menu.layout_as_root(size(AvailableSpace::Definite(anchor.size.width), AvailableSpace::MaxContent), window, cx);
-            let y = if size.height <= below { anchor.bottom() + gap } else { anchor.top() - gap - size.height };
-            let origin = point(anchor.left(), y);
-            window.defer_draw(menu, origin, 1);
-            Some((visible, Bounds { origin, size }))
-        },
-        move |_, bounds, window, _| {
-            if dismiss {
-                window.on_mouse_event(move |event: &MouseDownEvent, phase, window, cx| {
-                    if phase.capture() && !bounds.is_some_and(|(anchor, menu)| {
-                        anchor.contains(&event.position) || menu.contains(&event.position)
-                    }) {
-                        close(event, window, cx);
-                    }
-                });
-            }
-        },
-    ).absolute().inset_0()
-}
-
-fn credentials_picker(anchor: impl IntoElement, menu: Option<Stateful<Div>>, dismiss: bool, cx: &mut Context<Shell>) -> AnyElement {
-    div()
-        .relative()
-        .child(anchor)
-        .children(menu.map(|menu| credentials_popup(menu, dismiss, cx)))
-        .into_any_element()
+    }).into_any_element()
 }
 
 fn key_type(key: &SshKey) -> String {
@@ -265,11 +228,11 @@ impl Shell {
             }));
             let anchor = field_box(open == Some(mode)).px_0().gap_0().child(value).child(clear);
             let menu = (open == Some(mode)).then(|| self.identity_choices(identities, Some(identity.id), cx));
-            return vec![credentials_picker(anchor, menu, true, cx)];
+            return vec![credentials_picker(anchor, menu, cx)];
         }
 
         let username = host.username.as_deref().unwrap_or_default();
-        let suggestions = if open.is_none() && editor.field == Field::Username && self.editor_focus.is_focused(window) {
+        let suggestions = if open.is_none() && editor.picker.is_none() && !editor.suggestions_hidden && editor.field == Field::Username && self.editor_focus.is_focused(window) {
             let typed = username.to_lowercase();
             let mut matches = identities
                 .filter(|i| typed.is_empty() || i.label.to_lowercase().contains(&typed) || i.username.to_lowercase().contains(&typed))
@@ -286,7 +249,7 @@ impl Shell {
             };
             let input = self.input(Field::Username, r"DOMAIN\user", username, window, cx);
             let mut fields = vec![
-                labeled("Username", credentials_picker(input, suggestions, false, cx)),
+                labeled("Username", credentials_picker(input, suggestions, cx)),
                 labeled("Domain", self.input(Field::Domain, tr(r"Domain or use DOMAIN\user above"), domain, window, cx).into_any_element()),
             ];
             if !editor.desktop.profile.card {
@@ -316,7 +279,7 @@ impl Shell {
                 }));
             let anchor = field_box(open == Some(mode)).px_0().gap_0().child(value).child(clear);
             let menu = (open == Some(mode)).then(|| self.key_choices(key.map(|key| key.id), mode == CredentialsMenu::Certificates, cx));
-            credentials_picker(anchor, menu, true, cx)
+            credentials_picker(anchor, menu, cx)
         } else {
             let button = div()
                 .id("credentials-add")
@@ -343,11 +306,11 @@ impl Shell {
                     })))
                     .child(menu_row("credentials-add-fido2".into(), "FIDO2", false, true))
             });
-            credentials_picker(button, menu, true, cx)
+            credentials_picker(button, menu, cx)
         };
 
         vec![
-            credentials_picker(self.input(Field::Username, tr("Username"), username, window, cx), suggestions, false, cx),
+            credentials_picker(self.input(Field::Username, tr("Username"), username, window, cx), suggestions, cx),
             self.input(Field::Password, tr("Password"), host.password.as_deref().unwrap_or(""), window, cx).into_any_element(),
             key_field,
         ]
@@ -374,7 +337,11 @@ impl Shell {
         let open = self.host_editor.as_ref().is_some_and(|e| e.picker == Some(picker));
         let row = row.on_click(cx.listener(move |shell, _, _, cx| shell.toggle_picker(picker, cx)));
         let menu = open.then(|| menu(cx));
-        div().relative().child(row).children(menu.map(|menu| gpui::deferred(div().absolute().top_full().left_0().right_0().mt_1().child(menu)).with_priority(1)))
+        super::dialog::dropdown(row, menu, cx, |shell, _| {
+            if let Some(editor) = &mut shell.host_editor {
+                editor.picker = None;
+            }
+        })
     }
 
     /// «Backspace»: Default or Ctrl+H; it sits in the General card.
@@ -534,8 +501,8 @@ impl Shell {
 
     fn env_panel(&self, window: &Window, cx: &mut Context<Self>) -> Div {
         let Some(editor) = &self.host_editor else { return div() };
-        let host = [&editor.host.label, &editor.host.address].into_iter().find(|s| !s.trim().is_empty()).cloned().unwrap_or_else(|| "this host".into());
-        let mut panel = card("Variables").child(div().text_sm().text_color(rgb(theme::TEXT_MUTED)).child(termian_native::ui_format!("Set an environment variable for {host}", "Задайте переменную окружения для {host}", host = host)));
+        let host = [&editor.host.label, &editor.host.address].into_iter().find(|s| !s.trim().is_empty()).cloned().unwrap_or_else(|| tr("this host").into());
+        let mut panel = card(tr("Environment Variables")).child(div().text_sm().text_color(rgb(theme::TEXT_MUTED)).child(termian_native::ui_format!("Set an environment variable for {host}", "Задайте переменную окружения для {host}", host = host)));
         for (i, var) in editor.host.settings.env.iter().enumerate() {
             let remove = div()
                 .id(SharedString::from(format!("env-remove-{i}")))
@@ -562,7 +529,7 @@ impl Shell {
                     .flex()
                     .items_center()
                     .gap_2()
-                    .child(self.input(Field::EnvName(i), "Variable", &var.name, window, cx).flex_1())
+                    .child(self.input(Field::EnvName(i), tr("Environment Variable"), &var.name, window, cx).flex_1())
                     .child(self.input(Field::EnvValue(i), tr("Value"), &var.value, window, cx).flex_1())
                     .child(remove),
             );

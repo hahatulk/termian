@@ -5,7 +5,7 @@ use crate::{
     gateway_credentials,
     language::text as tr,
     monitors,
-    profile::{DesktopEvent, DesktopRequest, DesktopShortcut, GatewayMode, Profile, Protocol, TabControls, TabInput, TabOutput},
+    profile::{ConnectionLog, DesktopEvent, DesktopRequest, DesktopShortcut, GatewayMode, Profile, Protocol, TabControls, TabInput, TabOutput, WindowInput},
     theme,
 };
 use eframe::egui::{self, Context, Event, Key, ViewportCommand, ViewportId};
@@ -24,7 +24,7 @@ struct Desktop {
     label: String,
     profile: Profile,
     session: Session,
-    status: String,
+    log: ConnectionLog,
     clipboard: Option<Content>,
     closed: bool,
     error: Option<String>,
@@ -87,7 +87,7 @@ impl Desktop {
             label,
             profile,
             session,
-            status: String::new(),
+            log: ConnectionLog::new(false),
             clipboard: None,
             closed: false,
             error: None,
@@ -100,8 +100,19 @@ impl Desktop {
         native: &mut eframe::Frame,
         spare: &mut Vec<Texture>,
     ) -> Result<(), String> {
+        if self.error.is_some() {
+            return Ok(());
+        }
         let frame = {
             let mut display = self.session.output.display.lock().unwrap();
+            for step in display.progress.drain(..) {
+                self.log.push(step);
+            }
+            if display.finished && display.failed && self.session.texture.is_none() {
+                self.log.finish(&display.status);
+                self.error = Some(std::mem::take(&mut display.status));
+                return Ok(());
+            }
             if display.finished {
                 self.closed = true;
                 return if display.failed {
@@ -110,7 +121,6 @@ impl Desktop {
                     Ok(())
                 };
             }
-            self.status.clone_from(&display.status);
             self.clipboard = display.clipboard.take();
             display.frame.take()
         };
@@ -128,6 +138,7 @@ impl Desktop {
         let Some((prompt, _)) = &mut display.certificate else {
             return false;
         };
+        connection_panel(ui, &self.log, false, true);
         if let Some(accept) = prompt.show(ui) {
             let (prompt, reply) = display.certificate.take().unwrap();
             if accept && prompt.remember {
@@ -194,7 +205,15 @@ impl Desktop {
             if self.closed || *next != view || self.certificate(ui) {
                 return;
             }
-            if self.session.texture.is_some() && self.session.toolbar(ui, rdp) {
+            if self.session.texture.is_none() {
+                connection_panel(ui, &self.log, self.error.is_some(), false);
+                let action = if self.error.is_some() { "Close" } else { "Disconnect" };
+                if ui.button(tr(action)).clicked() || ctx.input(|i| i.key_pressed(Key::Escape)) {
+                    self.closed = true;
+                }
+                return;
+            }
+            if self.session.toolbar(ui, rdp) {
                 self.session.release();
                 self.closed = true;
                 return;
@@ -205,18 +224,11 @@ impl Desktop {
                         self.closed = true;
                     }
                     ui.label(&self.profile.host);
-                    ui.label(tr(&self.status));
+                    ui.label(tr("Connected"));
                 });
                 self.session.macro_controls(ui);
             }
-            if self.session.texture.is_some() {
-                self.session.draw(ui, &self.profile, view == View::Windows);
-            } else if fullscreen {
-                ui.centered_and_justified(|ui| ui.label(tr(&self.status)));
-                if ctx.input(|i| i.key_pressed(Key::Escape)) {
-                    self.closed = true;
-                }
-            }
+            self.session.draw(ui, &self.profile, view == View::Windows);
         });
     }
 
@@ -250,15 +262,36 @@ impl Desktop {
                 .unwrap()
                 .certificate
                 .is_some();
-            tile.centered_and_justified(|ui| {
-                ui.label(tr(if prompt {
-                    "RDP certificate"
-                } else {
-                    &self.status
-                }))
-            });
+            connection_panel(&mut tile, &self.log, self.error.is_some(), prompt);
         }
     }
+}
+
+fn connection_panel(ui: &mut egui::Ui, log: &ConnectionLog, failed: bool, certificate: bool) {
+    let height = ui.available_height();
+    let width = ui.available_width().min(680.);
+    if !certificate {
+        ui.add_space(((height - 420.) / 2.).max(0.));
+    }
+    ui.vertical_centered(|ui| {
+        ui.set_max_width(width);
+        let status = if certificate { tr("RDP certificate") } else { &log.status };
+        let text = egui::RichText::new(status).heading();
+        ui.label(if failed { text.color(color(theme::ERROR)) } else { text });
+        ui.add_space(10.);
+        let limit = if certificate { height * 0.2 } else { (ui.available_height() - 70.).min(320.) };
+        egui::Frame::none().fill(color(theme::SURFACE)).inner_margin(10.).show(ui, |ui| {
+            egui::ScrollArea::vertical().id_salt("connection-log").max_height(limit.max(32.)).stick_to_bottom(true).show(ui, |ui| {
+                ui.with_layout(egui::Layout::top_down(egui::Align::Min), |ui| {
+                    ui.set_min_width(ui.available_width());
+                    for line in &log.lines {
+                        ui.monospace(line);
+                    }
+                });
+            });
+        });
+        ui.add_space(10.);
+    });
 }
 
 fn bar(ui: &mut egui::Ui, controls: impl FnOnce(&mut egui::Ui)) {
@@ -301,7 +334,9 @@ fn grid(ui: &mut egui::Ui, desktops: &[Desktop], next: &mut View) {
 }
 
 pub struct Viewer {
-    requests: Receiver<(u64, DesktopRequest)>,
+    requests: Receiver<WindowInput>,
+    vpn_log: Option<ConnectionLog>,
+    vpn_failed: bool,
     desktops: Vec<Desktop>,
     spare: Vec<Texture>,
     view: View,
@@ -309,9 +344,11 @@ pub struct Viewer {
 }
 
 impl Viewer {
-    pub fn new(requests: Receiver<(u64, DesktopRequest)>) -> Self {
+    pub fn new(requests: Receiver<WindowInput>, isolated: bool) -> Self {
         Self {
             requests,
+            vpn_log: isolated.then(|| ConnectionLog::new(true)),
+            vpn_failed: false,
             desktops: Vec::new(),
             spare: Vec::new(),
             view: View::Windows,
@@ -339,19 +376,53 @@ impl Viewer {
 
 impl eframe::App for Viewer {
     fn update(&mut self, ctx: &Context, native: &mut eframe::Frame) {
-        if ctx.input(|i| i.viewport().close_requested()) {
-            ctx.send_viewport_cmd(ViewportCommand::CancelClose);
-        }
-        for (id, mut request) in self.requests.try_iter() {
+        for input in self.requests.try_iter() {
+            let (id, mut request) = match input {
+                WindowInput::Log(step) => {
+                    if let Some(log) = &mut self.vpn_log {
+                        log.push(step);
+                    }
+                    continue;
+                }
+                WindowInput::Failed(error) => {
+                    if let Some(log) = &mut self.vpn_log {
+                        log.finish(&error);
+                        self.vpn_failed = true;
+                    }
+                    continue;
+                }
+                WindowInput::Connect(id, request) => (id, *request),
+            };
             if request.profile.dynamic_resolution() {
                 if let Some(size) = desktop_size(ctx.screen_rect().size(), ctx.pixels_per_point()) {
                     (request.profile.width, request.profile.height) = size;
                 }
             }
+            let log = self.vpn_log.take();
             match Desktop::open(id, request, ctx) {
-                Ok(desktop) => self.desktops.push(desktop),
+                Ok(mut desktop) => {
+                    if let Some(log) = log {
+                        desktop.log = log;
+                    }
+                    self.desktops.push(desktop);
+                }
                 Err(error) => report(id, DesktopEvent::Closed(Some(error.to_string()))),
             }
+        }
+        if let Some(log) = &self.vpn_log {
+            egui::CentralPanel::default().frame(egui::Frame::none().fill(color(theme::BACKGROUND))).show(ctx, |ui| {
+                connection_panel(ui, log, self.vpn_failed, false);
+                if ui.button(tr("Close")).clicked() {
+                    ctx.send_viewport_cmd(ViewportCommand::Close);
+                }
+            });
+            if ctx.input(|i| i.key_pressed(Key::Escape)) {
+                ctx.send_viewport_cmd(ViewportCommand::Close);
+            }
+            return;
+        }
+        if ctx.input(|i| i.viewport().close_requested()) {
+            ctx.send_viewport_cmd(ViewportCommand::CancelClose);
         }
         for desktop in &mut self.desktops {
             if let Err(error) = desktop.update(ctx, native, &mut self.spare) {
@@ -589,7 +660,6 @@ pub fn in_tab(request: DesktopRequest) -> anyhow::Result<()> {
     let mut writer = std::io::BufWriter::new(std::io::stdout().lock());
     let mut pixels = Vec::new();
     let mut cert = None;
-    let mut status = String::new();
     let session = &mut desktop.session;
     session.direct = desktop.profile.protocol == Protocol::Rdp;
     let mut previous = TabControls::default();
@@ -601,7 +671,7 @@ pub fn in_tab(request: DesktopRequest) -> anyhow::Result<()> {
             }
         }
         let mut send = |event: TabOutput| writeln!(writer, "{}", serde_json::to_string(&event)?);
-        let (frame, finished, info, prompt, controls, usb, clipboard, indicators) = {
+        let (frame, progress, closed, prompt, controls, usb, clipboard, indicators) = {
             let mut display = session.output.display.lock().unwrap();
             let controls = TabControls {
                 transfer: display.transfer,
@@ -622,8 +692,8 @@ pub fn in_tab(request: DesktopRequest) -> anyhow::Result<()> {
             };
             (
                 display.frame.take(),
-                display.finished,
-                display.status.clone(),
+                std::mem::take(&mut display.progress),
+                display.finished.then(|| std::mem::take(&mut display.status)),
                 display.certificate.take(),
                 controls,
                 display.usb.take(),
@@ -631,14 +701,13 @@ pub fn in_tab(request: DesktopRequest) -> anyhow::Result<()> {
                 (display.caps_lock, display.num_lock),
             )
         };
-        if finished {
-            send(TabOutput::Closed(info))?;
+        for step in progress {
+            send(TabOutput::Progress(step))?;
+        }
+        if let Some(message) = closed {
+            send(TabOutput::Closed(message))?;
             writer.flush()?;
             break;
-        }
-        if info != status {
-            status = info;
-            send(TabOutput::Status(status.clone()))?;
         }
         if let Some((prompt, reply)) = prompt {
             send(TabOutput::Certificate(prompt.fingerprint))?;

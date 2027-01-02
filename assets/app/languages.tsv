@@ -1476,3 +1476,312 @@ Unknown desktop action.	Неизвестное действие с удалён�
 Unknown tab action.	Неизвестное действие с вкладкой.	Unbekannte Tab-Aktion.	Acción de pestaña desconocida.	Action d'onglet inconnue.	未知的标签页操作。
 Local attachments are read-only.	Локальные вложения доступны только для чтения.	Lokale Anhänge sind schreibgeschützt.	Los archivos adjuntos locales son de solo lectura.	Les pièces jointes locales sont en lecture seule.	本地附件为只读。
 Select a UTF-8 text file of at most 1 MiB.	Выберите текстовый файл UTF-8 размером до 1 МиБ.	Wähle eine UTF-8-Textdatei mit höchstens 1 MiB aus.	Selecciona un archivo de texto UTF-8 de hasta 1 MiB.	Choisissez un fichier texte UTF-8 de 1 Mio maximum.	请选择不超过 1 MiB 的 UTF-8 文本文件。
+An IP uses ping. Add a port to test TCP.	Для IP используется ping. Укажите порт для проверки TCP.	Eine IP wird mit Ping geprüft. Gib für TCP einen Port an.	Una IP se comprueba con ping. Añade un puerto para probar TCP.	Une IP seule utilise ping. Ajoutez un port pour tester TCP.	只输入 IP 时使用 ping。添加端口可测试 TCP。
+Availability check: public IP or IP:port (optional)	Доступность: внешний IP или IP:порт (необязательно)	Erreichbarkeit: öffentliche IP oder IP:Port (optional)	Disponibilidad: IP pública o IP:puerto (opcional)	Disponibilité : IP publique ou IP:port (facultatif)	可达性检查：公网 IP 或 IP:端口（可选）
+Cannot read the VPN profiles.	Не удалось прочитать профили VPN.	VPN-Profile konnten nicht gelesen werden.	No se pudieron leer los perfiles VPN.	Impossible de lire les profils VPN.	无法读取 VPN 配置。
+Cannot save the VPN profiles.	Не удалось сохранить профили VPN.	VPN-Profile konnten nicht gespeichert werden.	No se pudieron guardar los perfiles VPN.	Impossible d'enregistrer les profils VPN.	无法保存 VPN 配置。
+Check availability	Проверить доступность	Erreichbarkeit prüfen	Comprobar disponibilidad	Vérifier la disponibilité	检查可达性
+Check the VPN username and password.	Проверьте имя пользователя и пароль VPN.	Prüfe den VPN-Benutzernamen und das Passwort.	Comprueba el usuario y la contraseña de la VPN.	Vérifiez le nom d'utilisateur et le mot de passe du VPN.	请检查 VPN 用户名和密码。
+Choose a self-contained OpenVPN client file with a remote server and inline certificates.	Выберите клиентский файл OpenVPN с адресом сервера и встроенными сертификатами.	Wähle eine OpenVPN-Clientdatei mit Serveradresse und eingebetteten Zertifikaten.	Elige un archivo de cliente OpenVPN con la dirección del servidor y los certificados incluidos.	Choisissez un fichier client OpenVPN avec l'adresse du serveur et les certificats intégrés.	请选择包含服务器地址和内嵌证书的 OpenVPN 客户端配置文件。
+Connect VPN	Подключить VPN	VPN verbinden	Conectar VPN	Connecter le VPN	连接 VPN
+Connecting to VPN…	Подключение к VPN…	VPN-Verbindung wird aufgebaut…	Conectando a la VPN…	Connexion au VPN…	正在连接 VPN…
+Checking the VPN profile…	Проверка профиля VPN…	VPN-Profil wird geprüft…	Comprobando el perfil VPN…	Vérification du profil VPN…	正在检查 VPN 配置…
+Opening the VPN connection…	Открытие соединения с VPN-сервером…	Verbindung zum VPN-Server wird aufgebaut…	Abriendo la conexión VPN…	Ouverture de la connexion VPN…	正在建立 VPN 连接…
+Resolving the VPN server address…	Определение адреса VPN-сервера…	Adresse des VPN-Servers wird aufgelöst…	Resolviendo la dirección del servidor VPN…	Résolution de l'adresse du serveur VPN…	正在解析 VPN 服务器地址…
+Waiting for the VPN server…	Ожидание ответа VPN-сервера…	Warten auf den VPN-Server…	Esperando al servidor VPN…	Attente du serveur VPN…	正在等待 VPN 服务器响应…
+Negotiating TLS…	Согласование параметров TLS…	TLS wird ausgehandelt…	Negociando TLS…	Négociation TLS…	正在协商 TLS…
+TLS handshake complete.	Согласование TLS завершено.	TLS-Handshake abgeschlossen.	Negociación TLS completada.	Négociation TLS terminée.	TLS 握手完成。
+Control channel established.	Канал управления установлен.	Steuerkanal aufgebaut.	Canal de control establecido.	Canal de contrôle établi.	控制通道已建立。
+Waiting for authentication…	Ожидание подтверждения входа…	Warten auf Authentifizierung…	Esperando la autenticación…	Attente de l'authentification…	正在等待身份验证…
+Requesting tunnel settings…	Запрос параметров туннеля…	Tunneleinstellungen werden angefordert…	Solicitando los ajustes del túnel…	Demande des paramètres du tunnel…	正在请求隧道设置…
+Waiting for the server configuration…	Ожидание параметров от сервера…	Warten auf die Serverkonfiguration…	Esperando la configuración del servidor…	Attente de la configuration du serveur…	正在等待服务器下发配置…
+Configuring the tunnel address…	Настройка адреса туннеля…	Tunneladresse wird eingerichtet…	Configurando la dirección del túnel…	Configuration de l'adresse du tunnel…	正在设置隧道地址…
+Processing VPN routes…	Обработка маршрутов VPN…	VPN-Routen werden verarbeitet…	Procesando las rutas VPN…	Traitement des routes VPN…	正在处理 VPN 路由…
+VPN tunnel ready.	Туннель VPN готов.	VPN-Tunnel bereit.	Túnel VPN listo.	Tunnel VPN prêt.	VPN 隧道已就绪。
+Using the active VPN tunnel.	Используется уже открытый туннель VPN.	Der aktive VPN-Tunnel wird verwendet.	Se usa el túnel VPN activo.	Le tunnel VPN actif est utilisé.	正在使用已连接的 VPN 隧道。
+Connection test: internal IP or IP:port (optional)	Тест подключения: внутренний IP или IP:порт (необязательно)	Verbindungstest: interne IP oder IP:Port (optional)	Prueba de conexión: IP interna o IP:puerto (opcional)	Test de connexion : IP interne ou IP:port (facultatif)	连接测试：内网 IP 或 IP:端口（可选）
+Create a tunnel in VPN first.	Сначала создайте туннель в разделе VPN.	Erstelle zuerst unter VPN einen Tunnel.	Primero crea un túnel en VPN.	Créez d'abord un tunnel dans VPN.	请先在 VPN 中创建隧道。
+Delete VPN tunnel?	Удалить VPN-туннель?	VPN-Tunnel löschen?	¿Eliminar el túnel VPN?	Supprimer le tunnel VPN ?	删除 VPN 隧道？
+Disconnect this VPN and close its sessions first.	Сначала отключите VPN и закройте его сеансы.	Trenne zuerst das VPN und schließe die Sitzungen.	Desconecta esta VPN y cierra sus sesiones primero.	Déconnectez ce VPN et fermez ses sessions.	请先断开此 VPN 并关闭相关会话。
+Select the same VPN for the host and its SSH gateway.	Выберите один и тот же VPN для хоста и его SSH-шлюза.	Wählen Sie für den Host und sein SSH-Gateway dasselbe VPN aus.	Selecciona la misma VPN para el host y su puerta de enlace SSH.	Sélectionnez le même VPN pour l'hôte et sa passerelle SSH.	请为主机及其 SSH 网关选择同一个 VPN。
+Edit the tunnel to set up a Termian VPN.	Откройте редактор туннеля и настройте VPN в Termian.	Bearbeite den Tunnel, um das VPN in Termian einzurichten.	Edita el túnel para configurar la VPN en Termian.	Modifiez le tunnel pour configurer le VPN dans Termian.	请编辑隧道，在 Termian 中配置 VPN。
+Private key passphrase	Парольная фраза закрытого ключа	Passphrase für den privaten Schlüssel	Frase de contraseña de la clave privada	Phrase de passe de la clé privée	私钥口令
+The passphrase is correct.	Парольная фраза верна.	Die Passphrase ist korrekt.	La frase de contraseña es correcta.	La phrase de passe est correcte.	密钥口令正确。
+Use a single-line passphrase of at most 127 bytes.	Введите парольную фразу в одну строку, не более 127 байт.	Gib die Passphrase in einer Zeile mit höchstens 127 Byte ein.	Introduce la frase de contraseña en una sola línea de hasta 127 bytes.	Saisissez la phrase de passe sur une seule ligne de 127 octets maximum.	请输入单行口令，长度不超过 127 字节。
+Enter a tunnel name.	Введите название туннеля.	Gib einen Tunnelnamen ein.	Introduce un nombre para el túnel.	Saisissez un nom de tunnel.	请输入隧道名称。
+Enter an IP address or IP:port.	Введите IP-адрес или IP:порт.	Gib eine IP-Adresse oder IP:Port ein.	Introduce una dirección IP o IP:puerto.	Saisissez une adresse IP ou IP:port.	请输入 IP 地址或 IP:端口。
+Enter the credentials for this VPN.	Введите имя пользователя и пароль для этого VPN.	Gib die Zugangsdaten für dieses VPN ein.	Introduce las credenciales de esta VPN.	Saisissez les identifiants de ce VPN.	请输入此 VPN 的用户名和密码。
+Hosts using this tunnel will need a new selection.	Для хостов с этим туннелем нужно будет выбрать другой.	Für Hosts mit diesem Tunnel musst du einen anderen auswählen.	Tendrás que elegir otro túnel para los hosts que usan este.	Choisissez un autre tunnel pour les hôtes qui utilisent celui-ci.	使用此隧道的主机需要重新选择隧道。
+Import .ovpn	Импортировать .ovpn	.ovpn importieren	Importar .ovpn	Importer un fichier .ovpn	导入 .ovpn
+How do you want to connect?	Как подключиться?	Wie möchten Sie sich verbinden?	¿Cómo quieres conectarte?	Comment souhaitez-vous vous connecter ?	选择连接方式
+Direct connection	Прямое подключение	Direktverbindung	Conexión directa	Connexion directe	直接连接
+Directly	Напрямую	Direkt	Directamente	En direct	直连
+Automatic sync	Автосинхронизация	Automatische Synchronisierung	Sincronización automática	Synchronisation automatique	自动同步
+Manual sync	Ручная синхронизация	Manuelle Synchronisierung	Sincronización manual	Synchronisation manuelle	手动同步
+Auto tries a direct connection first. If the server is unreachable, it uses the selected VPN tunnel.	В режиме "Авто" клиент сначала подключается напрямую. Если сервер недоступен, клиент использует выбранный VPN-туннель.	Im Modus "Auto" versucht der Client zuerst eine direkte Verbindung. Ist der Server nicht erreichbar, verwendet er den gewählten VPN-Tunnel.	El modo "Auto" intenta primero una conexión directa. Si el servidor no responde, usa el túnel VPN seleccionado.	Le mode "Auto" essaie d'abord une connexion directe. Si le serveur est inaccessible, il utilise le tunnel VPN sélectionné.	自动模式先尝试直连。如果无法访问服务器，则使用所选的 VPN 隧道。
+The VPN server did not supply any DNS servers.	Сервер VPN не передал адреса DNS-серверов.	Der VPN-Server hat keine DNS-Server angegeben.	El servidor VPN no proporcionó servidores DNS.	Le serveur VPN n'a fourni aucun serveur DNS.	VPN 服务器未提供 DNS 服务器。
+Connect directly	Напрямую	Direkt verbinden	Conectar directamente	Connexion directe	直接连接
+Via VPN	Через VPN	Über VPN	Por VPN	Via VPN	通过 VPN
+Sync includes VPN profiles, keys and passwords in the encrypted Personal Vault snapshot.	При синхронизации профили VPN, ключи и пароли входят в зашифрованный снимок личного Vault.	Bei der Synchronisierung enthält der verschlüsselte Snapshot des persönlichen Vaults VPN-Profile, Schlüssel und Passwörter.	La sincronización incluye los perfiles VPN, las claves y las contraseñas en la instantánea cifrada del Vault personal.	La synchronisation inclut les profils VPN, les clés et les mots de passe dans la copie chiffrée du Vault personnel.	同步时，VPN 配置、密钥和密码会保存在个人 Vault 的加密快照中。
+Leave the username and password empty for certificate login.	Для входа по сертификату оставьте имя пользователя и пароль пустыми.	Lass für die Anmeldung mit Zertifikat den Benutzernamen und das Passwort leer.	Deja el usuario y la contraseña en blanco para acceder con certificado.	Pour une connexion par certificat, laissez le nom d'utilisateur et le mot de passe vides.	使用证书登录时，请将用户名和密码留空。
+New VPN tunnel	Новый VPN-туннель	Neuer VPN-Tunnel	Nuevo túnel VPN	Nouveau tunnel VPN	新建 VPN 隧道
+No reply from the VPN test address.	Тестовый адрес VPN не отвечает.	Die VPN-Testadresse antwortet nicht.	La dirección de prueba de la VPN no responde.	L'adresse de test VPN ne répond pas.	VPN 测试地址无响应。
+L2TP/IPsec requires a system VPN. Import an OpenVPN profile.	Для L2TP/IPsec нужен системный VPN. Импортируйте профиль OpenVPN.	L2TP/IPsec erfordert ein systemweites VPN. Importieren Sie ein OpenVPN-Profil.	L2TP/IPsec requiere una VPN del sistema. Importa un perfil de OpenVPN.	L2TP/IPsec nécessite un VPN système. Importez un profil OpenVPN.	L2TP/IPsec 需要系统 VPN。请导入 OpenVPN 配置。
+Save a tunnel and select it in the host editor.	Сохраните туннель и выберите его в редакторе хоста.	Speichere einen Tunnel und wähle ihn im Host-Editor aus.	Guarda un túnel y selecciónalo en el editor de hosts.	Enregistrez un tunnel et sélectionnez-le dans l'éditeur d'hôte.	保存隧道后，在主机编辑器中选择它。
+Select a VPN tunnel on this device.	Выберите VPN-туннель на этом устройстве.	Wähle einen VPN-Tunnel auf diesem Gerät.	Elige un túnel VPN en este dispositivo.	Choisissez un tunnel VPN sur cet appareil.	请在此设备上选择 VPN 隧道。
+For local commands, connect one VPN manually, then open a new terminal.	Для локальных команд подключите один VPN вручную и откройте новый терминал.	Verbinden Sie für lokale Befehle ein VPN manuell und öffnen Sie dann ein neues Terminal.	Para comandos locales, conecta una sola VPN manualmente y abre un terminal nuevo.	Pour les commandes locales, connectez un seul VPN manuellement, puis ouvrez un nouveau terminal.	要运行本地命令，请手动连接一个 VPN，然后打开新终端。
+Keep only one VPN connected manually before opening a local terminal.	Перед открытием локального терминала оставьте подключённым вручную только один VPN.	Lassen Sie nur ein manuell verbundenes VPN aktiv, bevor Sie ein lokales Terminal öffnen.	Deja solo una VPN conectada manualmente antes de abrir un terminal local.	Avant d'ouvrir un terminal local, ne gardez qu'un seul VPN connecté manuellement.	打开本地终端前，请只保留一个手动连接的 VPN。
+Set up on this device	Настроить на этом устройстве	Auf diesem Gerät einrichten	Configurar en este dispositivo	Configurer sur cet appareil	在此设备上设置
+Test connection	Пробное подключение	Verbindung testen	Probar conexión	Tester la connexion	测试连接
+This host requires a desktop VPN tunnel.	Для этого хоста нужен VPN-туннель на компьютере.	Dieser Host benötigt einen VPN-Tunnel auf dem Computer.	Este host necesita un túnel VPN en el ordenador.	Cet hôte nécessite un tunnel VPN sur ordinateur.	此主机需要桌面端 VPN 隧道。
+This tunnel name or VPN account is already in use.	Название туннеля или учётная запись VPN уже используется.	Dieser Tunnelname oder dieses VPN-Konto wird bereits verwendet.	El nombre del túnel o la cuenta de VPN ya está en uso.	Ce nom de tunnel ou ce compte VPN est déjà utilisé.	此隧道名称或 VPN 账号已在使用中。
+Unsupported OpenVPN option on line	Неподдерживаемый параметр OpenVPN в строке	Nicht unterstützte OpenVPN-Option in Zeile	Opción de OpenVPN no admitida en la línea	Option OpenVPN non prise en charge à la ligne	不支持的 OpenVPN 选项，行号：
+Choose an .ovpn file with embedded certificates. Termian includes OpenVPN.	Выберите файл .ovpn со встроенными сертификатами. OpenVPN входит в состав Termian.	Wähle eine .ovpn-Datei mit eingebetteten Zertifikaten. Termian enthält OpenVPN.	Elige un archivo .ovpn con certificados incluidos. Termian incluye OpenVPN.	Choisissez un fichier .ovpn avec des certificats intégrés. Termian inclut OpenVPN.	请选择内嵌证书的 .ovpn 文件。Termian 已内置 OpenVPN。
+VPN	VPN	VPN	VPN	VPN	VPN
+VPN connected manually.	VPN подключён вручную.	VPN manuell verbunden.	VPN conectada manualmente.	VPN connecté manuellement.	已手动连接 VPN。
+VPN connection test passed.	Пробное подключение к VPN прошло успешно.	VPN-Verbindungstest erfolgreich.	Prueba de conexión VPN correcta.	Test de connexion VPN réussi.	VPN 连接测试成功。
+VPN connection timed out.	Время ожидания подключения к VPN истекло.	Zeitüberschreitung beim VPN-Verbindungsaufbau.	Se agotó el tiempo de espera al conectar la VPN.	Délai de connexion au VPN dépassé.	VPN 连接超时。
+VPN endpoint reachable.	Адрес VPN доступен.	VPN-Adresse erreichbar.	Dirección VPN accesible.	Adresse VPN accessible.	VPN 地址可达。
+Could not establish the VPN connection.	Не удалось подключиться к VPN.	Die VPN-Verbindung konnte nicht hergestellt werden.	No se pudo establecer la conexión VPN.	Impossible d'établir la connexion VPN.	无法建立 VPN 连接。
+Termian could not start OpenVPN.	Termian не удалось запустить OpenVPN.	Termian konnte OpenVPN nicht starten.	Termian no pudo iniciar OpenVPN.	Termian n'a pas pu démarrer OpenVPN.	Termian 无法启动 OpenVPN。
+OpenVPN rejected the settings in the .ovpn file.	OpenVPN отклонил настройки из файла .ovpn.	OpenVPN hat die Einstellungen in der .ovpn-Datei abgelehnt.	OpenVPN rechazó la configuración del archivo .ovpn.	OpenVPN a refusé les paramètres du fichier .ovpn.	OpenVPN 拒绝了 .ovpn 文件中的设置。
+OpenVPN could not read the private key. Check its passphrase.	OpenVPN не смог прочитать закрытый ключ. Проверьте парольную фразу ключа.	OpenVPN konnte den privaten Schlüssel nicht lesen. Prüfe die Passphrase.	OpenVPN no pudo leer la clave privada. Comprueba su frase de contraseña.	OpenVPN n'a pas pu lire la clé privée. Vérifiez sa phrase secrète.	OpenVPN 无法读取私钥。请检查私钥口令。
+OpenVPN could not read a certificate in the .ovpn file.	OpenVPN не смог прочитать сертификат в файле .ovpn.	OpenVPN konnte ein Zertifikat in der .ovpn-Datei nicht lesen.	OpenVPN no pudo leer un certificado del archivo .ovpn.	OpenVPN n'a pas pu lire un certificat du fichier .ovpn.	OpenVPN 无法读取 .ovpn 文件中的证书。
+Check the tls-auth or tls-crypt key in the .ovpn file.	Проверьте ключ tls-auth или tls-crypt в файле .ovpn.	Prüfe den Schlüssel für tls-auth oder tls-crypt in der .ovpn-Datei.	Comprueba la clave tls-auth o tls-crypt del archivo .ovpn.	Vérifiez la clé tls-auth ou tls-crypt du fichier .ovpn.	请检查 .ovpn 文件中的 tls-auth 或 tls-crypt 密钥。
+OpenVPN could not verify the server certificate.	OpenVPN не смог проверить сертификат сервера.	OpenVPN konnte das Serverzertifikat nicht überprüfen.	OpenVPN no pudo verificar el certificado del servidor.	OpenVPN n'a pas pu vérifier le certificat du serveur.	OpenVPN 无法验证服务器证书。
+The VPN server rejected the login.	VPN-сервер отклонил вход.	Der VPN-Server hat die Anmeldung abgelehnt.	El servidor VPN rechazó el inicio de sesión.	Le serveur VPN a refusé la connexion au compte.	VPN 服务器拒绝了登录请求。
+OpenVPN and the server have no common cipher.	У OpenVPN и сервера нет общего алгоритма шифрования.	OpenVPN und der Server haben kein gemeinsames Verschlüsselungsverfahren.	OpenVPN y el servidor no tienen ningún cifrado en común.	OpenVPN et le serveur ne prennent en charge aucun algorithme de chiffrement commun.	OpenVPN 与服务器没有共同支持的加密算法。
+OpenVPN does not support a cipher or hash in the .ovpn file.	OpenVPN не поддерживает алгоритм шифрования или хеширования из файла .ovpn.	OpenVPN unterstützt ein Verschlüsselungs- oder Hashverfahren in der .ovpn-Datei nicht.	OpenVPN no admite un algoritmo de cifrado o hash del archivo .ovpn.	OpenVPN ne prend pas en charge un algorithme de chiffrement ou de hachage du fichier .ovpn.	OpenVPN 不支持 .ovpn 文件中的某种加密或哈希算法。
+The OpenVPN TLS handshake failed.	OpenVPN не удалось установить TLS-соединение.	Der TLS-Handshake von OpenVPN ist fehlgeschlagen.	Falló la negociación TLS de OpenVPN.	La négociation TLS d'OpenVPN a échoué.	OpenVPN TLS 握手失败。
+OpenVPN could not reach the server.	OpenVPN не смог связаться с сервером.	OpenVPN konnte den Server nicht erreichen.	OpenVPN no pudo contactar con el servidor.	OpenVPN n'a pas pu joindre le serveur.	OpenVPN 无法连接到服务器。
+OpenVPN could not set up the private tunnel.	OpenVPN не удалось создать туннель внутри Termian.	OpenVPN konnte den Tunnel in Termian nicht einrichten.	OpenVPN no pudo crear el túnel en Termian.	OpenVPN n'a pas pu créer le tunnel dans Termian.	OpenVPN 无法在 Termian 内建立隧道。
+VPN is still in use.	VPN ещё используется.	VPN wird noch verwendet.	La VPN sigue en uso.	Le VPN est toujours utilisé.	VPN 仍在使用中。
+No ping reply from the VPN server. Try a TCP test address.	VPN-сервер не ответил на ping. Попробуйте указать IP и порт для проверки TCP.	Der VPN-Server antwortet nicht auf Ping. Gib eine IP und einen Port für den TCP-Test an.	El servidor VPN no responde al ping. Prueba con una IP y un puerto TCP.	Le serveur VPN ne répond pas au ping. Essayez une adresse IP avec un port TCP.	VPN 服务器未响应 ping。请尝试输入 IP 地址和端口测试 TCP。
+VPN tunnel	VPN-туннель	VPN-Tunnel	Túnel VPN	Tunnel VPN	VPN 隧道
+VPN tunnels	VPN-туннели	VPN-Tunnel	Túneles VPN	Tunnels VPN	VPN 隧道
+Connection failed	Не удалось подключиться	Verbindung fehlgeschlagen	No se pudo conectar	Échec de la connexion	连接失败
+Configuring VPN encryption…	Настраиваем шифрование VPN…	VPN-Verschlüsselung wird eingerichtet…	Configurando el cifrado de la VPN…	Configuration du chiffrement du VPN…	正在配置 VPN 加密…
+Connecting to the VPN relay…	Подключаемся к локальному ретранслятору VPN…	Verbindung zum VPN-Relay wird hergestellt…	Conectando al relé de la VPN…	Connexion au relais VPN…	正在连接 VPN 中继…
+Connecting to the Remote Desktop Gateway…	Подключаемся к шлюзу удалённых рабочих столов…	Verbindung zum Remotedesktopgateway wird hergestellt…	Conectando a la puerta de enlace de Escritorio remoto…	Connexion à la passerelle Bureau à distance…	正在连接远程桌面网关…
+Opening a TCP connection to the server…	Устанавливаем TCP-соединение с сервером…	TCP-Verbindung zum Server wird hergestellt…	Abriendo una conexión TCP con el servidor…	Ouverture de la connexion TCP au serveur…	正在与服务器建立 TCP 连接…
+Connecting to the server through VPN…	Подключаемся к серверу через VPN…	Verbindung zum Server über VPN wird hergestellt…	Conectando al servidor por VPN…	Connexion au serveur via le VPN…	正在通过 VPN 连接服务器…
+Checking the server certificate…	Проверяем сертификат сервера…	Serverzertifikat wird geprüft…	Verificando el certificado del servidor…	Vérification du certificat du serveur…	正在验证服务器证书…
+Verifying sign-in credentials…	Проверяем данные для входа…	Anmeldedaten werden geprüft…	Verificando las credenciales de acceso…	Vérification des identifiants…	正在验证登录凭据…
+Waiting for the first screen update…	Ждём первый кадр с сервера…	Warten auf das erste Bild vom Server…	Esperando la primera imagen del servidor…	En attente de la première image du serveur…	正在等待服务器发送第一帧画面…
+Negotiating RDP settings…	Согласовываем параметры RDP с сервером…	RDP-Einstellungen werden mit dem Server ausgehandelt…	Negociando la configuración de RDP con el servidor…	Négociation des paramètres RDP avec le serveur…	正在与服务器协商 RDP 设置…
+Starting the remote desktop session…	Запускаем сеанс удалённого рабочего стола…	Remotedesktopsitzung wird gestartet…	Iniciando la sesión de escritorio remoto…	Démarrage de la session Bureau à distance…	正在启动远程桌面会话…
+Waiting for browser sign-in	Ждём входа через браузер…	Warten auf Anmeldung im Browser…	Esperando el inicio de sesión en el navegador…	En attente de la connexion dans le navigateur…	正在等待浏览器登录…
+Starting the VNC session…	Запускаем сеанс VNC…	VNC-Sitzung wird gestartet…	Iniciando la sesión VNC…	Démarrage de la session VNC…	正在启动 VNC 会话…
+Could not save the host: {error}	Не удалось сохранить хост: {error}	Host konnte nicht gespeichert werden: {error}	No se pudo guardar el host: {error}	Impossible d'enregistrer l'hôte : {error}	无法保存主机：{error}
+Image	Изображение	Bild	Imagen	Image	图像
+Add to Workspace	Добавить в рабочее пространство	Zum Arbeitsbereich hinzufügen	Añadir al espacio de trabajo	Ajouter à l'espace de travail	添加到工作区
+this host	этого хоста	diesen Host	este host	cet hôte	此主机
+Remove identity	Удалить профиль доступа	Identität entfernen	Eliminar identidad	Supprimer l'identité	删除身份
+Are you sure you want to delete this identity?	Удалить этот профиль доступа?	Diese Identität wirklich löschen?	¿Quieres eliminar esta identidad?	Voulez-vous supprimer cette identité ?	确定要删除此身份吗？
+Exported	Экспортировано	Exportiert	Exportado	Exporté	已导出
+Set a lock password	Задайте пароль блокировки	Sperrpasswort festlegen	Establecer contraseña de bloqueo	Définir un mot de passe de verrouillage	设置锁定密码
+Sessions you open are recorded here, encrypted. Recordings are kept for 60 days.	Здесь хранятся зашифрованные записи сеансов. Срок хранения: 60 дней.	Ihre Sitzungen werden verschlüsselt aufgezeichnet und hier 60 Tage lang gespeichert.	Las sesiones se graban y se guardan aquí cifradas durante 60 días.	Les sessions sont enregistrées et conservées ici sous forme chiffrée pendant 60 jours.	会话记录加密保存在此处，保留 60 天。
+Create "{name}"	Создать «{name}»	„{name}“ erstellen	Crear «{name}»	Créer « {name} »	创建“{name}”
+Local Port Forwarding	Локальный проброс портов	Lokale Portweiterleitung	Reenvío de puertos local	Redirection de ports locale	本地端口转发
+Remote Port Forwarding	Удалённый проброс портов	Entfernte Portweiterleitung	Reenvío de puertos remoto	Redirection de ports distante	远程端口转发
+Dynamic Port Forwarding	Динамический проброс портов	Dynamische Portweiterleitung	Reenvío de puertos dinámico	Redirection de ports dynamique	动态端口转发
+Set up port forwarding	Настройте проброс портов	Portweiterleitung einrichten	Configurar el reenvío de puertos	Configurer la redirection de ports	设置端口转发
+Save port forwarding to access databases, web apps, and other services.	Сохраните правило проброса портов для доступа к базам данных, веб-приложениям и другим сервисам.	Speichern Sie eine Portweiterleitung für den Zugriff auf Datenbanken, Webanwendungen und andere Dienste.	Guarda una regla de reenvío de puertos para acceder a bases de datos, aplicaciones web y otros servicios.	Enregistrez une règle de redirection de ports pour accéder aux bases de données, aux applications web et à d'autres services.	保存端口转发规则以访问数据库、Web 应用和其他服务。
+Active	Активно	Aktiv	Activo	Actif	已启用
+Active on {address}:{port}	Активно на {address}:{port}	Aktiv auf {address}:{port}	Activo en {address}:{port}	Actif sur {address}:{port}	已在 {address}:{port} 上启用
+Shell integration (record commands)	Интеграция с оболочкой (запись команд)	Shell-Integration (Befehle aufzeichnen)	Integración con el shell (registrar comandos)	Intégration au shell (enregistrer les commandes)	Shell 集成（记录命令）
+Scrollback	Буфер прокрутки	Scrollpuffer	Búfer de desplazamiento	Historique de défilement	回滚缓冲区
+Do you want custom rules for terminal output colors?	Хотите задавать свои правила окраски вывода терминала?	Möchten Sie eigene Farbregeln für die Terminalausgabe festlegen?	¿Quieres definir reglas de color para la salida del terminal?	Voulez-vous définir vos propres règles de couleur pour la sortie du terminal ?	想自定义终端输出的着色规则吗？
+Let us know	Напишите нам	Feedback geben	Cuéntanos	Donnez votre avis	告诉我们
+On the first connection, Termian detects the operating system to show its icon in the host list.	При первом подключении Termian определяет операционную систему, чтобы показать её значок в списке хостов.	Bei der ersten Verbindung erkennt Termian das Betriebssystem und zeigt sein Symbol in der Hostliste an.	En la primera conexión, Termian detecta el sistema operativo para mostrar su icono en la lista de hosts.	À la première connexion, Termian détecte le système d'exploitation pour afficher son icône dans la liste des hôtes.	首次连接时，Termian 会检测操作系统，以便在主机列表中显示对应的图标。
+Termian runs a detection script only if the server does not report its operating system.	Termian запускает скрипт определения ОС, только если сервер не сообщил свою операционную систему.	Termian führt nur dann ein Erkennungsskript aus, wenn der Server sein Betriebssystem nicht meldet.	Termian solo ejecuta un script de detección si el servidor no indica su sistema operativo.	Termian exécute un script de détection uniquement si le serveur n'indique pas son système d'exploitation.	仅当服务器未报告操作系统时，Termian 才会运行检测脚本。
+No	Без чётности	Keine	Sin paridad	Aucune	无
+Odd	Нечётная	Ungerade	Impar	Impaire	奇校验
+Even	Чётная	Gerade	Par	Paire	偶校验
+Connection to "{}" established	Установлено соединение с «{}»	Verbindung zu „{}“ hergestellt	Conexión con «{}» establecida	Connexion à « {} » établie	已连接到“{}”
+Session closed	Сеанс закрыт	Sitzung beendet	Sesión cerrada	Session fermée	会话已关闭
+Reconnect failed: {reason}	Не удалось подключиться повторно: {reason}	Erneute Verbindung fehlgeschlagen: {reason}	Error al reconectar: {reason}	Échec de la reconnexion : {reason}	重新连接失败：{reason}
+Could not start a local shell: {error}	Не удалось запустить локальную оболочку: {error}	Lokale Shell konnte nicht gestartet werden: {error}	No se pudo iniciar el shell local: {error}	Impossible de démarrer le shell local : {error}	无法启动本地 Shell：{error}
+Could not save changes: {error}	Не удалось сохранить изменения: {error}	Änderungen konnten nicht gespeichert werden: {error}	No se pudieron guardar los cambios: {error}	Impossible d'enregistrer les modifications : {error}	无法保存更改：{error}
+Could not import known hosts: {error}	Не удалось импортировать известные хосты: {error}	Bekannte Hosts konnten nicht importiert werden: {error}	No se pudieron importar los hosts conocidos: {error}	Impossible d'importer les hôtes connus : {error}	无法导入已知主机：{error}
+Could not remove the known host: {error}	Не удалось удалить известный хост: {error}	Bekannter Host konnte nicht entfernt werden: {error}	No se pudo eliminar el host conocido: {error}	Impossible de supprimer l'hôte connu : {error}	无法移除已知主机：{error}
+Could not open Settings: {error}	Не удалось открыть настройки: {error}	Einstellungen konnten nicht geöffnet werden: {error}	No se pudieron abrir los ajustes: {error}	Impossible d'ouvrir les paramètres : {error}	无法打开设置：{error}
+{} SHA256 fingerprint:	Отпечаток SHA256 ключа {}:	SHA256-Fingerabdruck für {}:	Huella SHA256 de {}:	Empreinte SHA256 de {} :	{} 的 SHA256 指纹：
+Open Hosts Page	Открыть список хостов	Hostliste öffnen	Abrir lista de hosts	Ouvrir la liste des hôtes	打开主机列表
+Open Local Terminal	Открыть локальный терминал	Lokales Terminal öffnen	Abrir terminal local	Ouvrir le terminal local	打开本地终端
+Open Serial Connection	Открыть последовательное соединение	Serielle Verbindung öffnen	Abrir conexión serie	Ouvrir une connexion série	打开串口连接
+Close Tab	Закрыть вкладку	Tab schließen	Cerrar pestaña	Fermer l'onglet	关闭标签页
+Next Tab	Следующая вкладка	Nächster Tab	Pestaña siguiente	Onglet suivant	下一个标签页
+Previous Tab	Предыдущая вкладка	Vorheriger Tab	Pestaña anterior	Onglet précédent	上一个标签页
+Open Port Forwarding	Открыть проброс портов	Portweiterleitung öffnen	Abrir reenvío de puertos	Ouvrir la redirection de ports	打开端口转发
+Open Command Palette	Открыть палитру команд	Befehlspalette öffnen	Abrir paleta de comandos	Ouvrir la palette de commandes	打开命令面板
+Jump To	Перейти к	Springen zu	Ir a	Aller à	跳转到
+Clear Terminal Buffer	Очистить буфер терминала	Terminalpuffer leeren	Vaciar búfer del terminal	Vider le tampon du terminal	清空终端缓冲区
+Show Terminal Side-panel	Показать боковую панель терминала	Terminal-Seitenleiste anzeigen	Mostrar panel lateral del terminal	Afficher le panneau latéral du terminal	显示终端侧栏
+Switch the Broadcast Mode	Переключить режим рассылки	Broadcast-Modus umschalten	Alternar modo de difusión	Basculer le mode de diffusion	切换广播模式
+Open Snippets	Открыть сниппеты	Snippets öffnen	Abrir fragmentos	Ouvrir les extraits	打开代码片段
+PC hotkeys	Сочетания клавиш ПК	PC-Tastenkürzel	Atajos de PC	Raccourcis PC	PC 快捷键
+Mac hotkeys	Сочетания клавиш Mac	Mac-Tastenkürzel	Atajos de Mac	Raccourcis Mac	Mac 快捷键
+Switch to specific Tab [1…9]	Перейти на вкладку [1…9]	Zu Tab [1…9] wechseln	Cambiar a la pestaña [1…9]	Passer à l'onglet [1…9]	切换到指定标签页 [1…9]
+arrows	стрелки	Pfeiltasten	flechas	flèches	方向键
+This will disable the shortcut for "{other}"	Сочетание для действия «{other}» будет отключено	Das Tastenkürzel für „{other}“ wird deaktiviert	Se desactivará el atajo de «{other}»	Le raccourci de « {other} » sera désactivé	将禁用“{other}”的快捷键
+SFTP connection closed	Соединение SFTP закрыто	SFTP-Verbindung geschlossen	Conexión SFTP cerrada	Connexion SFTP fermée	SFTP 连接已关闭
+SHA-256 verified: {n}	Проверено по SHA-256: {n}	Mit SHA-256 geprüft: {n}	Verificados con SHA-256: {n}	Vérifiés par SHA-256 : {n}	已通过 SHA-256 验证：{n}
+What do you want to do?	Что вы хотите сделать?	Was möchten Sie tun?	¿Qué quieres hacer?	Que voulez-vous faire ?	您要怎么做？
+Files being edited on {host}: {count}. Discard changes and connect to a different server?	Открыто для редактирования на {host}: {count}. Отменить изменения и подключиться к другому серверу?	Auf {host} bearbeitete Dateien: {count}. Änderungen verwerfen und mit einem anderen Server verbinden?	Archivos en edición en {host}: {count}. ¿Descartar los cambios y conectar a otro servidor?	Fichiers en cours de modification sur {host} : {count}. Ignorer les modifications et se connecter à un autre serveur ?	正在编辑 {host} 上的 {count} 个文件。要放弃更改并连接到其他服务器吗？
+An item named "{}" already exists in this location.	Здесь уже есть объект с именем «{}».	Hier gibt es bereits ein Element namens „{}“.	Ya existe un elemento llamado «{}» en esta ubicación.	Un élément nommé « {} » existe déjà à cet emplacement.	此位置已存在名为“{}”的项目。
+Do you want to replace it with the one you are moving?	Заменить его перемещаемым объектом?	Durch das verschobene Element ersetzen?	¿Quieres sustituirlo por el que estás moviendo?	Le remplacer par celui que vous déplacez ?	要用正在移动的项目替换它吗？
+Modified open files: {}	Изменено открытых файлов: {}	Geänderte offene Dateien: {}	Archivos abiertos modificados: {}	Fichiers ouverts modifiés : {}	已修改的打开文件数：{}
+All transfers ({count})	Все передачи ({count})	Alle Übertragungen ({count})	Todas las transferencias ({count})	Tous les transferts ({count})	全部传输 ({count})
+{} of {} files	Файлов: {} из {}	{} von {} Dateien	{} de {} archivos	{} fichiers sur {}	文件：{} / {}
+Access granted	Доступ есть	Zugriff erlaubt	Acceso concedido	Accès autorisé	已授权
+Access denied	Нет доступа	Zugriff verweigert	Acceso denegado	Accès refusé	无权访问
+Folder missing	Папки нет	Ordner fehlt	Falta la carpeta	Dossier introuvable	文件夹不存在
+Could not check	Не удалось проверить	Prüfung fehlgeschlagen	No se pudo comprobar	Vérification impossible	无法检查
+Home folder	Домашняя папка	Benutzerordner	Carpeta personal	Dossier de départ	个人文件夹
+Desktop	Рабочий стол	Schreibtisch	Escritorio	Bureau	桌面
+Documents	Документы	Dokumente	Documentos	Documents	文稿
+Downloads	Загрузки	Downloads	Descargas	Téléchargements	下载
+Full Disk Access	Полный доступ к диску	Festplattenvollzugriff	Acceso total al disco	Accès complet au disque	完全磁盘访问权限
+~/Library and system folders	~/Library и системные папки	~/Library und Systemordner	~/Library y carpetas del sistema	~/Library et dossiers système	~/Library 和系统文件夹
+The Local pane in SFTP uses files on this Mac. macOS asks once for access to Desktop, Documents and Downloads. If you denied access, enable Termian in System Settings > Privacy & Security > Files and Folders. The status below updates automatically.	Панель «Локально» в SFTP работает с файлами этого Mac. macOS один раз запрашивает доступ к рабочему столу, документам и загрузкам. Если вы отказали, разрешите доступ для Termian в разделе «Системные настройки» > «Конфиденциальность и безопасность» > «Файлы и папки». Статус ниже обновляется автоматически.	Der lokale SFTP-Bereich greift auf Dateien dieses Mac zu. macOS fragt einmal nach Zugriff auf Schreibtisch, Dokumente und Downloads. Falls Sie den Zugriff abgelehnt haben, erlauben Sie ihn für Termian unter Systemeinstellungen > Datenschutz & Sicherheit > Dateien und Ordner. Der Status unten wird automatisch aktualisiert.	El panel local de SFTP usa archivos de este Mac. macOS pide acceso al escritorio, los documentos y las descargas una sola vez. Si lo denegaste, permite el acceso a Termian en Ajustes del Sistema > Privacidad y seguridad > Archivos y carpetas. El estado se actualiza automáticamente.	Le volet local SFTP utilise les fichiers de ce Mac. macOS demande une fois l'accès au bureau, aux documents et aux téléchargements. En cas de refus, autorisez Termian dans Réglages Système > Confidentialité et sécurité > Fichiers et dossiers. L'état ci-dessous se met à jour automatiquement.	SFTP 的本地面板使用此 Mac 上的文件。macOS 只会询问一次是否允许访问桌面、文稿和下载文件夹。如果之前拒绝了访问，请在“系统设置”>“隐私与安全性”>“文件与文件夹”中允许 Termian 访问。下方状态会自动更新。
+Remove saved password	Удалить сохранённый пароль	Gespeichertes Passwort entfernen	Eliminar contraseña guardada	Supprimer le mot de passe enregistré	删除已保存的密码
+Search results	Результаты поиска	Suchergebnisse	Resultados de búsqueda	Résultats de recherche	搜索结果
+Forget this saved host key?	Удалить сохранённый ключ хоста?	Diesen gespeicherten Hostschlüssel entfernen?	¿Olvidar esta clave de host guardada?	Oublier cette clé d'hôte enregistrée ?	要忘记此已保存的主机密钥吗？
+Saved comment	Сохранённый комментарий	Gespeicherter Kommentar	Comentario guardado	Commentaire enregistré	已保存的备注
+Script	Скрипт	Skript	Script	Script	脚本
+Enter a port from {min} to 65535	Введите порт от {min} до 65535	Port zwischen {min} und 65535 eingeben	Introduce un puerto entre {min} y 65535	Saisissez un port entre {min} et 65535	请输入 {min} 到 65535 之间的端口号
+Second terminal pane	Вторая панель терминала	Zweiter Terminalbereich	Segundo panel del terminal	Deuxième volet du terminal	第二个终端窗格
+Termian {version} is ready to install. Installation closes open sessions.	Termian {version} готов к установке. При установке открытые сеансы закроются.	Termian {version} kann installiert werden. Die Installation beendet offene Sitzungen.	Termian {version} está listo para instalarse. La instalación cerrará las sesiones abiertas.	Termian {version} est prêt à être installé. L'installation fermera les sessions ouvertes.	Termian {version} 已准备好安装。安装将关闭所有打开的会话。
+Open Settings > Version.	Откройте «Настройки» > «Версия».	Öffnen Sie Einstellungen > Version.	Abre Configuración > Versión.	Ouvrez Paramètres > Version.	打开“设置”>“版本”。
+Operation interrupted.	Операция прервана.	Vorgang unterbrochen.	Operación interrumpida.	Opération interrompue.	操作已中断。
+Invalid Vault path.	Неверный путь к Vault.	Ungültiger Vault-Pfad.	Ruta de Vault no válida.	Chemin du Vault incorrect.	Vault 路径无效。
+Enter the address without a username or port.	Введите адрес без имени пользователя и порта.	Adresse ohne Benutzernamen oder Port eingeben.	Introduce la dirección sin usuario ni puerto.	Saisissez l'adresse sans nom d'utilisateur ni port.	请输入地址，不要包含用户名或端口。
+Enter the port in the separate field.	Укажите порт в отдельном поле.	Port im eigenen Feld eingeben.	Introduce el puerto en el campo correspondiente.	Saisissez le port dans le champ prévu.	请在单独的字段中输入端口。
+The port must be between 1 and 65535.	Порт должен быть от 1 до 65535.	Der Port muss zwischen 1 und 65535 liegen.	El puerto debe estar entre 1 y 65535.	Le port doit être compris entre 1 et 65535.	端口必须在 1 到 65535 之间。
+Invalid host.	Некорректный хост.	Ungültiger Host.	Host no válido.	Hôte incorrect.	主机无效。
+Select a protocol.	Выберите протокол.	Protokoll auswählen.	Selecciona un protocolo.	Sélectionnez un protocole.	请选择协议。
+Identity not found.	Профиль доступа не найден.	Identität nicht gefunden.	Identidad no encontrada.	Identité introuvable.	找不到身份。
+Could not open terminal.	Не удалось открыть терминал.	Terminal konnte nicht geöffnet werden.	No se pudo abrir el terminal.	Impossible d'ouvrir le terminal.	无法打开终端。
+Invalid selection	Недопустимый выбор	Ungültige Auswahl	Selección no válida	Sélection incorrecte	选择无效
+Enter user@host:port.	Введите пользователь@хост:порт.	Benutzer@Host:Port eingeben.	Introduce usuario@host:puerto.	Saisissez utilisateur@hôte:port.	请输入用户名@主机:端口。
+Select a different terminal.	Выберите другой терминал.	Anderes Terminal auswählen.	Selecciona otro terminal.	Sélectionnez un autre terminal.	请选择其他终端。
+Select a connected SSH terminal.	Выберите терминал с активным SSH-подключением.	Terminal mit aktiver SSH-Verbindung auswählen.	Selecciona un terminal con conexión SSH activa.	Sélectionnez un terminal avec une connexion SSH active.	请选择已连接的 SSH 终端。
+Invalid setting	Неверный параметр	Ungültige Einstellung	Ajuste no válido	Paramètre incorrect	设置无效
+The cloud snapshot is empty.	Облачный снимок пуст.	Der Cloud-Snapshot ist leer.	La instantánea en la nube está vacía.	L'instantané dans le cloud est vide.	云端快照为空。
+Verifying host key…	Проверка ключа…	Hostschlüssel wird geprüft…	Verificando clave del host…	Vérification de la clé d'hôte…	正在验证主机密钥…
+Authenticating…	Вход…	Anmeldung läuft…	Autenticando…	Authentification…	正在验证身份…
+Invalid command.	Некорректная команда.	Ungültiger Befehl.	Comando no válido.	Commande incorrecte.	命令无效。
+Restart the app.	Перезапустите приложение.	App neu starten.	Reinicia la aplicación.	Redémarrez l'application.	请重启应用。
+Invalid Vault key.	Некорректный ключ Vault.	Ungültiger Vault-Schlüssel.	Clave de Vault no válida.	Clé du Vault incorrecte.	Vault 密钥无效。
+Vault is not open.	Vault не открыт.	Vault ist nicht geöffnet.	El Vault no está abierto.	Le Vault n'est pas ouvert.	Vault 未打开。
+Invalid provider	Неверный провайдер	Ungültiger Anbieter	Proveedor no válido	Fournisseur incorrect	提供商无效
+Invalid command	Неверная команда	Ungültiger Befehl	Comando no válido	Commande incorrecte	命令无效
+Could not display SFTP events.	Не удалось показать события SFTP.	SFTP-Ereignisse konnten nicht angezeigt werden.	No se pudieron mostrar los eventos SFTP.	Impossible d'afficher les événements SFTP.	无法显示 SFTP 事件。
+Wait for the folder listing.	Дождитесь загрузки содержимого папки.	Warten Sie, bis der Ordnerinhalt geladen ist.	Espera a que se cargue el contenido de la carpeta.	Attendez le chargement du contenu du dossier.	请等待文件夹内容加载完成。
+Select files.	Выберите файлы.	Dateien auswählen.	Selecciona archivos.	Sélectionnez des fichiers.	请选择文件。
+Select a regular file.	Выберите обычный файл.	Reguläre Datei auswählen.	Selecciona un archivo normal.	Sélectionnez un fichier ordinaire.	请选择普通文件。
+Finish the current file transfer first.	Сначала завершите текущую передачу файлов.	Beenden Sie zuerst die laufende Dateiübertragung.	Termina primero la transferencia actual.	Terminez d'abord le transfert en cours.	请先完成当前文件传输。
+File not found.	Файл не найден.	Datei nicht gefunden.	Archivo no encontrado.	Fichier introuvable.	找不到文件。
+Invalid file name.	Недопустимое имя файла.	Ungültiger Dateiname.	Nombre de archivo no válido.	Nom de fichier incorrect.	文件名无效。
+Select a regular file or folder.	Выберите обычный файл или папку.	Reguläre Datei oder Ordner auswählen.	Selecciona un archivo normal o una carpeta.	Sélectionnez un fichier ordinaire ou un dossier.	请选择普通文件或文件夹。
+Use .zip or .tar.gz.	Используйте .zip или .tar.gz.	Verwenden Sie .zip oder .tar.gz.	Usa .zip o .tar.gz.	Utilisez .zip ou .tar.gz.	请使用 .zip 或 .tar.gz。
+This entry is not a regular folder.	Этот объект не является обычной папкой.	Dieser Eintrag ist kein regulärer Ordner.	Este elemento no es una carpeta normal.	Cet élément n'est pas un dossier ordinaire.	此项不是普通文件夹。
+Cannot edit permissions on a symbolic link.	Нельзя изменить права символьной ссылки.	Berechtigungen eines symbolischen Links können nicht geändert werden.	No se pueden cambiar los permisos de un enlace simbólico.	Impossible de modifier les droits d'un lien symbolique.	无法修改符号链接的权限。
+Invalid permissions.	Неверные права доступа.	Ungültige Berechtigungen.	Permisos no válidos.	Droits incorrects.	权限无效。
+Upload source changed.	Исходный файл изменился во время отправки.	Die Quelldatei hat sich beim Hochladen geändert.	El archivo de origen cambió durante la subida.	Le fichier source a changé pendant l'envoi.	上传源已更改。
+Unknown file operation.	Неизвестная операция с файлом.	Unbekannter Dateivorgang.	Operación de archivo desconocida.	Opération sur fichier inconnue.	未知文件操作。
+Upload complete	Отправка завершена	Upload abgeschlossen	Subida completada	Envoi terminé	上传完成
+Transfer cancelled	Передача отменена	Übertragung abgebrochen	Transferencia cancelada	Transfert annulé	传输已取消
+Theme not found.	Тема не найдена.	Design nicht gefunden.	Tema no encontrado.	Thème introuvable.	找不到主题。
+Listening on port {port}	Ожидание подключений на порту {port}	Port {port} wartet auf Verbindungen	Escuchando en el puerto {port}	Écoute sur le port {port}	正在监听端口 {port}
+Forwarding stopped	Проброс портов остановлен	Portweiterleitung beendet	Reenvío detenido	Redirection arrêtée	端口转发已停止
+No record selected.	Запись не выбрана.	Kein Eintrag ausgewählt.	No se ha seleccionado ningún registro.	Aucune entrée sélectionnée.	未选择记录。
+Select a connected terminal.	Выберите подключённый терминал.	Verbundenes Terminal auswählen.	Selecciona un terminal conectado.	Sélectionnez un terminal connecté.	请选择已连接的终端。
+Rule is not running.	Правило не запущено.	Regel ist nicht aktiv.	La regla no está activa.	La règle est inactive.	规则未运行。
+Complete the rule before connecting.	Заполните правило перед подключением.	Vervollständigen Sie die Regel vor dem Verbinden.	Completa la regla antes de conectar.	Complétez la règle avant la connexion.	请先补全规则再连接。
+Select a host.	Выберите хост.	Host auswählen.	Selecciona un host.	Sélectionnez un hôte.	请选择主机。
+Could not start forwarding.	Не удалось запустить проброс портов.	Portweiterleitung konnte nicht gestartet werden.	No se pudo iniciar el reenvío de puertos.	Impossible de démarrer la redirection de ports.	无法启动端口转发。
+Close the session before opening its log.	Закройте сеанс перед просмотром лога.	Beenden Sie die Sitzung, bevor Sie das Protokoll öffnen.	Cierra la sesión antes de abrir su registro.	Fermez la session avant d'ouvrir son journal.	请先关闭会话再打开日志。
+Log not found.	Лог не найден.	Protokoll nicht gefunden.	Registro no encontrado.	Journal introuvable.	找不到日志。
+Invalid log encryption key.	Неверный ключ шифрования лога.	Ungültiger Schlüssel für die Protokollverschlüsselung.	Clave de cifrado del registro no válida.	Clé de chiffrement du journal incorrecte.	日志加密密钥无效。
+A log download is in progress.	Лог загружается.	Ein Protokoll wird heruntergeladen.	Se está descargando un registro.	Téléchargement d'un journal en cours.	正在下载日志。
+Configure the cloud to download this log.	Настройте облако для загрузки лога.	Richten Sie die Cloud ein, um dieses Protokoll herunterzuladen.	Configura la nube para descargar el registro.	Configurez le cloud pour télécharger ce journal.	请先配置云端再下载此日志。
+The cloud does not have this log file.	В облаке нет этого лога.	Diese Protokolldatei fehlt in der Cloud.	Este registro no está en la nube.	Ce journal est absent du cloud.	云端没有此日志文件。
+Could not replay the log.	Не удалось воспроизвести лог.	Protokoll konnte nicht wiedergegeben werden.	No se pudo reproducir el registro.	Impossible de lire le journal.	无法回放日志。
+Session log	Лог сессии	Sitzungsprotokoll	Registro de sesión	Journal de session	会话日志
+Workspace not found.	Рабочее пространство не найдено.	Arbeitsbereich nicht gefunden.	Espacio de trabajo no encontrado.	Espace de travail introuvable.	找不到工作空间。
+No available terminals in this workspace.	В этом рабочем пространстве нет доступных терминалов.	Keine Terminals in diesem Arbeitsbereich verfügbar.	No hay terminales disponibles en este espacio de trabajo.	Aucun terminal disponible dans cet espace de travail.	此工作空间没有可用终端。
+Close terminal tabs before opening this workspace.	Перед открытием этого рабочего пространства закройте вкладки терминалов.	Schließen Sie die Terminal-Tabs, bevor Sie diesen Arbeitsbereich öffnen.	Cierra las pestañas de terminal antes de abrir este espacio de trabajo.	Fermez les onglets de terminal avant d'ouvrir cet espace de travail.	请先关闭终端标签页再打开此工作空间。
+Choose a different parent group.	Выберите другую родительскую группу.	Andere übergeordnete Gruppe auswählen.	Elige otro grupo principal.	Choisissez un autre groupe parent.	请选择其他父组。
+Enter a group name.	Введите название группы.	Gruppennamen eingeben.	Introduce un nombre de grupo.	Saisissez un nom de groupe.	请输入组名。
+Check the private key and passphrase.	Проверьте закрытый ключ и парольную фразу.	Prüfen Sie den privaten Schlüssel und die Passphrase.	Comprueba la clave privada y la frase de contraseña.	Vérifiez la clé privée et la phrase secrète.	请检查私钥和密码短语。
+Import or generate a private key.	Импортируйте или создайте закрытый ключ.	Privaten Schlüssel importieren oder erzeugen.	Importa o genera una clave privada.	Importez ou générez une clé privée.	请导入或生成私钥。
+Invalid OpenSSH certificate.	Недействительный сертификат OpenSSH.	Ungültiges OpenSSH-Zertifikat.	Certificado OpenSSH no válido.	Certificat OpenSSH incorrect.	OpenSSH 证书无效。
+Stop the rule before editing.	Остановите правило перед редактированием.	Beenden Sie die Regel vor dem Bearbeiten.	Detén la regla antes de editarla.	Arrêtez la règle avant de la modifier.	请先停止规则再编辑。
+Check the host, addresses and ports.	Проверьте хост, адреса и порты.	Prüfen Sie Host, Adressen und Ports.	Comprueba el host, las direcciones y los puertos.	Vérifiez l'hôte, les adresses et les ports.	请检查主机、地址和端口。
+Close the sessions that are recording before clearing logs.	Перед очисткой логов закройте сеансы, для которых идёт запись.	Beenden Sie die aufgezeichneten Sitzungen, bevor Sie die Protokolle löschen.	Cierra las sesiones que se están grabando antes de borrar los registros.	Fermez les sessions en cours d'enregistrement avant d'effacer les journaux.	请先关闭正在录制的会话再清理日志。
+Open a saved host or local terminal first.	Сначала откройте сохранённый хост или локальный терминал.	Öffnen Sie zuerst einen gespeicherten Host oder ein lokales Terminal.	Abre primero un host guardado o un terminal local.	Ouvrez d'abord un hôte enregistré ou un terminal local.	请先打开已保存的主机或本地终端。
+Enter a workspace name.	Введите название рабочего пространства.	Namen für den Arbeitsbereich eingeben.	Introduce el nombre del espacio de trabajo.	Saisissez un nom d'espace de travail.	请输入工作空间名称。
+Nothing to save.	Нечего сохранять.	Nichts zu speichern.	No hay nada que guardar.	Rien à enregistrer.	没有可保存的内容。
+Unknown operation.	Неизвестная операция.	Unbekannter Vorgang.	Operación desconocida.	Opération inconnue.	未知操作。
+Clear the saved jump host before moving this host to another Vault.	Удалите привязку к промежуточному хосту перед переносом этого хоста в другой Vault.	Entfernen Sie den gespeicherten Sprunghost, bevor Sie diesen Host in einen anderen Vault verschieben.	Quita el host de salto guardado antes de mover este host a otro Vault.	Retirez l'hôte de rebond enregistré avant de déplacer cet hôte vers un autre Vault.	移至其他 Vault 前，请清除此主机保存的跳板机。
+Connection lost	Связь потеряна	Verbindung verloren	Conexión perdida	Connexion perdue	连接已断开
+Session log not found. It expired after 60 days or was never recorded.	Файл лога сессии не найден: он удалён (хранится 60 дней) или не был записан.	Sitzungsprotokoll nicht gefunden. Es wurde nach 60 Tagen gelöscht oder nie aufgezeichnet.	No se encontró el registro. Se eliminó al cabo de 60 días o nunca se grabó.	Journal de session introuvable. Il a été supprimé après 60 jours ou n'a jamais été enregistré.	找不到会话日志。日志已在 60 天后删除或从未录制。
+Could not decrypt the session log	Не удалось расшифровать лог сессии	Sitzungsprotokoll konnte nicht entschlüsselt werden	No se pudo descifrar el registro de sesión	Impossible de déchiffrer le journal de session	无法解密会话日志
+The log is incomplete or damaged. Only the available part is shown.	Запись лога не завершена или файл повреждён. Показана доступная часть.	Das Protokoll ist unvollständig oder beschädigt. Nur der verfügbare Teil wird angezeigt.	El registro está incompleto o dañado. Solo se muestra la parte disponible.	Le journal est incomplet ou endommagé. Seule la partie disponible est affichée.	日志不完整或已损坏。仅显示可用部分。
+The log exceeds 64 MiB and cannot be displayed.	Файл журнала больше 64 МиБ. Просмотр недоступен.	Das Protokoll ist größer als 64 MiB und kann nicht angezeigt werden.	El registro supera los 64 MiB y no se puede mostrar.	Le journal dépasse 64 Mio et ne peut pas être affiché.	日志超过 64 MiB，无法显示。
+Cloud: {error}	Облако: {error}	Cloud: {error}	Nube: {error}	Cloud : {error}	云端：{error}
+The server does not support log deletion.	Сервер не поддерживает удаление логов.	Der Server unterstützt das Löschen von Protokollen nicht.	El servidor no permite borrar registros.	Le serveur ne permet pas de supprimer les journaux.	服务器不支持删除日志。
+Logs deleted from the cloud: {n}.	В облаке удалено логов: {n}.	Aus der Cloud gelöschte Protokolle: {n}.	Registros eliminados de la nube: {n}.	Journaux supprimés du cloud : {n}.	已从云端删除 {n} 份日志。
+Local cleanup errors: {}.	Ошибок очистки на устройстве: {}.	Fehler bei der lokalen Bereinigung: {}.	Errores de limpieza local: {}.	Erreurs de nettoyage local : {}.	本地清理错误数：{}。
+Deleted entries: {}, extra files: {}.	Удалено записей: {}, лишних файлов: {}.	Gelöschte Einträge: {}, zusätzliche Dateien: {}.	Entradas eliminadas: {}, archivos adicionales: {}.	Entrées supprimées : {}, fichiers supplémentaires : {}.	已删除的记录：{}，多余文件：{}。
+Remove selected items?	Удалить выбранные элементы?	Ausgewählte Elemente entfernen?	¿Eliminar los elementos seleccionados?	Supprimer les éléments sélectionnés ?	删除所选项目吗？
+Server host key: {} {fingerprint}	Ключ сервера: {} {fingerprint}	Hostschlüssel des Servers: {} {fingerprint}	Clave del servidor: {} {fingerprint}	Clé du serveur : {} {fingerprint}	服务器主机密钥：{} {fingerprint}
+Host key matches a known_hosts entry	Ключ хоста совпадает с записью в known_hosts	Hostschlüssel stimmt mit einem Eintrag in known_hosts überein	La clave del host coincide con una entrada de known_hosts	La clé d'hôte correspond à une entrée de known_hosts	主机密钥与 known_hosts 中的记录匹配
+Host key differs from known_hosts line {line}	Ключ хоста отличается от записи в строке {line} файла known_hosts	Hostschlüssel weicht von Zeile {line} in known_hosts ab	La clave del host difiere de la línea {line} de known_hosts	La clé d'hôte diffère de la ligne {line} de known_hosts	主机密钥与 known_hosts 第 {line} 行不符
+Cannot read known_hosts: {error}	Не удалось прочитать known_hosts: {error}	known_hosts kann nicht gelesen werden: {error}	No se pudo leer known_hosts: {error}	Impossible de lire known_hosts : {error}	无法读取 known_hosts：{error}
+Host key accepted for this session	Ключ хоста принят для этого сеанса	Hostschlüssel für diese Sitzung akzeptiert	Clave del host aceptada para esta sesión	Clé d'hôte acceptée pour cette session	已为本次会话接受主机密钥
+Permanently added '{}' to the list of known hosts	Хост «{}» добавлен в список известных хостов	„{}“ dauerhaft zur Liste bekannter Hosts hinzugefügt	Se añadió «{}» a la lista de hosts conocidos de forma permanente	« {} » a été ajouté à la liste des hôtes connus	已将“{}”永久添加到已知主机列表
+Connecting to {address}	Подключение к {address}	Verbindung zu {address} wird aufgebaut	Conectando a {address}	Connexion à {address}	正在连接到 {address}
+TCP connection established	TCP-соединение установлено	TCP-Verbindung hergestellt	Conexión TCP establecida	Connexion TCP établie	TCP 连接已建立
+Host key verification failed.	Проверка ключа хоста не пройдена.	Prüfung des Hostschlüssels fehlgeschlagen.	Falló la verificación de la clave del host.	Échec de la vérification de la clé d'hôte.	主机密钥验证失败。
+SSH handshake failed: {other}	Ошибка согласования SSH: {other}	SSH-Handshake fehlgeschlagen: {other}	Error de negociación SSH: {other}	Échec de la négociation SSH : {other}	SSH 握手失败：{other}
+Authentication cancelled.	Аутентификация отменена.	Authentifizierung abgebrochen.	Autenticación cancelada.	Authentification annulée.	身份验证已取消。
+Authenticating as '{username}'	Вход под именем «{username}»	Anmeldung als „{username}“	Iniciando sesión como «{username}»	Connexion en tant que « {username} »	正在以“{username}”身份登录
+Authentication succeeded	Аутентификация прошла успешно	Authentifizierung erfolgreich	Autenticación correcta	Authentification réussie	身份验证成功
+Offering the key from the Keychain	Предлагаем ключ из связки ключей	Schlüssel aus dem Schlüsselbund wird angeboten	Se ofrece la clave del llavero	Présentation de la clé du trousseau	正在提供密钥管理中的密钥
+Passphrase for the Keychain key	Парольная фраза для ключа из связки ключей	Passphrase für den Schlüssel im Schlüsselbund	Frase de contraseña de la clave del llavero	Phrase secrète de la clé du trousseau	密钥管理中该密钥的密码短语
+Offering the certificate of the Keychain key	Предлагаем сертификат ключа из связки ключей	Zertifikat des Schlüssels im Schlüsselbund wird angeboten	Se ofrece el certificado de la clave del llavero	Présentation du certificat de la clé du trousseau	正在提供密钥管理中该密钥的证书
+Authenticated with the Keychain certificate	Вход по сертификату из связки ключей выполнен	Mit Zertifikat aus dem Schlüsselbund angemeldet	Autenticación con el certificado del llavero completada	Authentification réussie avec le certificat du trousseau	已通过密钥管理中的证书验证身份
+Authenticated with the Keychain key	Вход по ключу из связки ключей выполнен	Mit Schlüssel aus dem Schlüsselbund angemeldet	Autenticación con la clave del llavero completada	Authentification réussie avec la clé du trousseau	已通过密钥管理中的密钥验证身份
+Offering public key {}	Предлагаем открытый ключ {}	Öffentlicher Schlüssel {} wird angeboten	Se ofrece la clave pública {}	Présentation de la clé publique {}	正在提供公钥 {}
+Passphrase for key '{}'	Парольная фраза для ключа «{}»	Passphrase für Schlüssel „{}“	Frase de contraseña de la clave «{}»	Phrase secrète de la clé « {} »	密钥“{}”的密码短语
+Authenticated with public key	Вход по открытому ключу выполнен	Mit öffentlichem Schlüssel angemeldet	Autenticación con clave pública completada	Authentification réussie par clé publique	已通过公钥验证身份
+Trying the saved password	Проверяем сохранённый пароль	Gespeichertes Passwort wird geprüft	Probando la contraseña guardada	Essai du mot de passe enregistré	正在尝试已保存的密码
+The saved password was not accepted	Сервер отклонил сохранённый пароль	Das gespeicherte Passwort wurde abgelehnt	Se rechazó la contraseña guardada	Le mot de passe enregistré a été refusé	已保存的密码被拒绝
+{user}@{}'s password	Пароль для {user}@{}	Passwort für {user}@{}	Contraseña de {user}@{}	Mot de passe de {user}@{}	{user}@{} 的密码
+Permission denied, please try again	В доступе отказано. Повторите попытку	Zugriff verweigert. Erneut versuchen	Acceso denegado. Inténtalo de nuevo	Accès refusé. Réessayez	访问被拒绝，请重试
+{user}@{}: Permission denied.	{user}@{}: доступ запрещён.	{user}@{}: Zugriff verweigert.	{user}@{}: acceso denegado.	{user}@{} : accès refusé.	{user}@{}：访问被拒绝。
+Invalid SSH jump host. Use [user@]host[:port].	Неверный промежуточный хост SSH. Формат: [пользователь@]хост[:порт].	Ungültiger SSH-Sprunghost. Format: [Benutzer@]Host[:Port].	Host de salto SSH no válido. Usa [usuario@]host[:puerto].	Hôte de rebond SSH incorrect. Format : [utilisateur@]hôte[:port].	SSH 跳板机无效。请使用 [用户名@]主机[:端口]。
+SSH supports at most eight jump hosts.	SSH поддерживает не более восьми промежуточных хостов.	SSH unterstützt höchstens acht Sprunghosts.	SSH admite hasta ocho hosts de salto.	SSH accepte huit hôtes de rebond au maximum.	SSH 最多支持八个跳板机。
+Enter a username for the SSH jump host.	Введите имя пользователя промежуточного хоста SSH.	Benutzernamen für den SSH-Sprunghost eingeben.	Introduce un nombre de usuario para el host de salto SSH.	Saisissez un nom d'utilisateur pour l'hôte de rebond SSH.	请输入 SSH 跳板机的用户名。
+Jump host could not open a channel to {address}: {error}	Промежуточный хост не смог открыть канал к {address}: {error}	Sprunghost konnte keinen Kanal zu {address} öffnen: {error}	El host de salto no pudo abrir un canal a {address}: {error}	L'hôte de rebond n'a pas pu ouvrir de canal vers {address} : {error}	跳板机无法打开到 {address} 的通道：{error}
+ssh: connect to host {address}: timed out	SSH: время ожидания подключения к {address} истекло	SSH: Zeitüberschreitung beim Verbinden mit {address}	SSH: se agotó el tiempo de conexión a {address}	SSH : délai de connexion à {address} dépassé	SSH：连接到 {address} 超时
+ssh: connect to host {address}: {error}	SSH: ошибка подключения к {address}: {error}	SSH: Fehler beim Verbinden mit {address}: {error}	SSH: error de conexión a {address}: {error}	SSH : échec de la connexion à {address} : {error}	SSH：无法连接到 {address}：{error}
+Invalid serial settings: check port, baud, data bits, parity, stop bits and flow control	Проверьте параметры последовательного порта: порт, скорость, биты данных, чётность, стоп-биты и управление потоком	Prüfen Sie Port, Baudrate, Datenbits, Parität, Stoppbits und Flusssteuerung	Comprueba el puerto, los baudios, los bits de datos, la paridad, los bits de parada y el control de flujo	Vérifiez le port, le débit, les bits de données, la parité, les bits d'arrêt et le contrôle de flux	请检查串口、波特率、数据位、奇偶校验、停止位和流控制
+Charset "{}" is not supported	Кодировка «{}» не поддерживается	Zeichensatz „{}“ wird nicht unterstützt	La codificación «{}» no es compatible	Le jeu de caractères « {} » n'est pas pris en charge	不支持字符集“{}”
+Serial port is not connected or was not found by the operating system	Последовательный порт не подключён или не найден системой	Serielle Schnittstelle nicht verbunden oder vom System nicht gefunden	El puerto serie no está conectado o el sistema no lo encuentra	Le port série est déconnecté ou introuvable pour le système	串口未连接或系统未找到该端口
+Unable to open serial port {}: {e}	Не удалось открыть последовательный порт {}: {e}	Serielle Schnittstelle {} kann nicht geöffnet werden: {e}	No se pudo abrir el puerto serie {}: {e}	Impossible d'ouvrir le port série {} : {e}	无法打开串口 {}：{e}
+SSH connection closed	Соединение SSH закрыто	SSH-Verbindung geschlossen	Conexión SSH cerrada	Connexion SSH fermée	SSH 连接已关闭
+The server refused to listen on {}:{}: {e}	Сервер отказался принимать подключения на {}:{}: {e}	Der Server hat das Lauschen auf {}:{} verweigert: {e}	El servidor rechazó escuchar en {}:{}: {e}	Le serveur a refusé d'écouter sur {}:{} : {e}	服务器拒绝监听 {}:{}：{e}
+Cannot listen on {}:{}: {e}	Не удалось начать приём подключений на {}:{}: {e}	Lauschen auf {}:{} nicht möglich: {e}	No se puede escuchar en {}:{}: {e}	Impossible d'écouter sur {}:{} : {e}	无法监听 {}:{}：{e}
+Log: {label}, {time} {}	Лог: {label}, {time} {}	Protokoll: {label}, {time} {}	Registro: {label}, {time} {}	Journal : {label}, {time} {}	日志：{label}，{time} {}
+%b %d, %Y	%d.%m.%Y	%d.%m.%Y	%d/%m/%Y	%d/%m/%Y	%Y年%m月%d日
+{}s	{} с	{} s	{} s	{} s	{} 秒
+{}m {}s	{} мин {} с	{} Min. {} s	{} min {} s	{} min {} s	{} 分 {} 秒
+{}h {}m	{} ч {} мин	{} Std. {} Min.	{} h {} min	{} h {} min	{} 小时 {} 分
+{}h {}m {}s	{} ч {} мин {} с	{} Std. {} Min. {} s	{} h {} min {} s	{} h {} min {} s	{} 小时 {} 分 {} 秒
+{}d {}h	{} д {} ч	{} T. {} Std.	{} d {} h	{} j {} h	{} 天 {} 小时
+{range} (+{days}d)	{range} (+{days} д)	{range} (+{days} T.)	{range} (+{days} d)	{range} (+{days} j)	{range} (+{days} 天)
+{}/s	{}/с	{}/s	{}/s	{}/s	{}/秒

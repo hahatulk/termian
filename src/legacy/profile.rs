@@ -339,7 +339,7 @@ fn host_settings(host: &Value, config: Option<&Value>, cipher: &FieldCipher) -> 
         None => serde_json::Value::Null,
     };
     crate::vault::HostSettings {
-        card: Default::default(), gateway: None,
+        card: Default::default(), gateway: None, vpn: None,
         desktop: None,
         ctrl_h_backspace: host.get("backspace").and_then(Value::as_str).is_some_and(|b| b != "default"),
         agent_forwarding: matches!(config.get("agent_forwarding"), Some(Value::Bool(true))),

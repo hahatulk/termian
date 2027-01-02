@@ -524,7 +524,7 @@ impl Shell {
                     .text_color(rgb(theme::TEXT)),
             )
             .child(div().text_xl().child(if setup {
-                "Set a lock password"
+                tr("Set a lock password")
             } else {
                 tr("Termian is locked")
             }));

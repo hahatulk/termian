@@ -85,9 +85,9 @@ impl Render for FileAccessWindow {
                     .on_click(move |_, _, cx| cx.open_url(url))
                     .into_any_element()
             } else {
-                div().text_size(px(12.)).text_color(rgb(tone)).child(folder.status.label()).into_any_element()
+                div().text_size(px(12.)).text_color(rgb(tone)).child(tr(folder.status.label())).into_any_element()
             };
-            let name = if folder.required { folder.title.to_owned() } else { termian_native::ui_format!("{} (optional)", "{} (необязательно)", folder.title) };
+            let name = if folder.required { tr(folder.title).to_owned() } else { termian_native::ui_format!("{} (optional)", "{} (необязательно)", tr(folder.title)) };
             div()
                 .flex()
                 .items_center()
@@ -104,7 +104,7 @@ impl Render for FileAccessWindow {
                         .flex_1()
                         .min_w_0()
                         .child(div().text_size(px(13.)).font_weight(FontWeight::MEDIUM).child(name))
-                        .child(div().text_size(px(11.)).text_color(rgb(MUTED)).child(folder.path.clone())),
+                        .child(div().text_size(px(11.)).text_color(rgb(MUTED)).child(if folder.required { folder.path.clone() } else { tr(&folder.path).to_owned() })),
                 )
                 .child(side)
         });
@@ -126,7 +126,7 @@ impl Render for FileAccessWindow {
             .pb(px(12.))
             .child(div().text_size(px(17.)).font_weight(FontWeight::SEMIBOLD).child(tr("Доступ к файлам")))
             .child(div().mt(px(6.)).mb(px(14.)).text_size(px(12.)).line_height(px(18.)).text_color(rgb(MUTED)).child(
-                "Панель Local в SFTP работает с файлами этого Mac. macOS один раз спрашивает разрешение на Рабочий стол, Документы и Загрузки. Если доступ был отклонён, включите termian в Системные настройки → Конфиденциальность и безопасность → Файлы и папки. Статус ниже обновляется автоматически.",
+                tr("The Local pane in SFTP uses files on this Mac. macOS asks once for access to Desktop, Documents and Downloads. If you denied access, enable Termian in System Settings > Privacy & Security > Files and Folders. The status below updates automatically."),
             ))
             .child(div().flex().flex_col().gap(px(8.)).children(rows))
             .child(

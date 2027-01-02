@@ -29,7 +29,7 @@ pub extern "system" fn Java_app_termian_mobile_MobileUpdates_nativeUpdate(
 ) -> jstring {
     let result = (|| {
         if !updater::enabled() {
-            return Err("Автообновление отключено в этой сборке.".to_owned());
+            return Err("Updates are disabled in this build.".to_owned());
         }
         let channel = if prerelease == JNI_TRUE {
             Channel::PreRelease
@@ -62,7 +62,7 @@ pub extern "system" fn Java_app_termian_mobile_MobileUpdates_nativeUpdate(
         })?;
         Ok(json!({"version":package.version}))
     })()
-    .unwrap_or_else(|error| json!({"error":error}));
+    .unwrap_or_else(|error| json!({"error":crate::language::text(&error)}));
     env.new_string(result.to_string())
         .map(JString::into_raw)
         .unwrap_or(std::ptr::null_mut())

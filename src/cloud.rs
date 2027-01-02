@@ -23,10 +23,39 @@ const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 pub const WRONG_PASSPHRASE: &str = "Не удалось расшифровать снимок: неверный пароль шифрования";
 pub const REVISION_CHANGED: &str = "Снимок в облаке изменился во время синхронизации";
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum SyncSource {
+    Manual,
+    Background,
+}
+
+#[cfg(not(target_os = "android"))]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SyncMode {
+    Auto,
+    #[default]
+    Direct,
+    Vpn,
+}
+
+#[cfg(not(target_os = "android"))]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SyncRoutes {
+    pub manual: SyncMode,
+    pub background: SyncMode,
+}
+
 /// Saved inside the encrypted native vault, never in a plain file.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct CloudConfig {
     pub url: String,
+    #[cfg(not(target_os = "android"))]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vpn: Option<uuid::Uuid>,
+    #[cfg(not(target_os = "android"))]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub routes: Option<SyncRoutes>,
     pub token: String,
     pub passphrase: String,
     #[serde(default)]
@@ -47,16 +76,45 @@ fn enabled() -> bool {
 }
 
 /// A config that passed the legacy checks, ready for requests.
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct Cloud {
     endpoint: url::Url,
     token: String,
     passphrase: String,
     basic: Option<String>,
+    #[cfg(not(target_os = "android"))]
+    vpn: Option<uuid::Uuid>,
+    #[cfg(not(target_os = "android"))]
+    mode: SyncMode,
+    #[cfg(not(target_os = "android"))]
+    proxy: std::sync::Arc<std::sync::OnceLock<Result<(ureq::Proxy, crate::vpn::Lease), String>>>,
+}
+
+impl std::fmt::Debug for Cloud {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Cloud").finish_non_exhaustive()
+    }
 }
 
 impl CloudConfig {
+    #[cfg(not(target_os = "android"))]
+    pub fn routes(&self) -> SyncRoutes {
+        let mode = if self.vpn.is_some() { SyncMode::Vpn } else { SyncMode::Direct };
+        self.routes.unwrap_or(SyncRoutes { manual: mode, background: mode })
+    }
+
     pub fn validate(&self) -> Result<Cloud, String> {
+        self.client_for(SyncSource::Manual)
+    }
+
+    pub fn client_for(&self, source: SyncSource) -> Result<Cloud, String> {
+        #[cfg(target_os = "android")]
+        let _ = source;
+        #[cfg(not(target_os = "android"))]
+        let mode = match source {
+            SyncSource::Manual => self.routes().manual,
+            SyncSource::Background => self.routes().background,
+        };
         if self.disabled {
             return Err(crate::language::text("Sync is off. Your connection settings are saved.").into());
         }
@@ -76,12 +134,18 @@ impl CloudConfig {
             }
             Some(STANDARD.encode(format!("{}:{}", self.basic_user, self.basic_password)))
         };
-        let mut endpoint = snapshot_endpoint(&url);
-        if !self.workspace.is_nil() {
-            let api = endpoint.path().trim_end_matches("/snapshot");
-            endpoint.set_path(&format!("{api}/vaults/{}/snapshot", self.workspace));
-        }
-        Ok(Cloud { endpoint, token: self.token.clone(), passphrase: self.passphrase.clone(), basic })
+        Ok(Cloud {
+            endpoint: snapshot_endpoint(&url),
+            token: self.token.clone(),
+            passphrase: self.passphrase.clone(),
+            basic,
+            #[cfg(not(target_os = "android"))]
+            vpn: self.vpn,
+            #[cfg(not(target_os = "android"))]
+            mode,
+            #[cfg(not(target_os = "android"))]
+            proxy: Default::default(),
+        }.for_workspace(self.workspace))
     }
 
     pub(crate) fn scoped(&self, workspace: uuid::Uuid) -> Self {
@@ -89,10 +153,7 @@ impl CloudConfig {
     }
 
     pub(crate) fn catalog(&self) -> Result<Cloud, String> {
-        let mut cloud = self.scoped(uuid::Uuid::nil()).validate()?;
-        let api = cloud.endpoint.path().trim_end_matches("/snapshot");
-        cloud.endpoint.set_path(&format!("{api}/vaults"));
-        Ok(cloud)
+        Ok(self.scoped(uuid::Uuid::nil()).validate()?.into_catalog())
     }
 
     pub(crate) fn sync_key(&self) -> String {
@@ -293,43 +354,91 @@ fn strong_etag(response: &ureq::Response) -> Option<String> {
     opaque.bytes().all(|b| b == b'!' || (b'#'..=b'~').contains(&b)).then(|| value.to_owned())
 }
 
+#[cfg(not(target_os = "android"))]
+fn unreachable(method: &str, error: &ureq::Transport) -> bool {
+    use std::error::Error;
+    use ureq::ErrorKind;
+    let io = error.source().and_then(|e| e.downcast_ref::<std::io::Error>());
+    if io.is_some_and(|e| e.kind() == std::io::ErrorKind::InvalidData) {
+        return false;
+    }
+    matches!(error.kind(), ErrorKind::Dns | ErrorKind::ConnectionFailed)
+        || error.kind() == ErrorKind::Io && matches!(method, "GET" | "HEAD")
+}
+
 impl Cloud {
-    fn request(&self, method: &str) -> ureq::Request {
-        self.request_to(method, &self.endpoint)
+    pub(crate) fn for_workspace(mut self, id: uuid::Uuid) -> Self {
+        if !id.is_nil() {
+            let api = self.endpoint.path().trim_end_matches("/snapshot");
+            self.endpoint.set_path(&format!("{api}/vaults/{id}/snapshot"));
+        }
+        self
     }
 
-    fn request_to(&self, method: &str, endpoint: &url::Url) -> ureq::Request {
-        let request = ureq::AgentBuilder::new().redirects(0).build()
-            .request(method, endpoint.as_str()).timeout(REQUEST_TIMEOUT);
-        // With Basic auth the proxy owns Authorization; the token moves to X-Termian-Token.
-        match &self.basic {
-            Some(basic) => request.set("authorization", &format!("Basic {basic}")).set("x-termian-token", &self.token),
-            None => request.set("authorization", &format!("Bearer {}", self.token)),
+    pub(crate) fn into_catalog(mut self) -> Self {
+        let api = self.endpoint.path().trim_end_matches("/snapshot");
+        self.endpoint.set_path(&format!("{api}/vaults"));
+        self
+    }
+
+    fn send(
+        &self,
+        method: &str,
+        endpoint: &url::Url,
+        send: impl Fn(ureq::Request) -> Result<ureq::Response, ureq::Error>,
+    ) -> Result<ureq::Response, String> {
+        let request = |builder: ureq::AgentBuilder| {
+            let request = builder.redirects(0).build().request(method, endpoint.as_str()).timeout(REQUEST_TIMEOUT);
+            send(match &self.basic {
+                Some(basic) => request.set("authorization", &format!("Basic {basic}")).set("x-termian-token", &self.token),
+                None => request.set("authorization", &format!("Bearer {}", self.token)),
+            })
+        };
+        #[cfg(target_os = "android")]
+        let result = request(ureq::AgentBuilder::new());
+        #[cfg(not(target_os = "android"))]
+        let result = {
+            let vpn = || {
+                let id = self.vpn.ok_or_else(|| tr("Select a VPN tunnel on this device.").to_owned())?;
+                self.proxy.get_or_init(|| crate::vpn::sync_proxy(id)).as_ref()
+                    .map(|(proxy, _)| ureq::AgentBuilder::new().proxy(proxy.clone()))
+                    .map_err(Clone::clone)
+            };
+            match self.mode {
+                SyncMode::Direct => request(ureq::AgentBuilder::new()),
+                SyncMode::Vpn => request(vpn()?),
+                SyncMode::Auto if self.proxy.get().is_some() => request(vpn()?),
+                SyncMode::Auto => match request(ureq::AgentBuilder::new().timeout_connect(Duration::from_secs(5))) {
+                    Err(ureq::Error::Transport(error)) if unreachable(method, &error) => request(vpn()?),
+                    result => result,
+                },
+            }
+        };
+        match result {
+            Ok(response) | Err(ureq::Error::Status(_, response)) => Ok(response),
+            Err(error) => Err(error.to_string()),
         }
     }
 
     fn call(&self, method: &str, body: Option<Vec<u8>>, condition: &Condition) -> Result<ureq::Response, String> {
-        let mut request = self.request(method);
-        request = match condition {
-            Condition::Any => request,
-            Condition::Revision(revision) => request.set("if-match", revision),
-            Condition::Create => request.set("if-none-match", "*"),
-        };
-        let response = match body {
-            Some(body) => request.set("content-type", "application/octet-stream").send_bytes(&body),
-            None => request.call(),
-        };
-        match response {
-            Ok(response) if (200..300).contains(&response.status()) || (method != "PUT" && response.status() == 404) => Ok(response),
-            Err(ureq::Error::Status(404, response)) if method != "PUT" => Ok(response),
-            Err(ureq::Error::Status(412, _)) => Err(format!("{REVISION_CHANGED} (HTTP 412)")),
-            other => {
-                let response = match other {
-                    Ok(response) | Err(ureq::Error::Status(_, response)) => response,
-                    Err(error) => return Err(error.to_string()),
-                };
+        let response = self.send(method, &self.endpoint, |request| {
+            let request = match condition {
+                Condition::Any => request,
+                Condition::Revision(revision) => request.set("if-match", revision),
+                Condition::Create => request.set("if-none-match", "*"),
+            };
+            match &body {
+                Some(body) => request.set("content-type", "application/octet-stream").send_bytes(body),
+                None => request.call(),
+            }
+        })?;
+        match response.status() {
+            200..=299 => Ok(response),
+            404 if method != "PUT" => Ok(response),
+            412 => Err(format!("{REVISION_CHANGED} (HTTP 412)")),
+            code => {
                 let context = if method == "PUT" { "Отправка в облако" } else { "Загрузка из облака" };
-                Err(status_error(context, response.status(), response.header("retry-after")))
+                Err(status_error(context, code, response.header("retry-after")))
             }
         }
     }
@@ -383,20 +492,19 @@ impl Cloud {
         let path = endpoint.path().trim_end_matches("/snapshot").to_owned();
         endpoint.set_path(&format!("{path}/logs"));
         endpoint.set_query(Some(&format!("since={since}")));
-        match self.request_to("DELETE", &endpoint).call() {
-            Ok(response) if (200..300).contains(&response.status()) => {
+        let response = self.send("DELETE", &endpoint, ureq::Request::call)?;
+        match response.status() {
+            200..=299 => {
                 let result = counts(response)?;
                 if result.failed != 0 { return Err(ui_format!("Deleted: {}. Errors: {}.", "Удалено: {}. Ошибок: {}.", result.removed, result.failed)); }
                 Ok(LogsRemoved::Removed(result.removed))
             }
-            Err(ureq::Error::Status(404 | 405, _)) => Ok(LogsRemoved::Unsupported),
-            Err(ureq::Error::Status(500, response)) => match counts(response) {
+            404 | 405 => Ok(LogsRemoved::Unsupported),
+            500 => match counts(response) {
                 Ok(result) => Err(ui_format!("Deleted: {}. Errors: {}.", "Удалено: {}. Ошибок: {}.", result.removed, result.failed)),
                 Err(_) => Err("Сервер не смог очистить журналы.".into()),
             },
-            Ok(response) => Err(status_error("Очистка логов в облаке", response.status(), None)),
-            Err(ureq::Error::Status(code, response)) => Err(status_error("Очистка логов в облаке", code, response.header("retry-after"))),
-            Err(error) => Err(error.to_string()),
+            code => Err(status_error("Очистка логов в облаке", code, response.header("retry-after"))),
         }
     }
 
@@ -412,25 +520,25 @@ impl Cloud {
     /// server is older than the logs API (404/405).
     pub(crate) fn put_log(&self, name: &str, payload: &Value, generation: &str, revision: &str) -> Result<bool, String> {
         let body = seal(payload, &self.passphrase)?;
-        let request = self.request_to("PUT", &self.log_endpoint(name)).set(LOG_GENERATION, generation).set("x-termian-snapshot-revision", revision);
-        match request.set("content-type", "application/octet-stream").send_bytes(&body) {
-            Ok(response) if (200..300).contains(&response.status()) => Ok(true),
-            Err(ureq::Error::Status(404 | 405, _)) => Ok(false),
-            Ok(response) => Err(status_error("Отправка лога сессии", response.status(), None)),
-            Err(ureq::Error::Status(code, response)) => Err(status_error("Отправка лога сессии", code, response.header("retry-after"))),
-            Err(error) => Err(error.to_string()),
+        let response = self.send("PUT", &self.log_endpoint(name), |request| {
+            request.set(LOG_GENERATION, generation).set("x-termian-snapshot-revision", revision)
+                .set("content-type", "application/octet-stream").send_bytes(&body)
+        })?;
+        match response.status() {
+            200..=299 => Ok(true),
+            404 | 405 => Ok(false),
+            code => Err(status_error("Отправка лога сессии", code, response.header("retry-after"))),
         }
     }
 
     /// The decrypted log backup, or `None` when the cloud has none.
     pub fn get_log(&self, name: &str) -> Result<Option<Value>, String> {
-        let response = match self.request_to("GET", &self.log_endpoint(name)).call() {
-            Ok(response) if (200..300).contains(&response.status()) => response,
-            Err(ureq::Error::Status(404 | 405, _)) => return Ok(None),
-            Ok(response) => return Err(status_error("Загрузка лога сессии", response.status(), None)),
-            Err(ureq::Error::Status(code, response)) => return Err(status_error("Загрузка лога сессии", code, response.header("retry-after"))),
-            Err(error) => return Err(error.to_string()),
-        };
+        let response = self.send("GET", &self.log_endpoint(name), ureq::Request::call)?;
+        match response.status() {
+            200..=299 => {}
+            404 | 405 => return Ok(None),
+            code => return Err(status_error("Загрузка лога сессии", code, response.header("retry-after"))),
+        }
         let mut body = Vec::new();
         response.into_reader().take(MAX_BYTES as u64 + 1).read_to_end(&mut body).map_err(|e| e.to_string())?;
         Ok(Some(open(&body, &self.passphrase)?))
@@ -621,6 +729,26 @@ pub(crate) mod tests {
         assert_eq!(cloud.fetch().unwrap().unwrap().snapshot, second);
         cloud.upload(&serde_json::json!({"replaced": true}), Condition::Any).unwrap();
         assert_ne!(cloud.probe().unwrap(), Some(newer));
+    }
+
+    #[cfg(not(target_os = "android"))]
+    #[test]
+    fn sync_modes_use_independent_routes_and_stop_on_http_errors() {
+        let (url, _) = server();
+        let mut saved = config(&url);
+        assert_eq!(saved.routes().manual, SyncMode::Direct);
+        saved.vpn = Some(uuid::Uuid::new_v4());
+        assert!(saved.validate().unwrap().probe().is_err());
+        saved.routes = Some(SyncRoutes { manual: SyncMode::Direct, background: SyncMode::Vpn });
+        assert!(saved.validate().unwrap().probe().is_ok());
+        assert!(saved.client_for(SyncSource::Background).unwrap().probe().is_err());
+        saved.routes = Some(SyncRoutes { manual: SyncMode::Vpn, background: SyncMode::Auto });
+        assert!(saved.validate().unwrap().probe().is_err());
+        assert!(saved.client_for(SyncSource::Background).unwrap().probe().is_ok());
+        saved.token = "other".into();
+        let auto = saved.client_for(SyncSource::Background).unwrap();
+        assert!(auto.fetch().unwrap_err().contains("HTTP 401"));
+        assert!(auto.proxy.get().is_none());
     }
 
     #[test]

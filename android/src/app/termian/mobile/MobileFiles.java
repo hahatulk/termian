@@ -164,12 +164,7 @@ final class MobileFiles {
     void refreshChooser() {
         if(polling || documentBusy) return;
         remote.removeAllViews();
-        LinearLayout header=new LinearLayout(app);
-        header.setGravity(android.view.Gravity.CENTER_VERTICAL);
-        header.setBackgroundColor(TermianStyle.SIDEBAR);
-        header.addView(app.label("SFTP",16,TermianStyle.TEXT),new LinearLayout.LayoutParams(0,-2,1));
-        remote.addView(header,new LinearLayout.LayoutParams(-1,app.dp(48)));
-        remote.addView(app.label(text("Connect to host"),18,TermianStyle.TEXT));
+        remote.addView(app.label(text("Connect to host"),22,TermianStyle.TEXT));
         remote.addView(app.label(text("Select a saved host to browse its files."),13,TermianStyle.MUTED));
         ScrollView scroll=new ScrollView(app);
         LinearLayout items=app.column();
@@ -236,9 +231,10 @@ final class MobileFiles {
                 .setItems(new String[]{text("File"),text("Folder")},(d,w)->pick(w==1)).show()));
             header.addView(app.style.iconAction("close",text("Disconnect"),this::close));
             remote.addView(header,new LinearLayout.LayoutParams(-1,app.dp(48)));
-            activity=app.label("Connecting…",14,TermianStyle.MUTED);
+            activity=app.label(text("Connecting…"),14,TermianStyle.MUTED);
             remote.addView(activity);
-            path=app.label("/",14,TermianStyle.TEXT);
+            path=app.label("/",13,TermianStyle.TEXT);
+            path.setBackground(app.style.shape(TermianStyle.INPUT,12));
             path.setMaxLines(2);
             path.setOnClickListener(v -> goToFolder());
             remote.setOnDragListener((v,event) -> {
@@ -256,8 +252,12 @@ final class MobileFiles {
                     default: return true;
                 }
             });
-            remote.addView(path);
+            LinearLayout.LayoutParams pathSlot=new LinearLayout.LayoutParams(-1,-2);
+            pathSlot.setMargins(app.dp(12),0,app.dp(12),app.dp(4));
+            remote.addView(path,pathSlot);
             LinearLayout actions=new LinearLayout(app);
+            actions.setGravity(android.view.Gravity.CENTER_VERTICAL);
+            actions.setPadding(app.dp(6),0,app.dp(6),0);
             backFolder=app.style.iconAction("sftp_arrow",text("Back folder"),() -> run("filesBack"));
             forwardFolder=app.style.iconAction("sftp_arrow",text("Forward folder"),() -> run("filesForward"));
             forwardFolder.setRotation(180);
@@ -265,8 +265,10 @@ final class MobileFiles {
             navEnabled(forwardFolder,false);
             actions.addView(backFolder);
             actions.addView(forwardFolder);
-            actions.addView(app.button("Up",() -> run("filesUp")),new LinearLayout.LayoutParams(0,app.dp(48),1));
-            actions.addView(app.button(text("Refresh"),() -> run("filesRefresh")),new LinearLayout.LayoutParams(0,app.dp(48),1));
+            actions.addView(app.style.iconAction("arrow_up",text("Up one level"),() -> run("filesUp")));
+            actions.addView(new View(app),new LinearLayout.LayoutParams(0,1,1));
+            actions.addView(app.style.tool("chat_refresh",text("Refresh"),TermianStyle.INPUT,() -> run("filesRefresh")),
+                new LinearLayout.LayoutParams(-2,app.dp(38)));
             View more=app.style.iconAction("dots",text("File actions"),() -> fileMenu(null));
             actions.addView(more);
             remote.addView(actions);
@@ -546,7 +548,10 @@ final class MobileFiles {
                     else preview(name);
                 }, () -> fileMenu(f), f.optBoolean("hidden"));
             card.setOnLongClickListener(v -> { toggle.run(); return true; });
-            if(selected.contains(name)) card.setBackgroundColor(TermianStyle.GREEN);
+            if(selected.contains(name)) {
+                app.style.action(card,TermianStyle.ACTIVE,10);
+                card.setSelected(true);
+            }
             add(rows,card);
         }
         if (entries.length()==0) rows.addView(app.label(text("Folder is empty"),15,TermianStyle.MUTED));
@@ -694,7 +699,7 @@ final class MobileFiles {
                     activity.setText(e.optString("value"));
                     if (reader != null) reader.disconnected(e.optString("value"));
                     break;
-                case "error": case "transferDone": activity.setText(e.optString("value"));break;
+                case "error": case "transferDone": activity.setText(text(e.optString("value")));break;
                 default: app.handle(e,"filesAnswer",""); break;
             }
         }

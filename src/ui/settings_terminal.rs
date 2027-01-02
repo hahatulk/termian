@@ -194,8 +194,15 @@ pub(super) fn arrow(open: bool) -> impl IntoElement {
     if open { caret.with_transformation(gpui::Transformation::rotate(gpui::percentage(0.5))) } else { caret }
 }
 
-pub(super) fn menu_list(children: Vec<AnyElement>) -> Div {
-    div().mt(px(6.)).p(px(5.)).rounded(px(15.)).border_1().border_color(rgba(0xffffff1a)).bg(rgb(theme::SURFACE)).max_h(px(260.)).overflow_hidden().children(children)
+pub(super) fn menu_list(rows: &mut Vec<AnyElement>, id: &'static str, children: Vec<AnyElement>, cx: &mut Context<SettingsWindow>) {
+    let Some(anchor) = rows.pop() else { return };
+    let list = div().id(id).p(px(5.)).rounded(px(15.)).border_1().border_color(rgba(0xffffff1a)).bg(rgb(theme::SURFACE)).shadow_lg().children(children);
+    rows.push(super::dialog::dropdown(anchor, Some(list), cx, |settings, _| {
+        settings.menu = None;
+        if matches!(settings.editing, Some((Field::Font | Field::Shell, _))) {
+            settings.editing = None;
+        }
+    }).into_any_element());
 }
 
 pub(super) fn menu_item(id: SharedString, text: &str, selected: bool) -> Stateful<Div> {
@@ -351,27 +358,27 @@ impl SettingsWindow {
                 .into_any_element(),
         ];
         if self.menu == Some(Menu::Autocomplete) {
-            general.push(
-                menu_list(
-                    [(tr("Enabled"), true), (tr("Disabled"), false)]
-                        .into_iter()
-                        .map(|(text, on)| {
-                            menu_item(SharedString::from(format!("term-autocomplete-{text}")), text, on == t.autocomplete)
-                                .on_click(cx.listener(move |settings, _, _, cx| {
-                                    settings.menu = None;
-                                    settings.change(cx, move |t| t.autocomplete = on);
-                                }))
-                                .into_any_element()
-                        })
-                        .collect(),
-                )
-                .into_any_element(),
+            menu_list(
+                &mut general,
+                "term-autocomplete-list",
+                [(tr("Enabled"), true), (tr("Disabled"), false)]
+                    .into_iter()
+                    .map(|(text, on)| {
+                        menu_item(SharedString::from(format!("term-autocomplete-{text}")), text, on == t.autocomplete)
+                            .on_click(cx.listener(move |settings, _, _, cx| {
+                                settings.menu = None;
+                                settings.change(cx, move |t| t.autocomplete = on);
+                            }))
+                            .into_any_element()
+                    })
+                    .collect(),
+                cx,
             );
         }
         general.extend([
             self.switch_row("term-autoreconnect", tr("Autoreconnect"), t.autoreconnect, |t, v| t.autoreconnect = v, cx),
             self.switch_row("term-history", tr("Import shell history"), t.shell_history_import, |t, v| t.shell_history_import = v, cx),
-            self.switch_row("term-integration", "Shell integration (record commands)", t.shell_integration, |t, v| t.shell_integration = v, cx),
+            self.switch_row("term-integration", tr("Shell integration (record commands)"), t.shell_integration, |t, v| t.shell_integration = v, cx),
             self.switch_row("term-copy", tr("Right click to paste"), t.copy_on_select, |t, v| t.copy_on_select = v, cx),
             self.switch_row("term-bell", tr("Bell sound"), t.bell_sound, |t, v| t.bell_sound = v, cx),
         ]);
@@ -392,22 +399,22 @@ impl SettingsWindow {
         );
         if emulation_open {
             let current = t.emulation().to_owned();
-            general.push(
-                menu_list(
-                    EMULATION_TYPES
-                        .iter()
-                        .map(|kind| {
-                            let kind = *kind;
-                            menu_item(SharedString::from(format!("term-emulation-{kind}")), kind, kind == current)
-                                .on_click(cx.listener(move |settings, _, _, cx| {
-                                    settings.menu = None;
-                                    settings.change(cx, move |t| t.emulation = kind.into());
-                                }))
-                                .into_any_element()
-                        })
-                        .collect(),
-                )
-                .into_any_element(),
+            menu_list(
+                &mut general,
+                "term-emulation-list",
+                EMULATION_TYPES
+                    .iter()
+                    .map(|kind| {
+                        let kind = *kind;
+                        menu_item(SharedString::from(format!("term-emulation-{kind}")), kind, kind == current)
+                            .on_click(cx.listener(move |settings, _, _, cx| {
+                                settings.menu = None;
+                                settings.change(cx, move |t| t.emulation = kind.into());
+                            }))
+                            .into_any_element()
+                    })
+                    .collect(),
+                cx,
             );
         }
 
@@ -443,7 +450,7 @@ impl SettingsWindow {
                     }))
                     .into_any_element()
             }));
-            font.push(div().id("term-font-list").max_h(px(320.)).overflow_y_scroll().child(menu_list(items).max_h(px(1000.))).into_any_element());
+            menu_list(&mut font, "term-font-list", items, cx);
         }
         let size = t.font_size;
         let step = |id: &str, text: &str, disabled: bool| {
@@ -554,12 +561,12 @@ impl SettingsWindow {
         );
         // Legacy routes this to the Termius feedback board, which the bundle
         // lacks; here it opens the project's issues.
-        keywords.push(body_text("Would you like to add custom rules to highlight output in the terminal?").into_any_element());
+        keywords.push(body_text(tr("Do you want custom rules for terminal output colors?")).into_any_element());
         keywords.push(
             div()
                 .mt(px(10.))
                 .child(
-                    super::settings::action_button("term-keywords-feedback", "Let us know", true, false)
+                    super::settings::action_button("term-keywords-feedback", tr("Let us know"), true, false)
                         .on_click(|_, _, cx| cx.open_url("https://github.com/hahatulk/termian/issues")),
                 )
                 .into_any_element(),
@@ -568,8 +575,8 @@ impl SettingsWindow {
         // Detect Host Operating System
         let detect = vec![
             heading(tr("Detect Host Operating System")).into_any_element(),
-            body_text("This option will execute a script when connecting to a host for the first time to detect its operating system. This will allow Termius to show a corresponding OS icon in the list of hosts.").into_any_element(),
-            body_text("The script will be executed only if server didn't return anything about its OS.").into_any_element(),
+            body_text(tr("On the first connection, Termian detects the operating system to show its icon in the host list.")).into_any_element(),
+            body_text(tr("Termian runs a detection script only if the server does not report its operating system.")).into_any_element(),
             self.switch_row("term-detect", tr("Detect OS"), t.detect_os, |t, v| t.detect_os = v, cx),
             div()
                 .mt(px(15.))
@@ -650,14 +657,14 @@ impl SettingsWindow {
                 .collect();
             items.push(div().mt(px(6.)).child(self.text_field(Field::Shell, "term-shell-custom", String::new(), None, None, cx)).into_any_element());
             items.push(div().mt(px(4.)).px(px(10.)).text_size(px(11.)).text_color(rgb(MUTED)).child(tr("Введите путь к оболочке и нажмите Enter, чтобы добавить его")).into_any_element());
-            shells.push(menu_list(items).max_h(px(1000.)).into_any_element());
+            menu_list(&mut shells, "term-shell-list", items, cx);
         }
 
         // Keepalive Interval
         let keepalive = vec![
             heading(tr("Keepalive Interval")).into_any_element(),
             body_text(tr("How often (in seconds) to send SSH-level keepalive packets to the server. Set to 0 to disable.")).into_any_element(),
-            div().mt(px(10.)).child(label("Interval")).into_any_element(),
+            div().mt(px(10.)).child(label(tr("Interval"))).into_any_element(),
             div()
                 .mt(px(6.))
                 .child(self.text_field(Field::KeepAlive, "term-keepalive", keep_alive.to_string(), (keep_alive > 0).then(|| if keep_alive > 1 { "seconds".into() } else { "second".into() }), None, cx))
@@ -666,7 +673,7 @@ impl SettingsWindow {
 
         // Scrollback
         let scrollback = vec![
-            heading("Scrollback").into_any_element(),
+            heading(tr("Scrollback")).into_any_element(),
             body_text(tr("Limit number of terminal rows. Set to 0 to maximum limit size.")).into_any_element(),
             div().mt(px(10.)).child(label(tr("Number of rows"))).into_any_element(),
             div().mt(px(6.)).child(self.text_field(Field::Scrollback, "term-scrollback", t.scrollback_field().to_string(), None, None, cx)).into_any_element(),

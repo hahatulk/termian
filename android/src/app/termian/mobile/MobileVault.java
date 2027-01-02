@@ -33,7 +33,7 @@ final class MobileVault {
     private final java.util.Set<String> collapsed=new java.util.HashSet<>();
     private final java.util.Set<String> nested=new java.util.HashSet<>();
     private View breadcrumbs;
-    private TextView serverTitle;
+    private TextView serverCount, collapseButton;
     private LinearLayout rows;
     private ScrollView cardScroll;
     private LinearLayout gridRow;
@@ -93,16 +93,24 @@ final class MobileVault {
         quick.setImeOptions(android.view.inputmethod.EditorInfo.IME_ACTION_GO);
         content.addView(quick,new LinearLayout.LayoutParams(-1,app.dp(48)));
         LinearLayout actions=new LinearLayout(app);
-        actions.setPadding(0,app.dp(10),0,app.dp(12));
-        actions.addView(app.style.tool("terminal",text("TERMINAL"),TermianStyle.SURFACE,app::localTerminal),
-            new LinearLayout.LayoutParams(0,app.dp(48),1));
+        actions.setPadding(0,app.dp(8),0,app.dp(8));
+        content.addView(actions);
+        LinearLayout connection=new LinearLayout(app);
+        content.addView(connection);
+        LinearLayout.LayoutParams left=new LinearLayout.LayoutParams(0,app.dp(48),1);
+        left.rightMargin=app.dp(8);
+        actions.addView(app.style.tool("terminal",text("Terminal"),TermianStyle.SURFACE,app::localTerminal),left);
         actions.addView(app.style.tool("sftp","SFTP",TermianStyle.SURFACE,() -> app.page("sftp")),
             new LinearLayout.LayoutParams(0,app.dp(48),1));
-        actions.addView(app.style.tool("connect",text("Quick Connect"),TermianStyle.SURFACE,
-            () -> new DesktopConnect(app,this).quick(MainActivity.value(quick).trim())),new LinearLayout.LayoutParams(0,app.dp(48),1));
-        content.addView(actions);
-        content.addView(app.style.tool("servers",text("Network Diagnostics"),TermianStyle.SURFACE,
-            () -> diagnostics(MainActivity.value(quick).trim())),new LinearLayout.LayoutParams(-1,app.dp(48)));
+        LinearLayout quickConnect=app.style.tool("connect",text("Quick Connect"),TermianStyle.ACTIVE,
+            () -> new DesktopConnect(app,this).quick(MainActivity.value(quick).trim()));
+        LinearLayout diagnostics=app.style.tool("servers",text("Network Diagnostics"),TermianStyle.SURFACE,
+            () -> diagnostics(MainActivity.value(quick).trim()));
+        ((TextView)quickConnect.getChildAt(1)).setMaxLines(2);
+        ((TextView)diagnostics.getChildAt(1)).setMaxLines(2);
+        connection.addView(quickConnect,left);
+        connection.addView(diagnostics,new LinearLayout.LayoutParams(0,app.dp(48),1));
+        connection.setPadding(0,0,0,app.dp(10));
         LinearLayout results=app.column();
         content.addView(results);
         Runnable update=() -> {
@@ -128,7 +136,7 @@ final class MobileVault {
                 if(recent.length()==0) block.addView(app.label(text("Recent connections appear here after you open a terminal."),14,TermianStyle.MUTED));
                 return;
             }
-            LinearLayout block=launcherBlock(results,"Search results");
+            LinearLayout block=launcherBlock(results,text("Search results"));
             for(JSONObject host:matchingHosts(query)) add(block,hostCard(host,false));
             JSONArray tabs=app.terminalTabs();
             for(int i=0;i<tabs.length();i++) {
@@ -212,13 +220,13 @@ final class MobileVault {
 
     private EditText searchField(String hint,boolean launcher) {
         EditText search=new EditText(app);
-        search.setTextSize(16);
+        search.setTextSize(14);
         if(!launcher) {
             android.graphics.drawable.Drawable icon=app.style.icon("search",TermianStyle.MUTED).getDrawable().mutate();
             icon.setTint(TermianStyle.MUTED);
             icon.setBounds(0,0,app.dp(18),app.dp(18));
             search.setCompoundDrawables(icon,null,null,null);
-            search.setCompoundDrawablePadding(app.dp(14));
+            search.setCompoundDrawablePadding(app.dp(9));
         }
         search.setTypeface(app.style.text("",14,TermianStyle.TEXT,400).getTypeface());
         search.setSingleLine(true);
@@ -228,9 +236,9 @@ final class MobileVault {
         search.setHintTextColor(TermianStyle.MUTED);
         search.setPadding(app.dp(15),0,app.dp(10),0);
         int background=launcher ? TermianStyle.BAR : TermianStyle.INPUT;
-        search.setBackground(app.style.shape(background,18));
+        search.setBackground(app.style.shape(background,24));
         search.setOnFocusChangeListener((v,focused) -> {
-            android.graphics.drawable.GradientDrawable shape=app.style.shape(background,18);
+            android.graphics.drawable.GradientDrawable shape=app.style.shape(background,24);
             shape.setStroke(app.dp(1),focused ? TermianStyle.GREEN : background);
             search.setBackground(shape);
         });
@@ -292,28 +300,38 @@ final class MobileVault {
 
         LinearLayout searchRow=new LinearLayout(app);
         searchRow.setGravity(android.view.Gravity.CENTER_VERTICAL);
-        searchRow.setPadding(app.dp(12),app.dp(10),app.dp(16),0);
+        searchRow.setPadding(app.dp(12),app.dp(4),app.dp(12),0);
         boolean hosts=section.equals("Hosts");
         EditText search=searchField(hosts ? text("Name, address or group") : text("Search")+" "+text(section),false);
         search.setText(filter);
-        searchRow.addView(search,new LinearLayout.LayoutParams(0,app.dp(48),1));
+        searchRow.addView(search,new LinearLayout.LayoutParams(0,app.dp(44),1));
         if(hosts) {
             search.setImeOptions(android.view.inputmethod.EditorInfo.IME_ACTION_GO);
             search.setOnEditorActionListener((text,id,event) -> {openQuery(filter);return true;});
         }
         if(!section.equals("Logs")) {
-            View button=app.style.iconAction("filter",text("Filter"),TermianStyle.TEXT,40,22,this::viewOptions);
-            app.style.action(button,TermianStyle.ACTIVE,20);
-            LinearLayout.LayoutParams slot=new LinearLayout.LayoutParams(app.dp(40),app.dp(40));
-            slot.leftMargin=app.dp(12);
+            if(app.wide()) {
+                View layout=app.style.iconAction(grid?"list":"grid",text(grid?"List view":"Grid view"),
+                    app.style.glyphColor("grid"),44,18,this::toggleLayout);
+                app.style.action(layout,TermianStyle.INPUT,22);
+                LinearLayout.LayoutParams gap=new LinearLayout.LayoutParams(app.dp(44),app.dp(44));
+                gap.leftMargin=app.dp(8);
+                searchRow.addView(layout,gap);
+            }
+            View button=app.style.iconAction("filter",text("Filter"),TermianStyle.MUTED,44,19,this::viewOptions);
+            app.style.action(button,TermianStyle.INPUT,22);
+            LinearLayout.LayoutParams slot=new LinearLayout.LayoutParams(app.dp(44),app.dp(44));
+            slot.leftMargin=app.dp(8);
             searchRow.addView(button,slot);
         }
         if(hosts && data.optBoolean("undo")) searchRow.addView(app.button(text("Undo"),() -> app.updateHosts(app.call("undo"))));
         toolbar(page);
         page.addView(searchRow);
         breadcrumbs=null;
+        collapseButton=null;
         if(hosts && !data.has("error")) {
             indexGroups();
+            if(list("hosts").length()>0) filterBar(page);
             if(!group.isEmpty()) breadcrumb(page);
         }
         content(page);
@@ -321,9 +339,9 @@ final class MobileVault {
             LinearLayout nav=new LinearLayout(app);
             nav.setBackgroundColor(TermianStyle.BAR);
             nav.addView(app.style.destination("servers",text("Servers"),hosts,() -> openSection("Hosts")),new LinearLayout.LayoutParams(0,-1,1));
-            nav.addView(app.style.destination("brand",text("Terminal"),false,app::resumeTerminal),new LinearLayout.LayoutParams(0,-1,1));
+            nav.addView(app.style.destination("terminal",text("Terminal"),false,app::resumeTerminal),new LinearLayout.LayoutParams(0,-1,1));
             nav.addView(app.style.destination("cloud_sync",text("Sync"),false,app::cloudMenu),new LinearLayout.LayoutParams(0,-1,1));
-            page.addView(nav,new LinearLayout.LayoutParams(-1,app.dp(68)));
+            page.addView(nav,new LinearLayout.LayoutParams(-1,app.dp(62)));
         }
         watch(search,() -> {filter=MainActivity.value(search);fill();});
         fill();
@@ -332,6 +350,15 @@ final class MobileVault {
     boolean showingHosts() { return section.equals("Hosts"); }
 
     String sectionTitle() { return text(section); }
+
+    void rail(LinearLayout items) {
+        String[] labels={"Servers","Keys","Tunnels","Snippets","Host keys","Logs"};
+        for(int i=0;i<SECTIONS.length;i++) {
+            String name=SECTIONS[i];
+            items.addView(app.style.destination(ICONS[i],text(labels[i]),section.equals(name),() -> openSection(name)),
+                new LinearLayout.LayoutParams(-1,app.dp(62)));
+        }
+    }
 
     void addSections(LinearLayout items, boolean current) {
         for(int i=0;i<SECTIONS.length;i++) {
@@ -352,23 +379,83 @@ final class MobileVault {
     private void toolbar(LinearLayout page) {
         LinearLayout toolbar=new LinearLayout(app);
         toolbar.setGravity(android.view.Gravity.CENTER_VERTICAL);
-        toolbar.setPadding(app.dp(12),app.dp(12),app.dp(16),0);
-        TextView title=app.style.text(sectionTitle(),24,TermianStyle.TEXT,700);
+        toolbar.setPadding(app.dp(12),app.dp(6),app.dp(12),0);
+        TextView title=app.style.text(showingHosts()?text("Servers"):sectionTitle(),23,TermianStyle.TEXT,800);
         title.setSingleLine(true);
         title.setEllipsize(android.text.TextUtils.TruncateAt.END);
-        toolbar.addView(title,new LinearLayout.LayoutParams(0,-2,1));
+        title.setAutoSizeTextTypeUniformWithConfiguration(16,23,1,android.util.TypedValue.COMPLEX_UNIT_SP);
+        LinearLayout heading=new LinearLayout(app);
+        heading.setGravity(android.view.Gravity.CENTER_VERTICAL);
+        toolbar.addView(heading,new LinearLayout.LayoutParams(0,-2,1));
+        heading.addView(title);
         if(showingHosts()) {
-            serverTitle=title;
-            title.setText(text("Servers")+"  "+list("hosts").length());
-            if(app.wide()) toolbar.addView(app.style.iconAction("brand",text("Local Terminal"),app::localTerminal));
-        }
-        if(!section.equals("Logs") && !section.equals("Known Hosts")) {
-            View plus=app.style.iconAction("plus",showingHosts() ? text("New host or group") : text("New"),
-                TermianStyle.ON_ACCENT,40,20,this::addRecord);
-            app.style.action(plus,TermianStyle.GREEN,20);
-            toolbar.addView(plus,new LinearLayout.LayoutParams(app.dp(40),app.dp(40)));
+            serverCount=app.style.text("",12,TermianStyle.MUTED,500);
+            serverCount.setGravity(android.view.Gravity.CENTER);
+            serverCount.setMinWidth(app.dp(34));
+            serverCount.setPadding(app.dp(9),app.dp(4),app.dp(9),app.dp(4));
+            serverCount.setBackground(app.style.shape(TermianStyle.INPUT,16));
+            LinearLayout.LayoutParams count=new LinearLayout.LayoutParams(-2,-2);
+            count.leftMargin=app.dp(8);
+            heading.addView(serverCount,count);
+            if(app.wide()) {
+                LinearLayout.LayoutParams slot=new LinearLayout.LayoutParams(-2,app.dp(40));
+                slot.rightMargin=app.dp(8);
+                toolbar.addView(app.style.tool("terminal",text("Local Terminal"),TermianStyle.INPUT,app::localTerminal),slot);
+            }
+            LinearLayout create=new LinearLayout(app);
+            create.setGravity(android.view.Gravity.CENTER_VERTICAL);
+            create.setBackground(app.style.shape(TermianStyle.GREEN,22));
+            TextView label=app.style.text(text("New Host"),13,TermianStyle.ON_ACCENT,700);
+            label.setPadding(app.dp(16),0,app.dp(6),0);
+            label.setGravity(android.view.Gravity.CENTER);
+            label.setOnClickListener(v -> app.edit(null));
+            app.style.action(label,0);
+            create.addView(label,new LinearLayout.LayoutParams(-2,-1));
+            create.addView(app.style.iconAction("caret_down",text("New host or group"),TermianStyle.ON_ACCENT,40,14,this::addRecord));
+            toolbar.addView(create,new LinearLayout.LayoutParams(-2,app.dp(44)));
+        } else if(!section.equals("Logs") && !section.equals("Known Hosts")) {
+            View plus=app.style.iconAction("plus",text("New"),TermianStyle.ON_ACCENT,44,20,this::addRecord);
+            app.style.action(plus,TermianStyle.GREEN,22);
+            toolbar.addView(plus);
         }
         page.addView(toolbar,new LinearLayout.LayoutParams(-1,app.dp(60)));
+    }
+
+    private TextView chip(LinearLayout row,String name,boolean active,Runnable click) {
+        TextView label=app.style.text(text(name),12,active ? TermianStyle.GREEN : TermianStyle.TEXT,500);
+        label.setGravity(android.view.Gravity.CENTER);
+        label.setPadding(app.dp(12),0,app.dp(12),0);
+        label.setSelected(active);
+        label.setOnClickListener(v -> click.run());
+        app.style.action(label,active ? TermianStyle.ACTIVE : TermianStyle.INPUT,20);
+        LinearLayout.LayoutParams slot=new LinearLayout.LayoutParams(-2,app.dp(36));
+        slot.rightMargin=app.dp(7);
+        row.addView(label,slot);
+        return label;
+    }
+
+    private void filterBar(LinearLayout page) {
+        android.widget.HorizontalScrollView scroll=new android.widget.HorizontalScrollView(app);
+        scroll.setHorizontalScrollBarEnabled(false);
+        LinearLayout row=new LinearLayout(app);
+        row.setGravity(android.view.Gravity.CENTER_VERTICAL);
+        row.setPadding(app.dp(12),app.dp(8),app.dp(6),app.dp(2));
+        chip(row,"Favorites",favorites,() -> {favorites=!favorites;refresh();});
+        chip(row,"Connected",connected,() -> {connected=!connected;refresh();});
+        if(!grid) collapseButton=chip(row,"Collapse all",false,() -> {
+            if(collapsed.isEmpty()) {
+                collapsed.addAll(parents.keySet());
+                collapsed.add("");
+            } else collapsed.clear();
+            fill();
+        });
+        scroll.addView(row);
+        page.addView(scroll);
+    }
+
+    private void toggleLayout() {
+        app.getPreferences(android.content.Context.MODE_PRIVATE).edit().putBoolean("grid:"+section,!grid).apply();
+        refresh();
     }
 
     private void viewOptions() {
@@ -382,8 +469,7 @@ final class MobileVault {
         String[] options=filters.toArray(new String[0]);
         new AlertDialog.Builder(app).setTitle(text("Filter")).setItems(options,(dialog,index) -> {
             if(index==0) {
-                app.getPreferences(android.content.Context.MODE_PRIVATE).edit().putBoolean("grid:"+section,!grid).apply();
-                refresh();
+                toggleLayout();
                 return;
             }
             if(index==2 || index==3) {
@@ -559,7 +645,11 @@ final class MobileVault {
                 ArrayList<JSONObject> groups=sorted("groups");
                 java.util.Map<String,ArrayList<JSONObject>> byGroup=new java.util.HashMap<>();
                 ArrayList<JSONObject> visible=matchingHosts(filter);
-                serverTitle.setText(text(favorites?"Favorites":connected?"Connected":"Servers")+"  "+(searching ? visible.size()+"/" : "")+list("hosts").length());
+                serverCount.setText((searching ? visible.size()+"/" : "")+list("hosts").length());
+                if(collapseButton!=null) {
+                    collapseButton.setVisibility(searching ? View.GONE : View.VISIBLE);
+                    collapseButton.setText(text(collapsed.isEmpty() ? "Collapse all" : "Expand all"));
+                }
                 for(JSONObject h:visible) {
                     String parent=value(h,"groupId");
                     byGroup.computeIfAbsent(parents.containsKey(parent) ? parent : "",k -> new ArrayList<>()).add(h);
@@ -601,14 +691,14 @@ final class MobileVault {
                 break;
             case "Known Hosts":
                 collection("known","known_hosts",row -> new AlertDialog.Builder(app).setTitle(row.optString("label"))
-                    .setMessage(row.optString("subtitle")+"\\n\\nForget this saved host key?")
+                    .setMessage(row.optString("subtitle")+"\n\n"+text("Forget this saved host key?"))
                     .setNegativeButton(text("Cancel"),null).setPositiveButton(text("Forget"),(d,w)->app.updateHosts(app.call("deleteKnown","id",value(row,"id")))).show());
                 break;
             case "Port Forwarding":
                 for(JSONObject r:sorted("rules")) {
                     if(!matches(r.optString("label"),r.optString("subtitle"))) continue;
                     boolean running=r.optBoolean("running");
-                    String detail=running ? (r.isNull("activePort") ? "Connecting…" : "Active · "+r.optInt("activePort"))
+                    String detail=running ? (r.isNull("activePort") ? text("Connecting…") : text("Active")+" · "+r.optInt("activePort"))
                         : r.optString("subtitle");
                     card(app.style.card("port_forwarding",running ? 0xff185a3f : TermianStyle.TILE,r.optString("label"),detail,
                         () -> ruleMenu(r),() -> ruleMenu(r)));
@@ -617,31 +707,49 @@ final class MobileVault {
             case "Logs": logRows();break;
         }
         endGrid();
-        if(rows.getChildCount()==0) rows.addView(app.label(section.equals("Hosts") ? text("No hosts found") : "No "+section.toLowerCase(Locale.ROOT),15,TermianStyle.MUTED));
+        if(rows.getChildCount()!=0) return;
+        if(showingHosts() && !searching && group.isEmpty() && list("hosts").length()==0) {
+            LinearLayout empty=app.column();
+            empty.setGravity(android.view.Gravity.CENTER);
+            empty.setPadding(app.dp(16),app.dp(32),app.dp(16),app.dp(32));
+            empty.addView(app.style.icon("servers",TermianStyle.GREEN),new LinearLayout.LayoutParams(app.dp(40),app.dp(40)));
+            TextView title=app.label(text("No hosts yet"),18,TermianStyle.TEXT);
+            title.setGravity(android.view.Gravity.CENTER);
+            empty.addView(title);
+            empty.addView(app.style.tool("download",text("Import SSH config"),TermianStyle.INPUT,app::importSsh),
+                new LinearLayout.LayoutParams(-2,app.dp(44)));
+            rows.addView(empty,new LinearLayout.LayoutParams(-1,-1));
+        } else rows.addView(app.label(showingHosts() ? text("No hosts found") : text("No results"),15,TermianStyle.MUTED));
     }
 
     private void groupLine(String id,String name,int count,Runnable open,Runnable edit) {
         endGrid();
         LinearLayout row=new LinearLayout(app);
         row.setGravity(android.view.Gravity.CENTER_VERTICAL);
-        row.setPadding(app.dp(6),0,app.dp(6),0);
+        row.setPadding(app.dp(6),0,app.dp(12),0);
         boolean closed=open!=null || collapsed.contains(id) && filter.trim().isEmpty();
-        row.addView(app.style.icon(closed ? "folder_outline" : "open_folder",TermianStyle.MUTED),
-            new LinearLayout.LayoutParams(app.dp(24),app.dp(24)));
-        TextView title=app.style.text(name,14,TermianStyle.MUTED,500);
-        title.setPadding(app.dp(16),0,app.dp(8),0);
+        if(filter.trim().isEmpty() && !favorites && !connected) {
+            View caret=app.style.icon("caret_down",TermianStyle.MUTED);
+            if(closed) caret.setRotation(-90);
+            row.addView(caret,new LinearLayout.LayoutParams(app.dp(12),app.dp(12)));
+        }
+        LinearLayout.LayoutParams folder=new LinearLayout.LayoutParams(app.dp(17),app.dp(17));
+        folder.leftMargin=app.dp(9);
+        row.addView(app.style.icon(closed ? "folder_outline" : "open_folder",app.style.glyphColor("folder")),folder);
+        TextView title=app.style.text(name,13,TermianStyle.TEXT,500);
+        title.setPadding(app.dp(8),0,app.dp(8),0);
         title.setSingleLine(true);
         title.setEllipsize(android.text.TextUtils.TruncateAt.END);
         row.addView(title,new LinearLayout.LayoutParams(0,-2,1));
         row.addView(app.style.text(Integer.toString(count),12,TermianStyle.MUTED,400));
         if(open!=null) row.setOnClickListener(v -> open.run());
-        else if(filter.trim().isEmpty()) row.setOnClickListener(v -> {
+        else if(filter.trim().isEmpty() && !favorites && !connected) row.setOnClickListener(v -> {
             if(!collapsed.remove(id)) collapsed.add(id);
             fill();
         });
         if(edit!=null) row.setOnLongClickListener(v -> { edit.run(); return true; });
         app.style.action(row,0);
-        rows.addView(row,new LinearLayout.LayoutParams(-1,app.dp(48)));
+        rows.addView(row,new LinearLayout.LayoutParams(-1,app.dp(42)));
     }
 
 
@@ -682,13 +790,37 @@ final class MobileVault {
         String protocol=host.optString("protocol","SSH");
         boolean desktop=!protocol.equals("SSH");
         detail+=":"+host.optInt("port",22);
-        if(desktop) detail=protocol+"  ·  "+detail;
-        if(!tag.isEmpty()) detail+="  ·  "+tag;
-        if(!host.optString("environment").isEmpty()) detail=host.optString("environment")+" · "+detail;
-        if(!host.optString("hardware").isEmpty()) detail+=" · "+host.optString("hardware");
+        if(desktop && (app.wide() || TermianStyle.compact)) detail=protocol+"  ·  "+detail;
+        boolean narrow=!app.wide() || grid;
+        String environment=value(host,"environment"), hardware=value(host,"hardware");
+        ArrayList<String> info=new ArrayList<>();
+        if(desktop && !app.wide() && !TermianStyle.compact) info.add(protocol);
+        if(narrow && !environment.isEmpty()) info.add(environment);
+        if(!tag.isEmpty()) info.add(tag);
+        if(!hardware.isEmpty()) info.add(hardware);
+        String extra=String.join(" · ",info);
+        if(!extra.isEmpty() && (!narrow || TermianStyle.compact)) detail+=" · "+extra;
         boolean last=app.wide() && list("recent").length()>0 && value(list("recent").optJSONObject(0),"id").equals(value(host,"id"));
-        return app.style.connection(host,app.style.hostIcon(host),
+        LinearLayout row=app.style.connection(host,app.style.hostIcon(host),
             host.optString("label").trim().isEmpty() ? host.optString("address") : host.optString("label"),detail,() -> app.connect(host),menu ? () -> hostMenu(host) : null,last);
+        if(narrow && !TermianStyle.compact && !extra.isEmpty()) {
+            TextView metadata=app.style.text(extra,11,TermianStyle.GREEN,500);
+            metadata.setPadding(0,app.dp(2),0,0);
+            metadata.setMaxLines(1);
+            metadata.setEllipsize(android.text.TextUtils.TruncateAt.END);
+            ((LinearLayout)row.getChildAt(1)).addView(metadata);
+            row.setMinimumHeight(app.dp(76));
+        }
+        if(!narrow && !environment.isEmpty()) {
+            TextView env=app.style.text(environment,11,TermianStyle.GREEN,500);
+            env.setPadding(app.dp(7),app.dp(4),app.dp(7),app.dp(4));
+            env.setSingleLine(true);
+            env.setMaxWidth(app.dp(100));
+            env.setEllipsize(android.text.TextUtils.TruncateAt.END);
+            env.setBackground(app.style.shape(TermianStyle.INPUT,6));
+            row.addView(env,2);
+        }
+        return row;
     }
 
     private void hostMenu(JSONObject host) {
@@ -753,7 +885,7 @@ final class MobileVault {
             if (i==1) {
                 LinearLayout form=app.column();
                 EditText note=field(form,text("Comment"),value(row,"comment"),true);
-                editor("Saved comment",form,null,"",() -> app.call("saveLog","id",value(row,"id"),"comment",MainActivity.value(note)));
+                editor(text("Saved comment"),form,null,"",() -> app.call("saveLog","id",value(row,"id"),"comment",MainActivity.value(note)));
             }
             if (i==2) app.updateHosts(app.call("unbookmarkLog","id",value(row,"id")));
         }).show();
@@ -819,9 +951,24 @@ final class MobileVault {
     }
 
     Spinner spinner(LinearLayout form,String label,String[] options) {
-        form.addView(app.label(label,14,TermianStyle.MUTED));
+        form.addView(app.fieldLabel(label));
         Spinner spin=new Spinner(app);
-        ArrayAdapter<String> adapter=new ArrayAdapter<>(app,android.R.layout.simple_spinner_dropdown_item,options);
+        ArrayAdapter<String> adapter=new ArrayAdapter<String>(app,android.R.layout.simple_spinner_dropdown_item,options) {
+            @Override public View getView(int index,View recycled,android.view.ViewGroup parent) {
+                TextView label=app.style.text(getItem(index),14,TermianStyle.TEXT,500);
+                label.setSingleLine(true);
+                label.setEllipsize(android.text.TextUtils.TruncateAt.END);
+                label.setGravity(android.view.Gravity.CENTER_VERTICAL);
+                label.setPadding(app.dp(14),0,app.dp(14),0);
+                android.graphics.drawable.Drawable down=app.style.icon("caret_down",TermianStyle.MUTED).getDrawable().mutate();
+                down.setTint(TermianStyle.MUTED);
+                down.setBounds(0,0,app.dp(14),app.dp(14));
+                label.setCompoundDrawables(null,null,down,null);
+                label.setCompoundDrawablePadding(app.dp(6));
+                return label;
+            }
+        };
+        app.style.action(spin,TermianStyle.INPUT,12);
         spin.setAdapter(adapter);
         spin.setContentDescription(label);
         spin.setMinimumHeight(app.dp(48));
@@ -899,7 +1046,7 @@ final class MobileVault {
         protocol.setEnabled(row==null);
         EditText user=field(form,text("Username"),value(row,"username"),false);
         EditText pass=app.field(form,text("Password"),"",MainActivity.PASSWORD);
-        CheckBox clear=app.check(form,"Remove saved password");
+        CheckBox clear=app.check(form,text("Remove saved password"));
         LinearLayout ssh=app.column(), rdp=app.column();
         form.addView(ssh);
         form.addView(rdp);
@@ -945,7 +1092,7 @@ final class MobileVault {
     private void snippetEditor(JSONObject row) {
         LinearLayout form=app.column();
         EditText label=field(form,text("Label"),value(row,"label"),false);
-        EditText script=field(form,"Script",value(row,"script"),true);
+        EditText script=field(form,text("Script"),value(row,"script"),true);
         Spinner pack=pick(form,text("Package"),list("packages"),value(row,"package"));
         String id=value(row,"id");
         editor(text("Snippet"),form,"deleteSnippet",id,() -> app.call("saveSnippet","id",id,"label",MainActivity.value(label),
@@ -997,7 +1144,7 @@ final class MobileVault {
             int port=Integer.parseInt(MainActivity.value(field).trim());
             if (port>=min && port<=65535) return true;
         } catch (NumberFormatException ignored) {}
-        field.setError("Enter a port from " + min + " to 65535");
+        field.setError(text("Enter a port from {min} to 65535").replace("{min}", Integer.toString(min)));
         field.requestFocus();
         return false;
     }

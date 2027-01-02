@@ -56,6 +56,7 @@ fn host_settings(host: &Value, config: &Value) -> Result<HostSettings, String> {
         .map(|route| serde_json::from_value(route.clone()).map_err(|_| "Invalid SSH route in the Vault snapshot."))
         .transpose()?.unwrap_or_default();
     Ok(HostSettings {
+        vpn: serde_json::from_value(host["termian_vpn"].clone()).map_err(|_| "Invalid VPN reference in the Vault snapshot.")?,
         card: host.get("termian_card").filter(|c| !c.is_null()).map(|c| serde_json::from_value(c.clone()).map_err(|_| "Invalid server card.")).transpose()?.unwrap_or_default(),
         gateway: None,
         desktop: config.get("termian_desktop")
@@ -237,7 +238,7 @@ pub fn export(vault: &Vault, now: &str) -> Value {
         } else if let Some(fields) = config.as_object_mut() {
             fields.remove("termian_ssh_route");
         }
-        hosts.push(overlay(vault, &key("hosts", host.id), json!({
+        let mut record = overlay(vault, &key("hosts", host.id), json!({
             "local_id": host.id,
             "label": host.label,
             "address": host.address,
@@ -253,7 +254,13 @@ pub fn export(vault: &Vault, now: &str) -> Value {
                 "default"
             },
             "ssh_config": config,
-        })));
+        }));
+        if let Some(vpn) = settings.vpn {
+            record["termian_vpn"] = json!(vpn);
+        } else if let Some(fields) = record.as_object_mut() {
+            fields.remove("termian_vpn");
+        }
+        hosts.push(record);
     }
     let mut groups: Vec<_> = vault.groups.iter().map(|group| {
         let group_name = key("groups", group.id);
@@ -841,6 +848,7 @@ mod tests {
         let mut vault = sample();
         vault.hosts[0].settings = HostSettings {
             card: Default::default(), gateway: None,
+            vpn: Some(uuid::Uuid::new_v4()),
             desktop: None,
             ctrl_h_backspace: true,
             agent_forwarding: true,
@@ -868,6 +876,10 @@ mod tests {
         let snippet = copy.snippets.iter().find(|s| s.label == "top").unwrap().id;
         assert_eq!(web.settings, HostSettings { startup_snippet: Some(snippet), ..vault.hosts[0].settings.clone() });
         assert_eq!(copy.hosts.iter().find(|h| h.label == "api").unwrap().settings, HostSettings::default(), "defaults stay empty");
+        let target = crate::session::SshTarget::for_host(web, &copy);
+        assert_eq!(target.options.vpn, vault.hosts[0].settings.vpn);
+        copy.hosts.iter_mut().find(|h| h.label == "web").unwrap().settings.vpn = None;
+        assert!(export(&copy, NOW)["hosts"].as_array().unwrap().iter().all(|h| h.get("termian_vpn").is_none()));
     }
 
     #[test]

@@ -76,7 +76,7 @@ final class TerminalView extends View {
     void tag(String id, boolean secondary) {
         tabId = id;
         this.secondary = secondary;
-        setContentDescription(secondary ? "Second terminal pane" : text("Терминал SSH"));
+        setContentDescription(secondary ? text("Second terminal pane") : text("Терминал SSH"));
     }
 
     void reportSize() {

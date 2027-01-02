@@ -91,6 +91,9 @@ fn paragraph(text: impl Into<SharedString>) -> Div {
 
 /// A log line with the legacy marker: ⚙️ for `debug1:` lines, 👤 otherwise.
 fn log_line(line: &str) -> Div {
+    if line.starts_with("VPN  ") {
+        return div().child(line.to_owned());
+    }
     let marker = if line.starts_with("debug1:") { "⚙️" } else { "👤" };
     div().child(format!("{marker} {line}"))
 }
@@ -258,7 +261,7 @@ pub fn render<V: 'static>(
             body = body
                 .child(title(tr("Host key has changed")))
                 .child(paragraph(termian_native::ui_format!("The host key of {} is different from the one saved in known hosts.", "Ключ {} отличается от сохранённого ключа.", info.host)))
-                .child(paragraph(format!("{} fingerprint is SHA256:", info.algorithm)))
+                .child(paragraph(termian_native::ui_format!("{} SHA256 fingerprint:", "Отпечаток SHA256 ключа {}:", info.algorithm)))
                 .child(paragraph(info.fingerprint.clone()))
                 .child(paragraph(tr("The connection was refused to protect you from a possible man-in-the-middle attack.")));
         } else {
@@ -301,7 +304,7 @@ pub fn render<V: 'static>(
                 body = body
                     .child(title(tr("Are you sure you want to connect?")))
                     .child(paragraph(termian_native::ui_format!("The authenticity of {} can not be established.", "Не удалось проверить подлинность {}.", info.host)))
-                    .child(paragraph(format!("{} fingerprint is SHA256:", info.algorithm)))
+                    .child(paragraph(termian_native::ui_format!("{} SHA256 fingerprint:", "Отпечаток SHA256 ключа {}:", info.algorithm)))
                     .child(paragraph(info.fingerprint.clone()))
                     .child(paragraph(tr("Do you want to add it to the list of known hosts?")))
                     .child(
@@ -334,7 +337,7 @@ pub fn render<V: 'static>(
                     .on_key_down(cx.listener(move |view, event: &KeyDownEvent, window, cx| key(view, event, window, cx)));
                 let handle = focus.clone();
                 let field = text_input::field(field, "login-input", mode, move |_, window, _| window.focus(&handle), cx);
-                body = body.child(title(prompt)).child(field).child(
+                body = body.child(title(if state.asks_username() { tr("Username") } else { prompt })).child(field).child(
                     div()
                         .flex()
                         .gap_3()
@@ -482,48 +485,43 @@ fn username_question<V: 'static>(
     let empty = state.input.trim().is_empty();
     let primary = |d: Stateful<Div>| d.when(empty, |d| d.opacity(0.4));
     let continue_button = match actions.continue_save {
-        Some(continue_save) => div()
-            .relative()
-            .flex()
-            .child(
-                primary(button("login-continue-save", tr("Continue & Save"), true, !empty))
-                    .rounded_r_none()
-                    .when(!empty, |d| d.on_click(cx.listener(move |view, _, window, cx| continue_save(view, window, cx)))),
-            )
-            .child(
-                primary(button("login-continue-menu", "", true, !empty))
-                    .px_2()
-                    .rounded_l_none()
-                    .border_l_1()
-                    .border_color(rgb(theme::SURFACE_ACTIVE))
-                    .child(svg().path(icon("caret_down")).size(px(12.)).text_color(rgb(theme::ON_ACCENT)))
-                    .when(!empty, |d| d.on_click(cx.listener(move |view, _, _, cx| ui(view, LoginUi::ToggleContinueMenu, cx)))),
-            )
-            .when(state.continue_menu && !empty, |d| {
-                d.child(
-                    div()
-                        .absolute()
-                        .bottom_full()
-                        .right_0()
-                        .mb_1()
-                        .p_1()
-                        .rounded(px(14.))
-                        .bg(rgb(theme::DIALOG_ROW))
-                        .shadow_lg()
-                        .child(
-                            div()
-                                .id("login-continue")
-                                .px_3()
-                                .py_1()
-                                .rounded_sm()
-                                .text_sm()
-                                .text_color(rgb(theme::TEXT))
-                                .hover(super::pointer::hover)
-                                .child(tr("Continue"))
-                                .on_click(cx.listener(move |view, _, window, cx| submit(view, window, cx))),
-                        ),
+        Some(continue_save) => {
+            let anchor = div().flex()
+                .child(
+                    primary(button("login-continue-save", tr("Continue & Save"), true, !empty))
+                        .rounded_r_none()
+                        .when(!empty, |d| d.on_click(cx.listener(move |view, _, window, cx| continue_save(view, window, cx)))),
                 )
-            }),
+                .child(
+                    primary(button("login-continue-menu", "", true, !empty))
+                        .px_2()
+                        .rounded_l_none()
+                        .border_l_1()
+                        .border_color(rgb(theme::SURFACE_ACTIVE))
+                        .child(svg().path(icon("caret_down")).size(px(12.)).text_color(rgb(theme::ON_ACCENT)))
+                        .when(!empty, |d| d.on_click(cx.listener(move |view, _, _, cx| ui(view, LoginUi::ToggleContinueMenu, cx)))),
+                );
+            let menu = (state.continue_menu && !empty).then(|| {
+                div().id("login-continue-list")
+                    .p_1()
+                    .rounded(px(14.))
+                    .bg(rgb(theme::DIALOG_ROW))
+                    .shadow_lg()
+                    .child(
+                        div()
+                            .id("login-continue")
+                            .px_3()
+                            .py_1()
+                            .rounded_sm()
+                            .text_sm()
+                            .text_color(rgb(theme::TEXT))
+                            .hover(super::pointer::hover)
+                            .child(tr("Continue"))
+                            .on_click(cx.listener(move |view, _, window, cx| submit(view, window, cx))),
+                    )
+            });
+            dialog::dropdown(anchor, menu, cx, move |view, cx| ui(view, LoginUi::ToggleContinueMenu, cx))
+        }
         None => div().child(
             primary(button("login-submit", tr("Continue"), true, !empty)).when(!empty, |d| d.on_click(cx.listener(move |view, _, window, cx| submit(view, window, cx)))),
         ),

@@ -95,10 +95,10 @@ impl SerialOptions {
             || !(5..=8).contains(&self.data_bits)
             || !STOP_BITS.contains(&self.stop_bits)
         {
-            return Err("Invalid serial settings: check port, baud, data bits, parity, stop bits and flow control".into());
+            return Err(crate::language::text("Invalid serial settings: check port, baud, data bits, parity, stop bits and flow control").into());
         }
         if encoding(&self.charset).is_none() {
-            return Err(format!("Charset \"{}\" is not supported", self.charset));
+            return Err(ui_format!("Charset \"{}\" is not supported", "Кодировка «{}» не поддерживается", self.charset));
         }
         Ok(())
     }

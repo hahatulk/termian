@@ -125,6 +125,9 @@ impl App {
         let desktop;
         if let Some(id) = host {
             let h = self.vault.host(id).ok_or("Host not found.")?;
+            if h.settings.vpn.is_some() {
+                return Err(crate::language::text("This host requires a desktop VPN tunnel.").into());
+            }
             title = h.label.clone();
             desktop = h.settings.desktop.clone().ok_or("Select RDP or VNC.")?;
             p.host = h.address.trim().into();

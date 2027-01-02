@@ -27,6 +27,7 @@ pub enum Section {
     Hosts,
     Keychain,
     PortForwarding,
+    Vpn,
     Snippets,
     KnownHosts,
     Logs,
@@ -247,6 +248,7 @@ impl Shell {
             Section::Hosts => self.render_hosts(window, cx).into_any_element(),
             Section::Keychain => self.render_keychain(window, cx).into_any_element(),
             Section::PortForwarding => self.render_port_forwarding(window, cx).into_any_element(),
+            Section::Vpn => self.render_vpn(cx).into_any_element(),
             Section::Snippets => self.render_snippets(window, cx).into_any_element(),
             Section::KnownHosts => self.render_known_hosts(window, cx).into_any_element(),
             Section::Logs => self.render_logs(cx),
@@ -341,6 +343,7 @@ impl Shell {
                     cx.notify();
                 })))
                 .child(section(Section::PortForwarding, "tunnel", "Port Forwarding", cx))
+                .when(cfg!(any(windows, target_os = "macos")), |d| d.child(section(Section::Vpn, "privacy_lock", "VPN", cx)))
                 .child(section(Section::Logs, "history", "Logs", cx))
                 .child(section(Section::Snippets, "code", "Snippets", cx))
                 .child(section(Section::Keychain, "key", "Keychain", cx))
@@ -371,7 +374,7 @@ impl Shell {
         } else if let Some(target) = session::parse_destination(&self.query) {
             let title = self.query.trim().trim_start_matches("ssh ").to_owned();
             self.query.clear();
-            self.open_ssh(title, None, target, window, cx);
+            self.choose_quick_vpn(title, target, None, window, cx);
         }
     }
 

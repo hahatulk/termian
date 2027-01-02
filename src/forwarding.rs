@@ -118,7 +118,7 @@ async fn listen(
             let port = handle
                 .tcpip_forward(spec.bind_address.clone(), u32::from(spec.port))
                 .await
-                .map_err(|e| format!("The server refused to listen on {}:{}: {e}", spec.bind_address, spec.port))?;
+                .map_err(|e| ui_format!("The server refused to listen on {}:{}: {e}", "Сервер отказался принимать подключения на {}:{}: {e}", spec.bind_address, spec.port, e = e))?;
             let port = if spec.port == 0 { port as u16 } else { spec.port };
             if let Some((state, mut stopped)) = shared {
                 state.routes.lock().unwrap().insert(port.into(), (spec.destination, spec.destination_port));
@@ -138,12 +138,12 @@ async fn listen(
             while !handle.is_closed() {
                 tokio::time::sleep(std::time::Duration::from_millis(500)).await;
             }
-            Err("The connection was closed.".into())
+            Err(crate::language::text("The connection was closed.").into())
         }
         RuleKind::Local | RuleKind::Dynamic => {
             let listener = TcpListener::bind((spec.bind_address.as_str(), spec.port))
                 .await
-                .map_err(|e| format!("Cannot listen on {}:{}: {e}", spec.bind_address, spec.port))?;
+                .map_err(|e| ui_format!("Cannot listen on {}:{}: {e}", "Не удалось начать приём подключений на {}:{}: {e}", spec.bind_address, spec.port, e = e))?;
             let port = listener.local_addr().map(|a| a.port()).unwrap_or(spec.port);
             let _ = events.unbounded_send(ForwardEvent::Active { port });
             let mut workers = tokio::task::JoinSet::new();
@@ -151,10 +151,10 @@ async fn listen(
                 let (socket, peer) = tokio::select! {
                     result=listener.accept()=>result.map_err(|e|e.to_string())?,
                     _=workers.join_next(),if !workers.is_empty()=>continue,
-                    _=tokio::time::sleep(std::time::Duration::from_secs(1))=>{if handle.is_closed(){return Err("SSH connection closed".into())}continue}
+                    _=tokio::time::sleep(std::time::Duration::from_secs(1))=>{if handle.is_closed(){return Err(crate::language::text("SSH connection closed").into())}continue}
                 };
                 if handle.is_closed() {
-                    return Err("The connection was closed.".into());
+                    return Err(crate::language::text("The connection was closed.").into());
                 }
                 let (handle, spec) = (handle.clone(), spec.clone());
                 workers.spawn(async move {
@@ -435,7 +435,7 @@ impl Browser{
                 let result = match futures::executor::block_on(rx.next()) {
                     Some(ForwardEvent::Active { port }) => chromium(name, port, &tx),
                     Some(ForwardEvent::Closed(Some(e))) => Err(e),
-                    _ => Err("SSH connection closed".into()),
+                    _ => Err(crate::language::text("SSH connection closed").into()),
                 };
                 let _ = tx.unbounded_send(result.err().unwrap_or_else(|| "Browser closed".into()));
             });

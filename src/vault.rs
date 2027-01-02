@@ -42,6 +42,8 @@ pub struct Host {
 /// Legacy host settings: `backspace` on the host, the rest on its SSH config.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct HostSettings {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vpn: Option<uuid::Uuid>,
     #[serde(default, skip_serializing_if = "crate::address_book::Card::empty")]
     pub card: crate::address_book::Card,
     #[serde(default, skip_serializing_if = "Option::is_none")]

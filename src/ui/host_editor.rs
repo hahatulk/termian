@@ -68,9 +68,7 @@ pub struct HostEditor {
     tag: String,
     pub(super) port: String,
     pub(super) identity_files: String,
-    gateway_open: bool,
-    groups_open: bool,
-    vaults_open: bool,
+    pub(super) suggestions_hidden: bool,
     move_host: Option<MoveHost>,
     pub(super) credentials_menu: Option<CredentialsMenu>,
     menu_open: bool,
@@ -142,6 +140,8 @@ pub(super) fn menu_panel(id: &str) -> Stateful<Div> {
     div()
         .id(SharedString::from(id.to_owned()))
         .w(px(MENU_WIDTH))
+        .max_h(px(360.))
+        .overflow_y_scroll()
         .p_1()
         .rounded(px(12.))
         .bg(rgb(theme::SURFACE))
@@ -212,9 +212,7 @@ impl Shell {
             tag: String::new(),
             port,
             identity_files,
-            gateway_open: false,
-            groups_open: false,
-            vaults_open: false,
+            suggestions_hidden: false,
             move_host: None,
             credentials_menu: None,
             menu_open: false,
@@ -230,17 +228,23 @@ impl Shell {
     /// Writes the vault file; a failure is shown above the hosts.
     pub fn save_vault(&mut self) {
         if let Err(error) = self.store.save(&self.vault) {
-            self.vault_error = Some(format!("changes were not saved: {error}"));
+            self.vault_error = Some(termian_native::ui_format!("Could not save changes: {error}", "Не удалось сохранить изменения: {error}", error = error));
         }
     }
 
     /// Saves the draft as typed, like the legacy form: a new host appears
     /// once it has an address.
     pub(super) fn autosave(&mut self) {
-        let Some(editor) = &mut self.host_editor else { return };
+        if let Err(error) = self.save_draft() {
+            self.vault_error = Some(error);
+        }
+    }
+
+    fn save_draft(&mut self) -> Result<(), String> {
+        let Some(editor) = &mut self.host_editor else { return Ok(()) };
         editor.host.port = editor.port.parse().ok();
         if editor.host.address.trim().is_empty() && editor.is_new {
-            return;
+            return Ok(());
         }
         editor.is_new = false;
         let host = editor.host.clone();
@@ -250,7 +254,37 @@ impl Shell {
         } else {
             self.tree_undo.change(&mut self.vault, node, true, |v| v.save_host(host));
         }
-        self.save_vault();
+        self.store.save(&self.vault).map_err(|error| tr("Could not save the host: {error}").replace("{error}", &error))
+    }
+
+    fn save_from_editor(&mut self, cx: &mut Context<Self>) {
+        let Some(editor) = &mut self.host_editor else { return };
+        if editor.host.address.trim().is_empty() {
+            return;
+        }
+        if !editor.port.is_empty() && editor.port.parse::<u16>().unwrap_or(0) == 0 {
+            editor.desktop.message = tr("Ports must be between 1 and 65535.").into();
+            cx.notify();
+            return;
+        }
+        if editor.desktop.editing_resolution() && !editor.desktop.save_resolution(&mut editor.host) {
+            editor.desktop.message = tr("Invalid display size or monitor count.").into();
+            cx.notify();
+            return;
+        }
+        let tag = std::mem::take(&mut editor.tag).trim().to_owned();
+        if !tag.is_empty() && !editor.host.tags.contains(&tag) {
+            editor.host.tags.push(tag);
+        }
+        match self.save_draft() {
+            Ok(()) => self.close_editor(cx),
+            Err(error) => {
+                if let Some(editor) = &mut self.host_editor {
+                    editor.desktop.message = error;
+                }
+                cx.notify();
+            }
+        }
     }
 
     fn close_editor(&mut self, cx: &mut Context<Self>) {
@@ -280,7 +314,7 @@ impl Shell {
                 editor.desktop.message.clear();
                 editor.menu_open = false;
             }
-            self.open_desktop_host(id, window, cx);
+            self.connect_host(id, window, cx);
             return;
         }
         self.host_editor = None;
@@ -321,12 +355,6 @@ impl Shell {
             cx.stop_propagation();
             return;
         }
-        if editor.vaults_open && event.keystroke.key == "escape" {
-            editor.vaults_open = false;
-            cx.stop_propagation();
-            cx.notify();
-            return;
-        }
         if editor.confirm_discard {
             if event.keystroke.key == "escape" {
                 editor.confirm_discard = false;
@@ -342,7 +370,7 @@ impl Shell {
             return;
         }
         let stroke = &event.keystroke;
-        if matches!(editor.picker, Some(Picker::Startup | Picker::Desktop(_))) && stroke.key == "escape" {
+        if editor.picker.is_some() && stroke.key == "escape" {
             editor.picker = None;
             cx.stop_propagation();
             cx.notify();
@@ -390,6 +418,8 @@ impl Shell {
                 .and_then(|at| order.clone().nth(at));
             if let Some(next) = next {
                 editor.field = next;
+                editor.suggestions_hidden = false;
+                editor.picker = None;
                 cx.stop_propagation();
                 cx.notify();
             } else {
@@ -444,6 +474,7 @@ impl Shell {
         }
         match key {
             Key::Edited => {
+                editor.suggestions_hidden = false;
                 if matches!(editor.field, Field::Address | Field::Port | Field::Username | Field::Domain | Field::Password) {
                     editor.desktop.message.clear();
                 }
@@ -546,10 +577,8 @@ impl Shell {
         text_input::field(input, key, mode, move |shell, window, _| {
             if let Some(editor) = &mut shell.host_editor {
                 editor.field = field;
-                editor.groups_open = false;
-                if matches!(editor.picker, Some(Picker::Startup | Picker::Desktop(_))) {
-                    editor.picker = None;
-                }
+                editor.picker = None;
+                editor.suggestions_hidden = false;
             }
             window.focus(&shell.editor_focus);
         }, cx)
@@ -591,21 +620,17 @@ impl Shell {
     fn host_vault_field(&self, editor: &HostEditor, cx: &mut Context<Self>) -> Div {
         let current = self.vaults.selected();
         let enabled = !editor.is_new && !editor.host.address.trim().is_empty() && self.vaults.entries().len() > 1;
-        let field = field_box(editor.vaults_open)
+        let field = field_box(editor.picker == Some(Picker::Vault))
             .id("editor-vault")
             .child(super::hosts::colored_icon("vaults", 14.))
             .child(div().text_color(rgb(theme::TEXT_MUTED)).child(tr("Vault")))
             .child(div().flex_1().min_w_0().truncate().text_color(rgb(theme::TEXT)).child(self.vaults.selected_name().to_owned()))
             .when(enabled, |d| d.surface_feedback(theme::INPUT)
-                .child(svg().path(icon("caret_down")).size(px(10.)).text_color(rgb(theme::TEXT_MUTED)))
-                .on_click(cx.listener(|shell, _, _, cx| {
-                    if let Some(editor) = &mut shell.host_editor {
-                        editor.vaults_open = !editor.vaults_open;
-                        editor.groups_open = false;
-                    }
-                    cx.notify();
-                })));
-        let choices = (enabled && editor.vaults_open).then(|| {
+                .child(svg().path(icon("caret_down")).size(px(10.)).text_color(rgb(theme::TEXT_MUTED))));
+        if !enabled {
+            return div().child(field);
+        }
+        self.with_picker(Picker::Vault, field, |cx| {
             let rows = self.vaults.entries().iter().map(|entry| {
                 let destination = entry.id;
                 let active = destination == current;
@@ -616,7 +641,7 @@ impl Shell {
                     .when(active, |d| d.child(svg().path(icon("check")).size(px(12.)).text_color(rgb(theme::ACCENT))))
                     .on_click(cx.listener(move |shell, _, window, cx| {
                         if let Some(editor) = &mut shell.host_editor {
-                            editor.vaults_open = false;
+                            editor.picker = None;
                             if !active {
                                 editor.move_host = Some(MoveHost { destination, error: None });
                                 window.focus(&shell.editor_focus);
@@ -625,11 +650,8 @@ impl Shell {
                         cx.notify();
                     }))
             });
-            let list = div().id("editor-vault-list").occlude().max_h(px(220.)).overflow_y_scroll()
-                .p_1().rounded(px(12.)).bg(rgb(theme::INPUT)).shadow_lg().children(rows);
-            gpui::deferred(div().absolute().top_full().left_0().right_0().mt_1().child(list))
-        });
-        div().relative().child(field).children(choices)
+            super::host_settings::list("editor-vault-list").children(rows)
+        }, cx)
     }
 
     fn confirm_host_move(&self, editor: &HostEditor, cx: &mut Context<Self>) -> Option<Stateful<Div>> {
@@ -655,7 +677,7 @@ impl Shell {
         let c=&h.settings.card;
         let mut panel=div().flex_none().flex().flex_col().gap_2().text_sm()
             .child(div().flex().gap_2().children([(Field::Cpu,"CPU cores",&c.cpu),(Field::Ram,"RAM (GiB)",&c.ram),(Field::Disk,"Disk (GiB)",&c.disk)].map(|(f,k,v)|
-                div().flex_1().min_w_0().flex().flex_col().gap_1().child(tr(k)).child(self.input(f,k,v,window,cx)))))
+                div().flex_1().min_w_0().flex().flex_col().gap_1().child(tr(k)).child(self.input(f,tr(k),v,window,cx)))))
             .child(div().flex().items_center().gap_2().child(self.host_tile(h)).child(div().flex_1().child(self.input(Field::Country,tr("Country code"),&c.country,window,cx)))
                 .children([("Hide flag",c.hide_flag),("Auto country",!c.manual_country)].map(|(label,on)|dialog::button(label,tr(label),if on{Kind::Accent}else{Kind::Regular},false)
                     .on_click(cx.listener(move|sh,_,_,cx|{
@@ -668,7 +690,7 @@ impl Shell {
                 }))))
                 .child(dialog::button("custom-host-image",tr("Image…"),Kind::Regular,false).on_click(cx.listener(|sh,_,_,cx|{
                     use base64::Engine;
-                    let Some(p)=rfd::FileDialog::new().add_filter("Image",&["png","jpg","jpeg"]).pick_file() else{return};
+                    let Some(p)=rfd::FileDialog::new().add_filter(tr("Image"),&["png","jpg","jpeg"]).pick_file() else{return};
                     let image=image::ImageReader::open(p).ok().and_then(|r|r.decode().ok()).and_then(|img|{
                         let mut buf=std::io::Cursor::new(Vec::new());
                         img.thumbnail(96,96).write_to(&mut buf,image::ImageFormat::Png).ok()?;
@@ -686,24 +708,23 @@ impl Shell {
             })));
         if h.settings.desktop.is_none(){
             let gateway=h.settings.gateway.and_then(|id|self.vault.host(id)).map(|h|h.display_label()).unwrap_or(if c.gateway_missing{tr("Missing gateway")}else{tr("None")});
-            panel=panel.child(div().flex().gap_2()
-                .child(dialog::button("saved-jump",&format!("Jump Host: {gateway}"),Kind::Regular,false).flex_1().min_w_0().overflow_hidden().on_click(cx.listener(|sh,_,_,cx|{
-                    if let Some(e)=&mut sh.host_editor{e.gateway_open=!e.gateway_open}cx.notify()
-                })))
-                .child(dialog::button("tmux",tr("Resume via tmux"),if c.tmux{Kind::Accent}else{Kind::Regular},false).on_click(cx.listener(|sh,_,_,cx|{
-                    if let Some(e)=&mut sh.host_editor{let c=&mut e.host.settings.card;c.tmux=!c.tmux}sh.autosave();cx.notify()
-                }))));
-            if editor.gateway_open{
+            let jump = dialog::button("saved-jump", &format!("{}: {gateway}", tr("Jump Host")), Kind::Regular, false).w_full().overflow_hidden();
+            let jump = self.with_picker(Picker::Gateway, jump, |cx| {
                 let choices=std::iter::once((None,tr("None").to_owned())).chain(self.vault.hosts.iter()
                     .filter(|g|g.id!=h.id && g.settings.desktop.is_none() && g.settings.gateway.is_none() && !g.settings.card.gateway_missing && g.settings.route.jumps.trim().is_empty())
                     .map(|g|(Some(g.id),format!("{} · {}",g.display_label(),g.destination()))));
-                panel=panel.child(div().id("saved-jump-list").max_h(px(180.)).overflow_y_scroll().children(choices.map(|(id,label)|{
+                super::host_settings::list("saved-jump-list").children(choices.map(|(id,label)|{
                     menu_row(format!("jump-{id:?}"),&label,false,false).on_click(cx.listener(move|sh,_,_,cx|{
-                        if let Some(e)=&mut sh.host_editor{e.host.settings.gateway=id;e.host.settings.card.gateway_missing=false;e.gateway_open=false}
+                        if let Some(e)=&mut sh.host_editor{e.host.settings.gateway=id;e.host.settings.card.gateway_missing=false;e.picker=None}
                         sh.autosave();cx.notify()
                     }))
-                })));
-            }
+                }))
+            }, cx);
+            panel=panel.child(div().flex().gap_2()
+                .child(jump.flex_1().min_w_0())
+                .child(dialog::button("tmux",tr("Resume via tmux"),if c.tmux{Kind::Accent}else{Kind::Regular},false).on_click(cx.listener(|sh,_,_,cx|{
+                    if let Some(e)=&mut sh.host_editor{let c=&mut e.host.settings.card;c.tmux=!c.tmux}sh.autosave();cx.notify()
+                }))));
         }
         panel
     }
@@ -779,7 +800,7 @@ impl Shell {
             }));
 
         let group_label = host.group.and_then(|g| self.vault.group(g)).map(|g| g.label.clone());
-        let group_picker = field_box(editor.groups_open)
+        let group_picker = field_box(editor.picker == Some(Picker::Group))
             .id("editor-group")
             .surface_feedback(theme::INPUT)
             .child(super::hosts::colored_icon("open_folder", 14.))
@@ -791,33 +812,26 @@ impl Shell {
                     .text_color(rgb(if group_label.is_some() { theme::TEXT } else { theme::TEXT_MUTED }))
                     .child(group_label.clone().unwrap_or_else(|| tr("Parent Group").into())),
             )
-            .child(svg().path(icon("caret_down")).size(px(10.)).text_color(rgb(theme::TEXT_MUTED)))
-            .on_click(cx.listener(|shell, _, _, cx| {
-                if let Some(editor) = &mut shell.host_editor {
-                    editor.groups_open = !editor.groups_open;
-                    editor.vaults_open = false;
-                }
-                cx.notify();
-            }));
-        let groups = editor.groups_open.then(|| {
+            .child(svg().path(icon("caret_down")).size(px(10.)).text_color(rgb(theme::TEXT_MUTED)));
+        let group_picker = self.with_picker(Picker::Group, group_picker, |cx| {
             let choice = |id: Option<GroupId>, label: String, cx: &mut Context<Self>| {
                 menu_row(format!("editor-group-{id:?}"), &label, false, false).on_click(cx.listener(move |shell, _, _, cx| {
                     if let Some(editor) = &mut shell.host_editor {
                         editor.host.group = id;
-                        editor.groups_open = false;
+                        editor.picker = None;
                     }
                     shell.autosave();
                     cx.notify();
                 }))
             };
-            let mut list = div().id("editor-group-list").occlude().max_h(px(220.)).overflow_y_scroll().p_1().rounded(px(12.)).bg(rgb(theme::INPUT)).shadow_lg().child(choice(None, tr("No group").into(), cx));
+            let mut list = super::host_settings::list("editor-group-list").child(choice(None, tr("No group").into(), cx));
             for group in &self.vault.groups {
                 // Nested groups read as a path: work / Cenix.
                 let path = self.vault.breadcrumbs(Some(group.id)).iter().map(|g| g.label.as_str()).collect::<Vec<_>>().join(" / ");
                 list = list.child(choice(Some(group.id), path, cx));
             }
             list
-        });
+        }, cx);
 
         let tags_focused = editor.field == Field::Tags && self.editor_focus.is_focused(window);
         let tags = field_box(tags_focused)
@@ -856,19 +870,20 @@ impl Shell {
         let tags = text_input::field(tags, ("host", Field::Tags), Mode::Line, |shell, window, _| {
             if let Some(editor) = &mut shell.host_editor {
                 editor.field = Field::Tags;
+                editor.suggestions_hidden = false;
             }
             window.focus(&shell.editor_focus);
         }, cx);
         // Existing tags that match what is typed, as the legacy select suggests.
-        let suggestions: Vec<String> = if tags_focused {
+        let suggestions: Vec<String> = if tags_focused && !editor.suggestions_hidden && editor.picker.is_none() && editor.credentials_menu.is_none() {
             let typed = editor.tag.to_lowercase();
-            self.vault.all_tags().into_iter().filter(|t| !host.tags.contains(t) && t.to_lowercase().contains(&typed)).take(6).collect()
+            self.vault.all_tags().into_iter().filter(|t| !host.tags.contains(t) && t.to_lowercase().contains(&typed)).collect()
         } else {
             Vec::new()
         };
         // Drawn over the fields below, like the legacy select's menu, so nothing jumps.
         let suggestions = (!suggestions.is_empty()).then(|| {
-            div().absolute().top_full().left_0().right_0().mt_1().p_2().rounded(px(12.)).bg(rgb(theme::INPUT)).shadow_lg().flex().flex_wrap().gap_1().children(suggestions.into_iter().map(|tag| {
+            super::host_settings::list("editor-tag-list").flex().flex_wrap().gap_1().children(suggestions.into_iter().map(|tag| {
                 div()
                     .id(SharedString::from(format!("editor-suggest-{tag}")))
                     .px_2()
@@ -896,16 +911,20 @@ impl Shell {
         let port = host.settings.desktop.as_ref().map_or(22, Desktop::port);
         let general = div().flex().flex_col().gap_3()
             .child(protocols)
+            .child(self.vpn_selector(editor, cx))
             .child(div().flex().gap_3()
                 .child(field("Name").child(self.input(Field::Label, tr("Label"), &host.label, window, cx)))
-                .child(field("Group").relative().child(group_picker)
-                    .children(groups.map(|list| gpui::deferred(div().absolute().top_full().left_0().right_0().mt_1().child(list))))))
+                .child(field("Group").child(group_picker)))
             .child(div().flex().gap_3()
                 .child(field("Address").child(self.input(Field::Address, tr("IP or Hostname"), &host.address, window, cx)))
                 .child(field("Port").max_w(px(108.)).child(self.input(Field::Port, &port.to_string(), &editor.port, window, cx))))
             .child(div().flex().gap_3()
                 .child(div().flex_1().min_w_0().child(self.host_vault_field(editor, cx)))
-                .child(div().flex_1().min_w_0().relative().child(tags).children(suggestions.map(gpui::deferred))));
+                .child(dialog::dropdown(tags, suggestions, cx, |shell, _| {
+                    if let Some(editor) = &mut shell.host_editor {
+                        editor.suggestions_hidden = true;
+                    }
+                }).flex_1().min_w_0()));
 
         let divider = || div().h(px(1.)).bg(rgb(theme::SURFACE_ACTIVE));
         let fields = div().flex().flex_col().gap_3().text_color(rgb(theme::TEXT));
@@ -941,8 +960,10 @@ impl Shell {
             .child(div().flex().justify_end().gap_3()
                 .child(dialog::button("editor-done", tr("Close"), Kind::Text, false)
                     .on_click(cx.listener(|shell, _, _, cx| shell.close_editor(cx))))
+                .child(dialog::button("editor-save", tr("Save"), Kind::Regular, !can_connect)
+                    .when(can_connect, |d| d.on_click(cx.listener(|shell, _, _, cx| shell.save_from_editor(cx)))))
                 .child(dialog::button("editor-connect", tr("Connect"), Kind::Accent, !can_connect)
-                    .min_w(px(160.))
+                    .min_w(px(124.))
                     .when(can_connect, |d| d.on_click(cx.listener(|shell, _, window, cx| shell.connect_from_editor(window, cx))))));
 
         let menu = editor.menu_open.then(|| {
@@ -997,7 +1018,7 @@ impl Shell {
                     tr("Do you want to discard changes?"),
                     false,
                     close,
-                    dialog::text("Not all required fields are filled. Do you want to finish editing and discard all changes?"),
+                    dialog::text(tr("Not all required fields are filled. Do you want to finish editing and discard all changes?")),
                     vec![discard.into_any_element()],
                 ))
             })
@@ -1102,7 +1123,7 @@ impl Shell {
             })))
             // Legacy «Add to Workspace»: one row per open workspace tab.
             .children(self.workspace_tabs().into_iter().map(|(tab, title)| {
-                menu_row(format!("host-menu-workspace-{tab:?}").into(), &format!("Add to Workspace: {title}"), false, false).on_click(cx.listener(move |shell, _, window, cx| {
+                menu_row(format!("host-menu-workspace-{tab:?}").into(), &format!("{}: {title}", tr("Add to Workspace")), false, false).on_click(cx.listener(move |shell, _, window, cx| {
                     shell.host_menu = None;
                     shell.add_to_workspace(tab, id, window, cx);
                 }))
@@ -1184,12 +1205,21 @@ impl Shell {
     fn connect_once(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some((id, name, port)) = self.protocol.take() else { return };
         let Ok(port) = port.parse::<u16>() else { return };
+        if name != "SSH" && self.vault.host(id).is_some_and(|host| host.settings.vpn.is_none()) {
+            self.connect_protocol(id, name, port, super::vpn::Route::Configured, window, cx);
+        } else {
+            self.choose_route(&[id], window, cx, move |sh, route, w, cx| sh.connect_protocol(id, name, port, route, w, cx));
+        }
+    }
+
+    fn connect_protocol(&mut self, id: HostId, name: &str, port: u16, route: super::vpn::Route, window: &mut Window, cx: &mut Context<Self>) {
         let Some(mut host) = self.vault.host(id).cloned() else { return };
+        host.settings.vpn = route.tunnel(&host);
         host.port = Some(port);
         let label = format!("{} · {name}", host.display_label());
         match name {
             "Telnet" | "Raw TCP" => {
-                let session = termian_native::session::tcp(host.address.trim().trim_matches(['[', ']']).into(), port, name == "Telnet");
+                let session = termian_native::session::tcp(host.address.trim().trim_matches(['[', ']']).into(), port, name == "Telnet", host.settings.vpn);
                 let (history, log) = self.record_session(Some(id), &label, name.into(), host.os.clone());
                 let view = cx.new(|cx| super::terminal_view::TerminalView::plain(session, &self.vault.terminal, window, cx).with_log(log));
                 self.add_terminal(label, view, Some(history), super::workspace::Origin::Plain(id), cx);
@@ -1209,7 +1239,7 @@ impl Shell {
                 if host.settings.desktop.is_some() {
                     self.open_desktop_tab(host, window, cx)
                 } else {
-                    let target = termian_native::session::SshTarget::for_host(&host, &self.vault);
+                    let target = route.ssh(&host, &self.vault);
                     self.open_ssh_for(Some(id), label, host.os, target, None, window, cx);
                 }
             }

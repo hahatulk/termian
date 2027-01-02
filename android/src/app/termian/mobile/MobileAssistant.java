@@ -329,7 +329,7 @@ final class MobileAssistant {
         model = app.field(list,text("Model"),fieldValue(state,"model"),InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
         model.setEnabled(!pending);
         for (EditText field : new EditText[]{base,key,model}) {
-            if (field!=null) field.setBackground(app.style.shape(INPUT,18));
+            if (field!=null) field.setBackground(app.style.shape(INPUT,12));
         }
         if (pending) return;
         list.addView(button("Disable assistant",false,() -> update(call("disable"))));
@@ -340,7 +340,7 @@ final class MobileAssistant {
             } else {
                 if (!entry.isNull("loginField")) {
                     key = app.field(list,text(entry.optString("loginField")),"",MainActivity.PASSWORD);
-                    key.setBackground(app.style.shape(INPUT,18));
+                    key.setBackground(app.style.shape(INPUT,12));
                     key.setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_NO);
                     key.setImeOptions(android.view.inputmethod.EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING);
                 }
@@ -537,7 +537,7 @@ final class MobileAssistant {
         LinearLayout card=app.column();
         int pad=app.dp(10);
         card.setPadding(pad,pad,pad,pad);
-        card.setBackground(app.style.shape(color,22));
+        card.setBackground(app.style.shape(color,14));
         card.addView(app.style.text(text(title),18,TEXT,800));
         return card;
     }
@@ -844,10 +844,11 @@ final class MobileAssistant {
                 composer.addView(app.style.iconAction("plus",text("Add to message"),this::addContext));
                 draft=new EditText(app);
                 draft.setTextSize(14);
+                draft.setTypeface(app.style.medium);
                 draft.setHint(text("Message"));
                 draft.setHintTextColor(MUTED);
                 draft.setTextColor(TEXT);
-                draft.setBackground(app.style.shape(INPUT,18));
+                draft.setBackground(app.style.shape(INPUT,12));
                 draft.setPadding(app.dp(12),app.dp(10),app.dp(12),app.dp(10));
                 draft.setMinimumHeight(app.dp(48));
                 draft.setSaveEnabled(false);

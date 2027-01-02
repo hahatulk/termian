@@ -10,6 +10,7 @@ use std::time::Duration;
 
 use crate::ui::appearance::rgb;
 use gpui::{div, prelude::*, px, svg, AnimationExt, AnyElement, Context, Div, FocusHandle, FontWeight, KeyDownEvent, SharedString, Stateful, Window};
+use termian_native::cloud::{SyncMode, SyncRoutes, SyncSource};
 use termian_native::log_backup;
 use termian_native::self_cloud::{self, ConfigChanges, Header, Preview, Status};
 use termian_native::theme;
@@ -92,6 +93,10 @@ enum Field {
 #[derive(Debug, Default)]
 struct ConfigForm {
     url: String,
+    vpn: Option<uuid::Uuid>,
+    vpn_open: bool,
+    routes: SyncRoutes,
+    auto_sync: bool,
     token: String,
     passphrase: String,
     basic: bool,
@@ -114,7 +119,11 @@ impl ConfigForm {
     /// Metadata of the saved settings; typed secrets are cleared.
     fn load(&mut self, vault: &Vault) {
         let saved = vault.cloud.clone().unwrap_or_default();
+        self.routes = saved.routes();
+        self.auto_sync = vault.cloud.is_none() || saved.auto_sync;
         self.url = saved.url;
+        self.vpn = saved.vpn;
+        self.vpn_open = false;
         self.basic = !saved.basic_user.is_empty();
         self.basic_user = saved.basic_user;
         self.has_token = !saved.token.is_empty();
@@ -154,6 +163,8 @@ impl ConfigForm {
     fn changes(&self) -> ConfigChanges {
         ConfigChanges {
             url: self.url.clone(),
+            vpn: self.vpn,
+            routes: self.routes,
             token: self.token.clone(),
             passphrase: self.passphrase.clone(),
             basic_user: if self.basic { self.basic_user.trim().to_owned() } else { String::new() },
@@ -336,7 +347,7 @@ impl Shell {
         self.cloud.dialog = Some(CloudDialog { body, out, busy: checking });
         window.focus(&self.cloud_focus);
         if checking {
-            self.check_cloud(true, cx);
+            self.check_cloud(SyncSource::Manual, cx);
         }
         cx.notify();
     }
@@ -360,7 +371,7 @@ impl Shell {
             loop {
                 let alive = this.update(cx, |shell, cx| {
                     if !shell.cloud.header.paused() {
-                        shell.check_cloud(false, cx);
+                        shell.check_cloud(SyncSource::Background, cx);
                     }
                 });
                 if alive.is_err() {
@@ -411,7 +422,7 @@ impl Shell {
             || state.running || state.logs_running || state.logs_unsupported || state.logs_paused_until.is_some_and(|t| std::time::Instant::now() < t) {
             return;
         }
-        let Some(cloud) = self.vault.cloud.as_ref().filter(|c| c.auto_sync).and_then(|c| c.validate().ok()) else { return };
+        let Some(cloud) = self.vault.cloud.as_ref().filter(|c| c.auto_sync).and_then(|c| c.client_for(SyncSource::Background).ok()) else { return };
         let history = self.vault.history.clone();
         if history.iter().all(|e| e.log.is_none()) {
             return;
@@ -458,13 +469,12 @@ impl Shell {
         if !enabled || self.cloud.header.paused() || self.cloud.running || self.cloud.logs_running || self.cloud.dialog.is_some() {
             return;
         }
-        self.run_cloud(Operation::Sync, None, cx);
+        self.run_cloud(Operation::Sync, None, SyncSource::Background, cx);
     }
 
-    /// Read-only comparison; `for_dialog` also fills an open dialog's panel.
-    pub fn check_cloud(&mut self, for_dialog: bool, cx: &mut Context<Self>) {
+    pub fn check_cloud(&mut self, source: SyncSource, cx: &mut Context<Self>) {
         if self.main_window.is_none() { return; }
-        if self.cloud.running {
+        if self.cloud.running || (source == SyncSource::Background && self.cloud.dialog.is_some()) {
             return;
         }
         if !configured(&self.vault) {
@@ -474,7 +484,8 @@ impl Shell {
         self.cloud.running = true;
         self.cloud.header.set(Status::Checking);
         let vault = self.vault.clone();
-        let task = cx.background_spawn(async move { self_cloud::checked_preview(&vault) });
+        let vaults = self.vaults.clone();
+        let task = cx.background_spawn(async move { vaults.checked_preview(vault, source) });
         cx.spawn(async move |this, cx| {
             let result = task.await;
             let _ = this.update(cx, |shell, cx| {
@@ -488,17 +499,17 @@ impl Shell {
                     Err(message) => (Status::Error { credentials: self_cloud::is_credential_error(&message), message }, None),
                 };
                 shell.cloud.header.set(status.clone());
-                if let Some(dialog) = &mut shell.cloud.dialog {
-                    if let Body::Run(run) = &mut dialog.body {
-                        if for_dialog || run.panel.is_none() || run.operation == Operation::Sync {
-                            run.upload_preview = ticket;
-                            run.checked(status, now());
-                            dialog.out = if run.operation != Operation::Sync && !run.confirm && matches!(run.panel, Some(Status::Checked(_))) {
-                                Some(Out::Error(tr("Нет проверенной ревизии для этой операции.").into()))
-                            } else { None };
-                            dialog.busy = false;
-                        }
+                if let Some(CloudDialog { body: Body::Run(run), out, busy }) = &mut shell.cloud.dialog {
+                    if source == SyncSource::Background {
+                        shell.check_cloud(SyncSource::Manual, cx);
+                        return;
                     }
+                    run.upload_preview = ticket;
+                    run.checked(status, now());
+                    *out = if run.operation != Operation::Sync && !run.confirm && matches!(run.panel, Some(Status::Checked(_))) {
+                        Some(Out::Error(tr("Нет проверенной ревизии для этой операции.").into()))
+                    } else { None };
+                    *busy = false;
                 }
                 cx.notify();
             });
@@ -507,7 +518,7 @@ impl Shell {
     }
 
     /// Runs a confirmed operation on a copy of the vault and adopts the result.
-    fn run_cloud(&mut self, operation: Operation, ticket: Option<self_cloud::UploadPreview>, cx: &mut Context<Self>) {
+    fn run_cloud(&mut self, operation: Operation, ticket: Option<self_cloud::UploadPreview>, source: SyncSource, cx: &mut Context<Self>) {
         if self.cloud.running {
             return;
         }
@@ -524,14 +535,16 @@ impl Shell {
             .filter(|id| self.vault.history.iter().any(|entry| entry.id == *id && entry.disconnected_at.is_none())).collect();
         let task = cx.background_spawn(async move {
             let result = match operation {
-                Operation::Sync => vaults.sync_all(&mut vault, &active),
-                Operation::Upload => ticket.ok_or_else(|| "Сначала проверьте изменения.".to_string()).and_then(|t| {
+                Operation::Sync => vaults.sync_all_for(&mut vault, &active, source),
+                Operation::Upload => ticket.ok_or_else(|| tr("Сначала проверьте изменения.").to_string()).and_then(|t| {
                     vaults.sync_catalog()?;
                     let notice = self_cloud::prepare_logs(&mut vault, &logs_dir, &active);
-                    self_cloud::upload_checked(&mut vault, t)
+                    vaults.with_vpn(&mut vault, |v| self_cloud::upload_checked(v, t))
                         .map(|message| match notice { Some(notice) => format!("{message}. {notice}"), None => message })
                 }),
-                Operation::Download => ticket.ok_or_else(|| "Сначала проверьте изменения.".to_string()).and_then(|t| self_cloud::download_checked(&mut vault, &backups, t)),
+                Operation::Download => ticket.ok_or_else(|| tr("Сначала проверьте изменения.").to_string()).and_then(|t| {
+                    vaults.with_vpn(&mut vault, |v| self_cloud::download_checked(v, &backups, t))
+                }),
             };
             (vaults, vault, result)
         });
@@ -560,11 +573,13 @@ impl Shell {
                         shell.cloud.header.set(Status::Error { credentials: self_cloud::is_credential_error(message), message: message.clone() });
                     }
                 }
-                if let Some(dialog) = &mut shell.cloud.dialog {
-                    if let Body::Run(run) = &mut dialog.body {
-                        dialog.out = run.finished(&result);
-                        dialog.busy = false;
+                if let Some(CloudDialog { body: Body::Run(run), out, busy }) = &mut shell.cloud.dialog {
+                    if source == SyncSource::Background {
+                        shell.check_cloud(SyncSource::Manual, cx);
+                        return;
                     }
+                    *out = run.finished(&result);
+                    *busy = false;
                 }
                 cx.notify();
             });
@@ -588,7 +603,7 @@ impl Shell {
         dialog.busy = true;
         dialog.out = Some(Out::Working(tr("Выполняется…").into()));
         let ticket = run.upload_preview.take();
-        self.run_cloud(operation, ticket, cx);
+        self.run_cloud(operation, ticket, SyncSource::Manual, cx);
         cx.notify();
     }
 
@@ -601,7 +616,7 @@ impl Shell {
             return;
         }
         let candidate = form.missing().map_or_else(|| self_cloud::candidate_config(&self.vault, form.changes()), |error| Err(error.into()));
-        let candidate = match candidate {
+        let mut candidate = match candidate {
             Ok(candidate) => candidate,
             Err(error) => {
                 *out = Some(Out::Error(error));
@@ -609,6 +624,7 @@ impl Shell {
                 return;
             }
         };
+        candidate.auto_sync = form.auto_sync;
         let rotating = self.vault.cloud.as_ref().is_some_and(|saved| {
             saved.passphrase != candidate.passphrase
                 && termian_native::sync::server_key(&saved.url) == termian_native::sync::server_key(&candidate.url)
@@ -659,7 +675,7 @@ impl Shell {
             self.cloud.logs_paused_until = None;
         }
         self.cloud.header.reset();
-        self.check_cloud(false, cx);
+        self.check_cloud(SyncSource::Manual, cx);
         cx.notify();
     }
 
@@ -671,6 +687,17 @@ impl Shell {
         cx.stop_propagation();
         let Some(dialog) = &mut self.cloud.dialog else { return };
         let keystroke = &event.keystroke;
+        if let Body::Config(form) = &mut dialog.body {
+            if form.vpn_open {
+                if keystroke.key == "escape" || keystroke.key == "tab" {
+                    form.vpn_open = false;
+                    cx.notify();
+                }
+                if keystroke.key != "tab" {
+                    return;
+                }
+            }
+        }
         if keystroke.key == "escape" {
             self.close_cloud(window, cx);
             return;
@@ -737,7 +764,7 @@ impl Shell {
 
     fn cloud_input(&self, field: Field, label: &str, value: &str, secret: bool, placeholder: &str, hint: Option<&str>, enabled: bool, cx: &mut Context<Self>) -> Div {
         let Some(CloudDialog { body: Body::Config(form), busy, .. }) = &self.cloud.dialog else { return div() };
-        let focused = form.field == Some(field) && enabled && !busy;
+        let focused = form.field == Some(field) && !form.vpn_open && enabled && !busy;
         let key = ("cloud", Some(field));
         let mode = if secret { Mode::Secret } else { Mode::Line };
         let input = div()
@@ -762,17 +789,133 @@ impl Shell {
             .children(hint.map(|hint| div().text_size(px(11.)).font_weight(FontWeight::NORMAL).text_color(rgb(theme::TEXT_MUTED)).child(hint.to_owned())))
     }
 
+    fn sync_mode_picker(&self, source: SyncSource, selected: SyncMode, disabled: bool, cx: &mut Context<Self>) -> Div {
+        let (id, label) = match source {
+            SyncSource::Background => ("cloud-background", tr("Automatic sync")),
+            SyncSource::Manual => ("cloud-manual", tr("Manual sync")),
+        };
+        let buttons = [(SyncMode::Auto, tr("Auto")), (SyncMode::Direct, tr("Directly")), (SyncMode::Vpn, tr("VPN"))];
+        div().flex().flex_wrap().items_center().justify_between().gap_2().text_xs()
+            .child(label)
+            .child(div().flex().gap_1().children(buttons.into_iter().map(|(mode, text)| {
+                button(&format!("{id}-{mode:?}"), text, selected == mode, disabled)
+                    .when(!disabled && selected != mode, |d| d.on_click(cx.listener(move |shell, _, _, cx| {
+                        shell.select_sync_mode(source, mode, cx);
+                    })))
+            })))
+    }
+
+    fn select_sync_mode(&mut self, source: SyncSource, mode: SyncMode, cx: &mut Context<Self>) {
+        let Some(dialog) = &mut self.cloud.dialog else { return };
+        if dialog.busy { return; }
+        match &mut dialog.body {
+            Body::Config(form) => {
+                match source {
+                    SyncSource::Background => form.routes.background = mode,
+                    SyncSource::Manual => form.routes.manual = mode,
+                }
+                form.vpn_open = mode != SyncMode::Direct && form.vpn.is_none();
+                dialog.out = None;
+            }
+            Body::Run(run) => {
+                if self.cloud.running || self.cloud.logs_running {
+                    dialog.out = Some(Out::Error(tr("Дождитесь завершения операции с облаком и повторите.").into()));
+                    cx.notify();
+                    return;
+                }
+                let Some(mut config) = self.vault.cloud.clone() else { return };
+                if mode != SyncMode::Direct && config.vpn.is_none() {
+                    let mut form = ConfigForm::from_vault(&self.vault);
+                    form.routes.manual = mode;
+                    form.vpn_open = true;
+                    dialog.body = Body::Config(form);
+                    dialog.out = Some(Out::Working(tr("Select a VPN tunnel on this device.").into()));
+                    cx.notify();
+                    return;
+                }
+                config.routes = Some(SyncRoutes { manual: mode, ..config.routes() });
+                if let Err(message) = self.vaults.set_cloud(&mut self.vault, config) {
+                    dialog.out = Some(Out::Error(message));
+                    cx.notify();
+                    return;
+                }
+                run.confirm = false;
+                run.panel = None;
+                run.upload_preview = None;
+                run.toggled.clear();
+                dialog.busy = true;
+                dialog.out = Some(Out::Working(tr("Проверяю изменения в облаке и на устройстве…").into()));
+                self.cloud.header.reset();
+                self.check_cloud(SyncSource::Manual, cx);
+            }
+        }
+        cx.notify();
+    }
+
+    fn cloud_vpn(&self, form: &ConfigForm, disabled: bool, cx: &mut Context<Self>) -> Div {
+        let options = super::vpn::choices(tr("None"));
+        let selected = options.iter().find(|(id, _)| *id == form.vpn)
+            .map(|(_, label)| label.as_str()).unwrap_or_else(|| tr("Select a VPN tunnel on this device."));
+        let field = div().id("cloud-vpn").h(px(36.)).px_3().flex().items_center().gap_2()
+            .rounded(px(12.)).bg(rgb(theme::SURFACE_ACTIVE)).text_size(px(13.))
+            .child(super::hosts::colored_icon("privacy_lock", 14.))
+            .child(div().flex_1().min_w_0().truncate().child(selected.to_owned()))
+            .child(super::hosts::colored_icon("caret_down", 10.))
+            .when(disabled, |d| d.opacity(0.5))
+            .when(!disabled, |d| d.surface_feedback(theme::SURFACE_ACTIVE).on_click(cx.listener(|shell, _, window, cx| {
+                if let Some(CloudDialog { body: Body::Config(form), .. }) = &mut shell.cloud.dialog {
+                    form.vpn_open = !form.vpn_open;
+                    window.focus(&shell.cloud_focus);
+                    cx.notify();
+                }
+            })));
+        let menu = (form.vpn_open && !disabled).then(|| {
+            super::host_settings::list("cloud-vpn-list")
+                .when(options.len() == 1, |d| d.child(muted(tr("Create a tunnel in VPN first."))))
+                .children(options.into_iter().map(|(id, label)| {
+                    super::host_settings::choice(format!("cloud-vpn-{id:?}"), &label, None, id == form.vpn)
+                        .on_click(cx.listener(move |shell, _, _, cx| {
+                            if let Some(CloudDialog { body: Body::Config(form), out, .. }) = &mut shell.cloud.dialog {
+                                form.vpn = id;
+                                form.vpn_open = false;
+                                *out = None;
+                                cx.notify();
+                            }
+                        }))
+                }))
+        });
+        div().flex().flex_col().gap(px(7.)).text_xs().text_color(rgb(theme::TEXT))
+            .child(tr("VPN tunnel"))
+            .child(super::dialog::dropdown(field, menu, cx, |shell, _| {
+                if let Some(CloudDialog { body: Body::Config(form), .. }) = &mut shell.cloud.dialog {
+                    form.vpn_open = false;
+                }
+            }))
+    }
+
     fn render_cloud_config(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let Some(CloudDialog { body: Body::Config(form), busy, .. }) = &self.cloud.dialog else { return vec![] };
         let token_hint = if form.has_token { tr("Токен сохранён. Поле — только для замены.") } else { tr("Токен ещё не сохранён.") };
-        let passphrase_hint = if form.has_passphrase { SAVED_SECRET } else { tr("Если снимок зашифрован пустым паролем, оставьте поле пустым.") };
-        let basic_hint = form.has_basic_password.then_some(SAVED_SECRET);
-        // The legacy Settings window holds this switch; the native client has no Settings yet.
-        let auto_sync = configured(&self.vault).then(|| self.vault.cloud.as_ref().is_some_and(|c| c.auto_sync));
+        let passphrase_hint = if form.has_passphrase { tr(SAVED_SECRET) } else { tr("Если снимок зашифрован пустым паролем, оставьте поле пустым.") };
+        let basic_hint = form.has_basic_password.then_some(tr(SAVED_SECRET));
         let basic = form.basic;
         let disabled = *busy;
         vec![
             self.cloud_input(Field::Url, tr("Адрес сервера"), &form.url, false, "https://cloud.example/v1/snapshot", None, true, cx).into_any_element(),
+            div().flex().flex_col().gap_2()
+                .child(self.cloud_vpn(form, disabled, cx))
+                .child(self.sync_mode_picker(SyncSource::Background, form.routes.background, disabled, cx))
+                .child(self.sync_mode_picker(SyncSource::Manual, form.routes.manual, disabled, cx))
+                .child(muted(tr("Auto tries a direct connection first. If the server is unreachable, it uses the selected VPN tunnel.")))
+                .child(super::dialog::checkbox("cloud-auto-sync", tr(AUTO_SYNC), form.auto_sync)
+                    .text_xs()
+                    .when(!disabled, |d| d.on_click(cx.listener(|shell, _, _, cx| {
+                        if let Some(CloudDialog { body: Body::Config(form), .. }) = &mut shell.cloud.dialog {
+                            form.auto_sync = !form.auto_sync;
+                            cx.notify();
+                        }
+                    }))))
+                .into_any_element(),
             self.cloud_input(Field::Token, tr("Токен доступа"), &form.token, true, tr("Введите токен сервера"), Some(token_hint), true, cx).into_any_element(),
             self.cloud_input(Field::Passphrase, tr("Пароль шифрования"), &form.passphrase, true, tr("Пароль снимка"), Some(passphrase_hint), true, cx).into_any_element(),
             div()
@@ -801,25 +944,8 @@ impl Shell {
                 .child(self.cloud_input(Field::BasicUser, tr("Логин"), &form.basic_user, false, "", None, basic, cx))
                 .child(self.cloud_input(Field::BasicPassword, tr("Пароль"), &form.basic_password, true, "", basic_hint, basic, cx))
                 .into_any_element(),
-            div().text_xs().text_color(rgb(theme::TEXT_MUTED)).child(HELP).into_any_element(),
+            div().text_xs().text_color(rgb(theme::TEXT_MUTED)).child(tr(HELP)).into_any_element(),
         ]
-        .into_iter()
-        .chain(auto_sync.map(|on| {
-            super::dialog::checkbox("cloud-auto-sync", AUTO_SYNC, on)
-                .text_xs()
-                .on_click(cx.listener(move |shell, _, _, cx| {
-                    if disabled {
-                        return;
-                    }
-                    if let Some(cloud) = &mut shell.vault.cloud {
-                        cloud.auto_sync = !cloud.auto_sync;
-                    }
-                    shell.save_vault();
-                    cx.notify();
-                }))
-                .into_any_element()
-        }))
-        .collect()
     }
 
     fn render_cloud_panel(&self, run: &Run, cx: &mut Context<Self>) -> Option<Div> {
@@ -946,7 +1072,11 @@ impl Shell {
                     .on_click(cx.listener(|shell, _, window, cx| shell.save_cloud_config(window, cx))).into_any_element()],
             ),
             Body::Run(run) => {
-                let mut fields: Vec<AnyElement> = self.render_cloud_panel(run, cx).into_iter().map(IntoElement::into_any_element).collect();
+                let mut fields = Vec::new();
+                if let Some(config) = self.vault.cloud.as_ref().filter(|_| run.configured) {
+                    fields.push(self.sync_mode_picker(SyncSource::Manual, config.routes().manual, busy, cx).into_any_element());
+                }
+                fields.extend(self.render_cloud_panel(run, cx).into_iter().map(IntoElement::into_any_element));
                 if run.panel.is_some() {
                     fields.push(notice(run.operation.warning()).into_any_element());
                 }
@@ -963,7 +1093,7 @@ impl Shell {
                     );
                 }
                 if run.configured && !credentials && !run.confirm && !busy && matches!(dialog.out, Some(Out::Error(_))) {
-                    actions.push(button("cloud-recheck", tr("Проверить снова"), true, false).on_click(cx.listener(|shell, _, _, cx| shell.check_cloud(true, cx))).into_any_element());
+                    actions.push(button("cloud-recheck", tr("Проверить снова"), true, false).on_click(cx.listener(|shell, _, _, cx| shell.check_cloud(SyncSource::Manual, cx))).into_any_element());
                 }
                 if run.confirm {
                     actions.push(button("cloud-confirm", run.operation.confirm(), true, busy).on_click(cx.listener(|shell, _, _, cx| shell.confirm_cloud(cx))).into_any_element());
@@ -1094,13 +1224,24 @@ mod tests {
     #[test]
     fn the_settings_form_never_shows_saved_secrets() {
         let vault = Vault {
-            cloud: Some(CloudConfig { url: "https://sync.example".into(), token: "secret-token".into(), passphrase: "a long passphrase".into(), basic_user: "me".into(), basic_password: "pw".into(), auto_sync: true, ..Default::default() }),
+            cloud: Some(CloudConfig { url: "https://sync.example".into(), token: "secret-token".into(), passphrase: "a long passphrase".into(), basic_user: "me".into(), basic_password: "pw".into(), auto_sync: true, vpn: Some(uuid::Uuid::new_v4()), ..Default::default() }),
             ..Vault::default()
         };
         let mut form = ConfigForm::from_vault(&vault);
         assert_eq!((form.url.as_str(), form.token.as_str(), form.passphrase.as_str(), form.basic_password.as_str()), ("https://sync.example", "", "", ""));
         assert!(form.has_token && form.has_passphrase && form.has_basic_password && form.basic);
         assert_eq!(form.missing(), None, "saved secrets satisfy the required fields");
+        let saved = vault.cloud.as_ref().unwrap();
+        assert_eq!(form.routes, SyncRoutes { manual: SyncMode::Vpn, background: SyncMode::Vpn });
+        form.routes.manual = SyncMode::Direct;
+        form.routes.background = SyncMode::Auto;
+        let candidate = self_cloud::candidate_config(&vault, form.changes()).unwrap();
+        assert_eq!(candidate, CloudConfig { routes: Some(form.routes), ..saved.clone() });
+        form.vpn = None;
+        assert!(self_cloud::candidate_config(&vault, form.changes()).is_err());
+        form.routes.background = SyncMode::Direct;
+        let direct = self_cloud::candidate_config(&vault, form.changes()).unwrap();
+        assert_eq!(direct, CloudConfig { vpn: None, routes: Some(form.routes), ..saved.clone() });
         form.passphrase = "short".into();
         assert_eq!(form.missing(), None);
         form.passphrase.clear();

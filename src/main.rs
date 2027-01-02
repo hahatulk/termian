@@ -105,6 +105,8 @@ pub struct Shell {
     launcher: ui::launcher::Launcher,
     logs_view: ui::logs::LogsView,
     rules: ui::forwarding::Rules,
+    vpn: ui::vpn::Panel,
+    vpn_focus: FocusHandle,
     forward_focus: FocusHandle,
     launcher_focus: FocusHandle,
     palette: Option<ui::palette::Palette>,
@@ -259,7 +261,9 @@ fn open_vault() -> Result<(VaultSet, Store, Vault), String> {
             result => result,
         })?
     };
-    VaultSet::load(base, personal)
+    let (vaults, store, vault) = VaultSet::load(base, personal)?;
+    vaults.init_vpn();
+    Ok((vaults, store, vault))
 }
 
 impl Shell {
@@ -366,6 +370,8 @@ impl Shell {
             launcher: Default::default(),
             logs_view: Default::default(),
             rules: Default::default(),
+            vpn: Default::default(),
+            vpn_focus: cx.focus_handle(),
             forward_focus: cx.focus_handle(),
             launcher_focus: cx.focus_handle(),
             palette: None,
@@ -572,6 +578,7 @@ impl Shell {
         target.known_hosts = self.store.known_hosts_path();
         let host_options = std::mem::take(&mut target.options);
         target.options = session::SshOptions {
+            vpn: host_options.vpn,
             gateway: host_options.gateway,
             tmux: host_options.tmux,
             env: host_options.env,
@@ -615,12 +622,20 @@ impl Shell {
 
     /// Connects to a saved host; `startup` is typed once its shell is ready.
     pub fn connect_host_with(&mut self, host: HostId, startup: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(entry) = self.vault.hosts.iter().find(|h| h.id == host) else { return };
+        self.choose_route(&[host], window, cx, move |sh, route, w, cx| {
+            sh.connect_host_via(host, startup, route, w, cx);
+        });
+    }
+
+    fn connect_host_via(&mut self, host: HostId, startup: Option<String>, route: ui::vpn::Route, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(entry) = self.vault.host(host) else { return };
         if entry.settings.desktop.is_some() {
-            self.open_desktop_host(host, window, cx);
+            let mut desktop = entry.clone();
+            desktop.settings.vpn = route.tunnel(entry);
+            self.open_desktop_tab(desktop, window, cx);
             return;
         }
-        let target = SshTarget::for_host(entry, &self.vault);
+        let target = route.ssh(entry, &self.vault);
         let startup = entry.settings.ssh_startup(&self.vault, startup);
         let (label, os) = (entry.display_label().to_owned(), entry.os.clone());
         self.open_ssh_for(Some(host), label, os, target, startup, window, cx);
@@ -677,8 +692,8 @@ impl Shell {
                 if shell.privacy_locked() { return; }
                 let Some(entry) = shell.vault.history.iter().find(|e| e.id == history && e.log.as_ref() == Some(&log)) else { return };
                 let (data, note) = match result {
-                    Ok((data, error)) => (data, error.map(str::to_owned)),
-                    Err(error) => (Vec::new(), Some(error)),
+                    Ok((data, error)) => (data, error.map(|message| tr(message).to_owned())),
+                    Err(error) => (Vec::new(), Some(tr(&error).to_owned())),
                 };
                 let title = session_log::log_tab_title(&entry.label, entry.connected_at);
                 let view = cx.new(|cx| TerminalView::replay(data, note.as_deref(), &shell.vault.terminal, window, cx));
@@ -691,14 +706,20 @@ impl Shell {
     pub fn open_serial(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let settings = self.vault.terminal.clone();
         let view = cx.new(|cx| TerminalView::serial(&settings, window, cx));
-        self.add_terminal("Serial".into(), view, None, ui::workspace::Origin::None, cx);
+        self.add_terminal(tr("Serial Port").into(), view, None, ui::workspace::Origin::None, cx);
     }
 
     pub fn open_local_terminal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let terminal = &self.vault.terminal;
         match session::local_shell(terminal.local_shell.as_deref(), terminal.emulation(), 80, 24, terminal.shell_history_import) {
-            Ok(session) => self.open_terminal(tr("Local Terminal").into(), session, window, cx),
-            Err(error) => self.vault_error = Some(format!("Could not start a local shell: {error}")),
+            Ok(session) => {
+                let mut title = tr("Local Terminal").to_owned();
+                if let Some(name) = session.local_vpn_name() {
+                    title.push_str(&format!(" · VPN: {name}"));
+                }
+                self.open_terminal(title, session, window, cx);
+            }
+            Err(error) => self.vault_error = Some(termian_native::ui_format!("Could not start a local shell: {error}", "Не удалось запустить локальную оболочку: {error}", error = error)),
         }
     }
 }
@@ -822,7 +843,7 @@ impl Render for Shell {
                     div().absolute().right(px(12.)).top(px(12.)).px_3().py_1()
                         .rounded_md().bg(rgb(theme::SURFACE))
                         .text_size(px(12.)).text_color(rgb(theme::TEXT))
-                        .child("Copied!"),
+                        .child(tr("Copied!")),
                 ))))
             .when(matches!(self.tabs.active().kind, TabKind::Sftp|TabKind::Transfer(_)), |d| d.children(self.render_sftp_overlay(window, cx)))
             .when(matches!(self.tabs.active().kind, TabKind::Vaults), |d| {
@@ -855,6 +876,7 @@ impl Render for Shell {
                     && (key.modifiers.control || key.modifiers.platform)
                     && !shell.panel_focus.is_focused(window)
                     && shell.protocol.is_none()
+                    && !shell.vpn_focus.is_focused(window)
                     && shell.vault_picker.is_none()
                     && matches!(shell.tabs.active().kind, TabKind::Vaults)
                     && shell.section == Section::Hosts
@@ -879,6 +901,7 @@ impl Render for Shell {
             .children(self.render_palette(window, cx))
             .children(self.render_tab_menu(window, cx))
             .children(self.protocol_dialog(window, cx))
+            .children(self.vpn_dialog(window, cx))
             .children(self.render_update_notice(cx))
             .children(self.render_app_menu(cx))
             .children(self.render_cloud(window, cx))
@@ -890,6 +913,16 @@ impl Render for Shell {
 }
 
 fn main() {
+    if let Some(mode @ ("--vpn-ping" | "--vpn-connect")) = std::env::args_os().nth(1).as_deref().and_then(|s| s.to_str()) {
+        match termian_native::vpn::terminal::command(mode) {
+            Ok(true) => return,
+            Ok(false) => std::process::exit(1),
+            Err(error) => {
+                eprintln!("VPN: {error}");
+                std::process::exit(1);
+            }
+        }
+    }
     if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--mcp-server")) {
         if termian_native::assistant::share::run().is_err() {
             std::process::exit(1);
@@ -911,6 +944,10 @@ fn main() {
         return;
     }
     Application::new().with_assets(Assets).run(|cx: &mut App| {
+        cx.on_app_quit(|_| {
+            termian_native::vpn::shutdown();
+            async {}
+        }).detach();
         let fonts = [
             include_bytes!("../assets/fonts/Manrope-650.ttf").as_slice(),
             include_bytes!("../assets/fonts/Manrope-800.ttf").as_slice(),
@@ -995,6 +1032,7 @@ fn init_main(shell: &gpui::Entity<Shell>, window: &mut Window, cx: &mut App) {
             async {}
         }).detach();
         shell.install_privacy(window, cx);
+        shell.watch_vpn(cx);
         shell.start_cloud(cx);
         shell.start_updates(cx);
         shell.load_terminal_font(cx);

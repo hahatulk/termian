@@ -31,12 +31,14 @@ enum Status {
 
 struct Request {
     id: HostId,
+    vpn: Option<uuid::Uuid>,
     address: String,
     port: u16,
     ticket: u64,
 }
 
 struct Entry {
+    vpn: Option<uuid::Uuid>,
     address: String,
     port: u16,
     ticket: u64,
@@ -65,6 +67,7 @@ impl HostPings {
         self.entries.insert(
             host.id,
             Entry {
+                vpn: host.settings.vpn,
                 address: address.to_owned(),
                 port,
                 ticket,
@@ -73,6 +76,7 @@ impl HostPings {
         );
         self.queue.push_back(Request {
             id: host.id,
+            vpn: host.settings.vpn,
             address: address.to_owned(),
             port,
             ticket,
@@ -82,7 +86,7 @@ impl HostPings {
     fn status(&self, host: &Host) -> Option<Status> {
         self.entries
             .get(&host.id)
-            .filter(|entry| entry.address == host.address.trim() && entry.port == host.port.unwrap_or(22))
+            .filter(|entry| entry.vpn == host.settings.vpn && entry.address == host.address.trim() && entry.port == host.port.unwrap_or(22))
             .map(|entry| entry.status)
     }
 
@@ -178,7 +182,7 @@ impl Shell {
             let current = self
                 .vault
                 .host(request.id)
-                .is_some_and(|host| host.address.trim() == request.address && host.port.unwrap_or(22) == request.port);
+                .is_some_and(|host| host.settings.vpn == request.vpn && host.address.trim() == request.address && host.port.unwrap_or(22) == request.port);
             let Some(entry) = self.host_pings.entry(&request) else {
                 continue;
             };
@@ -190,7 +194,14 @@ impl Shell {
             self.host_pings.active += 1;
             let address = request.address.clone();
             let port = request.port;
-            let work = cx.background_spawn(async move { ping::check(&address, port) });
+            let vpn = request.vpn;
+            let work = cx.background_spawn(async move {
+                match termian_native::vpn::acquire(vpn) {
+                    Ok(Some(lease)) => lease.check(&address, port),
+                    Ok(None) => ping::check(&address, port),
+                    Err(_) => (Reply::Unavailable, None),
+                }
+            });
             cx.spawn(async move |this, cx| {
                 let start = Instant::now();
                 let (reply, resolved) = work.await;
@@ -205,7 +216,7 @@ impl Shell {
                     let current = shell
                         .vault
                         .host(request.id)
-                        .is_some_and(|host| host.address.trim() == request.address && host.port.unwrap_or(22) == request.port);
+                        .is_some_and(|host| host.settings.vpn == request.vpn && host.address.trim() == request.address && host.port.unwrap_or(22) == request.port);
                     if let Some(entry) = shell.host_pings.entry(&request) {
                         if current {
                             entry.status = Status::Done(reply);
@@ -284,7 +295,7 @@ impl Shell {
             Some(Status::Done(Reply::Echo(ms))) => (
                 REACHABLE,
                 ms.map_or_else(
-                    || "Ping replied. Click to ping again".to_owned(),
+                    || tr("Ping replied. Click to ping again").to_owned(),
                     |ms| termian_native::ui_format!("Ping: {ms:.1} ms. Click to ping again", "Пинг: {ms:.1} мс. Нажмите для повторной проверки", ms = ms),
                 ),
             ),

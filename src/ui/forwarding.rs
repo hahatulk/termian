@@ -12,7 +12,6 @@ use gpui::{div, img, prelude::*, px, svg, AnyElement, Context, Div, FontWeight, 
 use termian_native::forwarding::{ForwardEvent, Forwarding, Spec};
 use termian_native::forwarding_wizard::{self as wizard, Step};
 use termian_native::login::{Answer, HostKeyDecision, LoginEvent, LoginState};
-use termian_native::session::SshTarget;
 use termian_native::theme;
 use termian_native::vault::{ForwardingRule, Host, HostId, RuleKind, Vault};
 
@@ -187,9 +186,16 @@ impl Shell {
             cx.notify();
             return;
         }
-        let mut target = SshTarget::for_host(host, &self.vault);
+        self.choose_route(&[host.id], window, cx, move |sh, route, w, cx| sh.forward_via(rule, route, w, cx));
+    }
+
+    fn forward_via(&mut self, rule: ForwardingRule, route: super::vpn::Route, window: &mut Window, cx: &mut Context<Self>) {
+        let id = rule.id;
+        let Some(host) = rule.host.and_then(|id| self.vault.host(id)) else { return };
+        let mut target = route.ssh(host, &self.vault);
         target.known_hosts = self.store.known_hosts_path();
         target.options = termian_native::session::SshOptions {
+            vpn: target.options.vpn,
             gateway: target.options.gateway,
             route: target.options.route,
             ..termian_native::session::SshOptions::from_vault(&self.vault)
@@ -261,7 +267,7 @@ impl Shell {
                 }
             }
             ForwardEvent::Closed(reason) => {
-                let reason = reason.unwrap_or_else(|| "The connection was closed.".into());
+                let reason = reason.unwrap_or_else(|| tr("The connection was closed.").into());
                 self.rules.running.remove(&id);
                 match self.rules.status.get_mut(&id) {
                     // The open connection screen shows why, with Retry.
@@ -397,7 +403,7 @@ impl Shell {
         }
     }
 
-    fn rule_host_list(&self, query: &str, window: &Window, cx: &mut Context<Self>) -> Div {
+    fn rule_host_list(&self, query: &str, window: &Window, cx: &mut Context<Self>) -> Stateful<Div> {
         let focused = self.editor_focus.is_focused(window);
         let search = field_box(focused)
             .id("rule-host-search")
@@ -414,7 +420,16 @@ impl Shell {
             list = list.child(menu_row(format!("rule-host-{id}"), host.display_label(), false, false).child(self.host_tile_sized(host, 24., 14.))
                 .on_click(cx.listener(move |shell, _, window, cx| shell.select_rule_host(id, window, cx))));
         }
-        div().occlude().p_1().rounded(px(12.)).bg(rgb(theme::INPUT)).child(search).child(list)
+        div().id("rule-host-popup").p_1().rounded(px(12.)).bg(rgb(theme::INPUT)).shadow_lg().child(search).child(list)
+    }
+
+    fn rule_host_picker(&self, picker: Stateful<Div>, editor: &RuleEditor, window: &Window, cx: &mut Context<Self>) -> Div {
+        let list = editor.host_query.as_deref().map(|query| self.rule_host_list(query, window, cx));
+        dialog::dropdown(picker, list, cx, |shell, _| {
+            if let Some(editor) = &mut shell.rules.editor {
+                editor.host_query = None;
+            }
+        })
     }
 
     fn host_field(&self, label: &str, window: &Window, cx: &mut Context<Self>) -> Div {
@@ -424,20 +439,16 @@ impl Shell {
             .id("rule-host")
             .surface_feedback(theme::INPUT)
             .border_dashed()
-            .child(div().flex_1().text_color(rgb(if chosen.is_some() { theme::TEXT } else { theme::TEXT_MUTED })).child(chosen.unwrap_or_else(|| "Hosts".into())))
+            .child(div().flex_1().text_color(rgb(if chosen.is_some() { theme::TEXT } else { theme::TEXT_MUTED })).child(chosen.unwrap_or_else(|| tr("Hosts").into())))
             .child(svg().path(icon("caret_down")).size(px(10.)).text_color(rgb(theme::TEXT_MUTED)))
             .on_click(cx.listener(Self::toggle_rule_hosts));
-        let list = editor.host_query.as_deref().map(|query| {
-            let list = self.rule_host_list(query, window, cx).shadow_lg();
-            // Opens upwards: the field sits low in a long form.
-            gpui::deferred(div().absolute().bottom_full().left_0().right_0().mb_1().child(list))
-        });
+        let picker = self.rule_host_picker(picker, editor, window, cx);
         div()
             .flex()
             .flex_col()
             .gap_1()
             .child(div().text_xs().text_color(rgb(theme::TEXT_MUTED)).child(format!("{label} *")))
-            .child(div().relative().child(picker).children(list))
+            .child(picker)
     }
 
     /// One Port Forwarding Wizard step: Back, the question, the diagram,
@@ -516,9 +527,10 @@ impl Shell {
                 .child(self.rule_input(Field::DestinationPort, tr("Destination port number *"), port(rule.destination_port), window, cx))
                 .child(continue_button(tr("Continue"), cx)),
             Step::Label => content.child(self.rule_input(Field::Label, tr("Label"), rule.label.clone(), window, cx)).child(continue_button(tr("Done"), cx)),
-            Step::Host => content
-                .child(dialog::button("wizard-select-host", tr("Select a host"), Kind::Accent, false).w_full().on_click(cx.listener(Self::toggle_rule_hosts)))
-                .children(editor.host_query.as_deref().map(|query| self.rule_host_list(query, window, cx))),
+            Step::Host => {
+                let picker = dialog::button("wizard-select-host", tr("Select a host"), Kind::Accent, false).w_full().on_click(cx.listener(Self::toggle_rule_hosts));
+                content.child(self.rule_host_picker(picker, editor, window, cx))
+            }
         };
         let back = (step != Step::Kind).then(|| {
             div().id("wizard-back").flex().items_center().gap_1().rounded_sm().icon_feedback().text_sm().text_color(rgb(theme::TEXT_MUTED)).child("‹ Back").on_click(cx.listener(|shell, _, window, cx| {
@@ -557,7 +569,7 @@ impl Shell {
             .border_b_1()
             .border_color(rgb(theme::TITLE_BAR))
             .child(div().flex_1().text_lg().font_weight(FontWeight::SEMIBOLD).text_color(rgb(theme::TEXT)).child(match editor.wizard {
-                Some(step) => wizard::title(step, rule.kind),
+                Some(step) => tr(wizard::title(step, rule.kind)),
                 None if editor.created_here => tr("New Port Forwarding"),
                 None => tr("Edit Port Forwarding"),
             }))
@@ -591,7 +603,7 @@ impl Shell {
             RuleKind::Remote => "pf_remote",
             RuleKind::Dynamic => "pf_dynamic",
         };
-        let mut form = card(&format!("{} Port Forwarding", kind_name(rule.kind)))
+        let mut form = card(tr(wizard::kind_title(rule.kind)))
             .children(kinds)
             .child(div().py(px(12.)).flex().justify_center().child(img(icon(diagram)).w(px(250.)).h(px(150.))))
             .child(self.rule_input(Field::Label, tr("Label"), rule.label.clone(), window, cx));
@@ -690,7 +702,7 @@ impl Shell {
             shell.rules.menu = None;
             cx.notify();
         }));
-        dialog::backdrop(dialog::card(tr("Remove Port Forwarding rule"), false, close, dialog::text("Are you sure you want to delete this rule?"), vec![
+        dialog::backdrop(dialog::card(tr("Remove Port Forwarding rule"), false, close, dialog::text(tr("Are you sure you want to delete this rule?")), vec![
             dialog::button("rule-remove-confirm", tr("Remove"), Kind::Error, false)
                 .on_click(cx.listener(move |shell, _, _, cx| shell.remove_rule(id, cx)))
                 .into_any_element(),
@@ -702,8 +714,8 @@ impl Shell {
         let status = self.rules.status.get(&id);
         // The tile turns green while the rule runs; the subtitle says what is going on.
         let (tile_color, subtitle) = match status {
-            Some(RuleStatus::Active { port }) => (0x207869, format!("Active on {}:{port}", rule.bind_address)),
-            Some(RuleStatus::Connecting(_)) => (theme::TILE_BLUE, "Connecting…".to_owned()),
+            Some(RuleStatus::Active { port }) => (0x207869, termian_native::ui_format!("Active on {address}:{port}", "Активно на {address}:{port}", address = rule.bind_address, port = port)),
+            Some(RuleStatus::Connecting(_)) => (theme::TILE_BLUE, tr("Connecting…").to_owned()),
             Some(RuleStatus::Failed(reason)) => (0x994541, reason.clone()),
             None => (theme::TILE_BLUE, if rule.is_valid() { rule.rule_text(&self.vault) } else { String::new() }),
         };
@@ -753,7 +765,7 @@ impl Shell {
                 "forwarding-scroll",
                 toolbar,
                 controls,
-                empty_state("port_forwarding", "Set up port forwarding", "Save port forwarding to access databases, web apps, and other services."),
+                empty_state("port_forwarding", tr("Set up port forwarding"), tr("Save port forwarding to access databases, web apps, and other services.")),
             );
         }
         let body = div()

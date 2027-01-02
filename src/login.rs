@@ -99,6 +99,7 @@ pub struct HostKeyInfo {
 pub enum LoginEvent {
     Stage(Stage),
     Log(String),
+    Vpn(String),
     HostKey(HostKeyInfo),
     Prompt { text: String, echo: bool },
     /// The server's key differs from the saved one; the login is refused.
@@ -163,6 +164,12 @@ impl LoginState {
         match event {
             LoginEvent::Stage(stage) => self.advance(stage),
             LoginEvent::Log(line) => self.logs.push(line),
+            LoginEvent::Vpn(line) => {
+                if self.logs.is_empty() {
+                    self.show_logs = true;
+                }
+                self.logs.push(line);
+            }
             LoginEvent::HostKey(info) => {
                 self.advance(Stage::Verifying);
                 self.question = Some(Question::HostKey(info));

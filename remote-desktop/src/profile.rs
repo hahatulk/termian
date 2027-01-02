@@ -110,6 +110,8 @@ fn remote_app_field(name: &str, ty: char) -> bool {
 pub struct Profile {
     pub protocol: Protocol,
     pub host: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vpn_relay: Option<(u16, String)>,
     pub port: u16,
     pub user: String,
     pub domain: String,
@@ -239,15 +241,63 @@ pub enum TabInput {
     Trust(bool),
 }
 
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
+pub struct ConnectionStep {
+    pub status: String,
+    pub line: String,
+}
+
+#[cfg(not(target_os = "android"))]
+pub struct ConnectionLog {
+    pub status: String,
+    pub lines: Vec<String>,
+}
+
+#[cfg(not(target_os = "android"))]
+impl ConnectionLog {
+    pub fn new(vpn: bool) -> Self {
+        let status = crate::language::text(if vpn { "Connecting to VPN…" } else { "Connecting…" }).to_owned();
+        Self { lines: vec![status.clone()], status }
+    }
+
+    pub fn push(&mut self, step: ConnectionStep) {
+        self.status = step.status;
+        self.lines.push(step.line);
+    }
+
+    pub fn finish(&mut self, message: &str) {
+        let tr = crate::language::text;
+        if message == "Disconnected" || message == tr("Disconnected") {
+            self.status = tr("Disconnected").into();
+            self.lines.push(self.status.clone());
+        } else {
+            self.status = tr("Connection failed").into();
+            for line in message.lines() {
+                if !line.starts_with('+') || !self.lines.iter().any(|entry| entry == line) {
+                    self.lines.push(line.to_owned());
+                }
+            }
+        }
+    }
+}
+
 #[derive(serde::Serialize, serde::Deserialize)]
 pub enum TabOutput {
-    Status(String),
+    Progress(ConnectionStep),
     Certificate([u8; 32]),
     Image(usize, usize),
     Controls(TabControls),
     Usb(UsbDevices),
     Keyboard(Vec<DesktopKey>),
     Closed(String),
+}
+
+#[cfg(not(target_os = "android"))]
+#[derive(serde::Serialize, serde::Deserialize)]
+pub enum WindowInput {
+    Log(ConnectionStep),
+    Failed(String),
+    Connect(u64, Box<DesktopRequest>),
 }
 
 #[derive(serde::Serialize, serde::Deserialize)]
@@ -265,6 +315,7 @@ impl Default for Profile {
         Self {
             protocol: Protocol::Rdp,
             host: String::new(),
+            vpn_relay: None,
             port: 3389,
             user: String::new(),
             domain: String::new(),

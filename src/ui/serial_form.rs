@@ -32,6 +32,7 @@ pub struct SerialForm {
     options: SerialOptions,
     ports: Vec<String>,
     field: Field,
+    suggestions_open: bool,
     baud_text: String,
     charset_text: String,
     advanced: bool,
@@ -41,7 +42,7 @@ pub struct SerialForm {
 impl SerialForm {
     pub fn new() -> Self {
         let options = SerialOptions::default();
-        Self { baud_text: options.baud_rate.to_string(), charset_text: options.charset.clone(), options, ports: Vec::new(), field: Field::Path, advanced: false, error: None }
+        Self { baud_text: options.baud_rate.to_string(), charset_text: options.charset.clone(), options, ports: Vec::new(), field: Field::Path, suggestions_open: false, advanced: false, error: None }
     }
 
     fn set_ports(&mut self, ports: Vec<String>) {
@@ -85,7 +86,7 @@ impl TerminalView {
                 self.session = session;
                 Self::listen(&mut self.session, self.generation, window, cx);
                 self.closed = false;
-                self.terminal.feed(format!("\x1b[2mConnection to \"{}\" established\x1b[0m\r\n", options.path).as_bytes());
+                self.terminal.feed(format!("\x1b[2m{}\x1b[0m\r\n", termian_native::ui_format!("Connection to \"{}\" established", "Установлено соединение с «{}»", options.path)).as_bytes());
                 window.focus(&self.focus);
                 cx.emit(TerminalEvent::SerialConnected(options.label()));
                 self.serial_path = Some(options.path);
@@ -128,8 +129,10 @@ impl TerminalView {
         };
         match text_input::edit(("serial", form.field), Some(value), &event.keystroke, Mode::Line, cx) {
             Key::Enter => self.serial_connect(window, cx),
+            Key::Escape if form.suggestions_open => form.suggestions_open = false,
             Key::Escape => cx.emit(TerminalEvent::Close),
             Key::Edited => {
+                form.suggestions_open = true;
                 if form.field == Field::Baud {
                     form.baud_text.retain(|c| c.is_ascii_digit());
                     form.options.baud_rate = form.baud_text.parse().unwrap_or(0);
@@ -156,20 +159,24 @@ impl TerminalView {
         let input = text_input::field(input, key, Mode::Line, move |view, window, _| {
             if let Some(form) = view.serial_form.as_mut() {
                 form.field = field;
+                form.suggestions_open = true;
             }
             window.focus(&view.login_focus);
         }, cx);
+        let list = (focused && form.suggestions_open).then(|| self.serial_suggestions(cx)).flatten();
+        let input = crate::ui::dialog::dropdown(input, list, cx, |view, _| {
+            if let Some(form) = &mut view.serial_form {
+                form.suggestions_open = false;
+            }
+        });
         div().id(SharedString::from(format!("serial-{label}"))).flex().flex_col().gap_1()
             .child(div().text_xs().text_color(rgb(theme::TEXT_MUTED)).child(label.to_owned()))
             .child(input)
     }
 
     /// Suggestions under the focused field.
-    fn serial_suggestions(&self, window: &Window, cx: &mut Context<Self>) -> Option<Div> {
+    fn serial_suggestions(&self, cx: &mut Context<Self>) -> Option<Stateful<Div>> {
         let form = self.serial_form.as_ref()?;
-        if !self.login_focus.is_focused(window) {
-            return None;
-        }
         let items: Vec<String> = match form.field {
             Field::Path => form.ports.clone(),
             Field::Baud => BAUD_RATES.iter().map(u32::to_string).collect(),
@@ -179,11 +186,12 @@ impl TerminalView {
             return None;
         }
         let field = form.field;
-        let mut list = div().id("serial-suggestions").w(px(WIDTH)).max_h(px(220.)).overflow_y_scroll().p_1().rounded(px(12.)).bg(rgb(theme::SURFACE)).border_1().border_color(rgb(theme::SURFACE_ACTIVE));
+        let mut list = div().id("serial-suggestions").p_1().rounded(px(12.)).bg(rgb(theme::SURFACE)).border_1().border_color(rgb(theme::SURFACE_ACTIVE));
         for (i, item) in items.into_iter().enumerate() {
             let value = item.clone();
             list = list.child(menu_row(format!("serial-choice-{i}"), &item, false, false).on_click(cx.listener(move |view, _, _, cx| {
                 if let Some(form) = view.serial_form.as_mut() {
+                    form.suggestions_open = false;
                     match field {
                         Field::Path => form.options.path = value.clone(),
                         Field::Baud => {
@@ -199,7 +207,7 @@ impl TerminalView {
                 cx.notify();
             })));
         }
-        Some(div().mt_1().child(list))
+        Some(list)
     }
 
     fn serial_choice<T: Copy + PartialEq + 'static>(&self, id: &str, label: &str, choices: &[(T, String)], current: T, set: fn(&mut SerialOptions, T), cx: &mut Context<Self>) -> Div {
@@ -233,13 +241,9 @@ impl TerminalView {
     pub(super) fn render_serial_form(&self, window: &Window, cx: &mut Context<Self>) -> Option<Stateful<Div>> {
         let form = self.serial_form.as_ref()?;
         let options = &form.options;
-        let suggestions = self.serial_suggestions(window, cx);
-        let at = |field: Field| (form.field == field).then_some(()).and(suggestions.as_ref()).is_some();
-        let (path_list, baud_list, charset_list) = (at(Field::Path), at(Field::Baud), at(Field::Charset));
-        let mut suggestions = suggestions;
         let mut body = div().flex().flex_col().gap(px(14.));
-        body = body.child(div().w_full().child(self.serial_field(Field::Path, tr("Serial Port"), &options.path, window, cx)).children(path_list.then(|| suggestions.take()).flatten()));
-        body = body.child(div().w_full().child(self.serial_field(Field::Baud, tr("Baud rate"), &form.baud_text, window, cx)).children(baud_list.then(|| suggestions.take()).flatten()));
+        body = body.child(self.serial_field(Field::Path, tr("Serial Port"), &options.path, window, cx));
+        body = body.child(self.serial_field(Field::Baud, tr("Baud rate"), &form.baud_text, window, cx));
         let advanced = div()
             .id("serial-advanced")
             .w(px(WIDTH))
@@ -268,10 +272,10 @@ impl TerminalView {
         let advanced = if form.advanced {
             let data: Vec<(u8, String)> = DATA_BITS.iter().map(|b| (*b, b.to_string())).collect();
             let stop: Vec<(u8, String)> = STOP_BITS.iter().map(|b| (*b, b.to_string())).collect();
-            let flow: Vec<(FlowControl, String)> = FlowControl::ALL.iter().map(|f| (*f, f.label().to_owned())).collect();
-            let parity: Vec<(Parity, String)> = Parity::ALL.iter().map(|p| (*p, p.label().to_owned())).collect();
+            let flow: Vec<(FlowControl, String)> = FlowControl::ALL.iter().map(|f| (*f, tr(f.label()).to_owned())).collect();
+            let parity: Vec<(Parity, String)> = Parity::ALL.iter().map(|p| (*p, tr(p.label()).to_owned())).collect();
             advanced
-                .child(div().w_full().child(self.serial_field(Field::Charset, tr("Charset"), &form.charset_text, window, cx)).children(charset_list.then(|| suggestions.take()).flatten()))
+                .child(self.serial_field(Field::Charset, tr("Charset"), &form.charset_text, window, cx))
                 .child(self.serial_choice("serial-data", tr("Data bits"), &data, options.data_bits, |o, v| o.data_bits = v, cx))
                 .child(self.serial_choice("serial-stop", tr("Stop bits"), &stop, options.stop_bits, |o, v| o.stop_bits = v, cx))
                 .child(self.serial_choice("serial-flow", tr("Flow Control"), &flow, options.flow_control, |o, v| o.flow_control = v, cx))

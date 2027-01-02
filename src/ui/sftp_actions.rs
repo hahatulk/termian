@@ -629,7 +629,7 @@ impl Shell {
                 let owner=self.sftp_id;
                 let endpoint=endpoint.clone();
                 cx.spawn(async move|this,cx|{
-                    let reply=result.await.unwrap_or_else(|_|Err("SFTP connection closed".into()));
+                    let reply=result.await.unwrap_or_else(|_|Err(tr("SFTP connection closed").into()));
                     let _=this.update(cx,|sh,cx|{
                         let Some(state)=sh.transfer_state(owner)else{return};
                         if state.remote(side).and_then(|r|r.endpoint.as_ref())!=Some(&endpoint){return}
@@ -712,7 +712,7 @@ impl Shell {
         let result=draft.sync(&channels,true);
         let owner=self.sftp_id;
         cx.spawn(async move|this,cx|{
-            let reply=result.await.unwrap_or_else(|_|Err("SFTP connection closed".into()));
+            let reply=result.await.unwrap_or_else(|_|Err(tr("SFTP connection closed").into()));
             let _=this.update(cx,|sh,cx|if let Some(state)=sh.transfer_state(owner){
                 state.actions.publishing.remove(&edit);
                 match reply{Ok(())=>{
@@ -790,7 +790,7 @@ impl Shell {
                 let owner=self.sftp_id;
                 self.sftp.actions.message=tr("Direct SSH copy").into();
                 cx.spawn(async move|this,cx|{
-                    let message=match result.await{Ok(Ok(n))=>format!("SHA-256 verified: {n}"),Ok(Err(e))=>e,Err(_)=>tr("Connection closed").to_owned()};
+                    let message=match result.await{Ok(Ok(n))=>termian_native::ui_format!("SHA-256 verified: {n}", "Проверено по SHA-256: {n}", n = n),Ok(Err(e))=>e,Err(_)=>tr("Connection closed").to_owned()};
                     let _=this.update(cx,|sh,cx|{
                         if let Some(state)=sh.transfer_state(owner){state.actions.message=message;state.reload(other(side));cx.notify()}
                     });
@@ -1275,7 +1275,7 @@ impl Shell {
                     shell.control_transfer(conn, id, control, window);
                     cx.notify();
                 });
-                dialog::card(tr("Error during transfer"), true, close, dialog::text(&format!("{error} What do you want to do?")), vec![
+                dialog::card(tr("Error during transfer"), true, close, dialog::text(&format!("{error} {}", tr("What do you want to do?"))), vec![
                     dialog::button("transfer-cancel", tr("Cancel transfer"), Kind::Error, false).on_click(send(Control::Cancel)).into_any_element(),
                     div().flex_1().into_any_element(),
                     dialog::button("transfer-skip-all", tr("Skip all"), Kind::Text, false).on_click(send(Control::SkipAll)).into_any_element(),
@@ -1322,15 +1322,10 @@ impl Shell {
             Dialog::Error(error) => dialog::card(tr("Error"), false, close, dialog::text(error), Vec::new()),
             Dialog::EditingInProgress(side) => {
                 let count = self.sftp.actions.edits_of(*side).len();
-                let files = if count == 1 { "1 file".to_owned() } else { format!("{count} files") };
                 let host = self.sftp.remote(*side).map(|r| r.label.clone()).unwrap_or_default();
-                let text = format!(
-                    "There {} currently {files} being edited on {host}. Do you want to discard {} and connect to a different server?",
-                    if count == 1 { "is" } else { "are" },
-                    if count == 1 { "the file" } else { "all files" },
-                );
+                let text = termian_native::ui_format!("Files being edited on {host}: {count}. Discard changes and connect to a different server?", "Открыто для редактирования на {host}: {count}. Отменить изменения и подключиться к другому серверу?", host = host, count = count);
                 dialog::card(tr("File editing is in progress"), false, close, dialog::text(&text), vec![
-                    confirm("dialog-confirm", &format!("Discard {files}"), Kind::Error, false).into_any_element(),
+                    confirm("dialog-confirm", if count == 1 { tr("Discard") } else { tr("Discard all") }, Kind::Error, false).into_any_element(),
                 ])
             }
         }
@@ -1385,8 +1380,9 @@ impl Shell {
         };
         let answer = |conflict: Conflict| cx.listener(move |shell: &mut Shell, _, window, cx| shell.answer_conflict(conflict, window, cx));
         let mut body = dialog::text(&format!(
-            "An item named \"{}\" already exists in this location.\nDo you want to replace it with the one you are moving?",
-            question.name
+            "{}\n{}",
+            termian_native::ui_format!("An item named \"{}\" already exists in this location.", "Здесь уже есть объект с именем «{}».", question.name),
+            tr("Do you want to replace it with the one you are moving?")
         ));
         if !question.single {
             body = div().child(body).child(div().mt(px(12.)).child(dialog::checkbox("apply-all", tr("Apply to All"), *apply_all).on_click(
@@ -1586,7 +1582,7 @@ impl Shell {
             .items_center()
             .text_xs()
             .text_color(rgb(theme::TEXT))
-            .child(div().flex_1().child(format!("{} opened files were changed", changed.len())))
+            .child(div().flex_1().child(termian_native::ui_format!("Modified open files: {}", "Изменено открытых файлов: {}", changed.len())))
             .child(link("edits-upload-all".into(), tr("UPLOAD ALL"), true).on_click(cx.listener(move |shell, _, _, cx| {
                 for id in &ids {
                     shell.upload_edit(*id, cx);
@@ -1627,7 +1623,7 @@ impl Shell {
                 .bg(rgb(theme::WARM)).text_size(px(16.)).font_weight(gpui::FontWeight::BOLD)
                 .child(format!("{} · 0", tr("Transfers"))));
         }
-        let details = if count > 1 { format!("All transfers ({count})") } else { tr("Details").to_owned() };
+        let details = if count > 1 { termian_native::ui_format!("All transfers ({count})", "Все передачи ({count})", count = count) } else { tr("Details").to_owned() };
         Some(
             div()
                 .flex_none()

@@ -35,16 +35,14 @@ pub const PALETTE_SHORTCUT: &str = "Ctrl+K";
 
 impl Shell {
     /// Connects from a New Tab: the session takes the New Tab's place.
-    fn launch(&mut self, hosts: Vec<HostId>, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn launch(&mut self, hosts: Vec<HostId>, window: &mut Window, cx: &mut Context<Self>) {
         let launcher = self.tabs.active().id;
-        for host in hosts {
-            self.connect_host(host, window, cx);
-        }
-        if self.tabs.all().iter().any(|t| t.id == launcher) && self.tabs.active().id != launcher {
-            self.tabs.close(launcher);
-        }
-        self.launcher = Launcher::default();
-        cx.notify();
+        self.choose_route(&hosts.clone(), window, cx, move |sh, route, w, cx| {
+            for host in hosts {
+                sh.connect_host_via(host, None, route, w, cx);
+            }
+            sh.finish_launch(launcher, cx);
+        });
     }
 
     /// Legacy rename: Enter keeps a non-empty name; Escape restores the old
@@ -83,7 +81,18 @@ impl Shell {
 
     fn open_selected_template(&mut self, id: u64, window: &mut Window, cx: &mut Context<Self>) {
         let launcher = self.tabs.active().id;
-        self.open_template(id, window, cx);
+        let Some(template) = templates::templates(&self.vault).into_iter().find(|t| t.id == id) else { return };
+        let hosts: Vec<_> = template.workspace_terminals.iter().filter_map(|t| match t.target(&self.vault)? {
+            Target::Host(host) => Some(host),
+            Target::Local => None,
+        }).collect();
+        self.choose_route(&hosts, window, cx, move |sh, route, w, cx| {
+            sh.open_template(template, route, w, cx);
+            sh.finish_launch(launcher, cx);
+        });
+    }
+
+    fn finish_launch(&mut self, launcher: termian_native::tabs::TabId, cx: &mut Context<Self>) {
         if self.tabs.all().iter().any(|t| t.id == launcher) && self.tabs.active().id != launcher {
             self.tabs.close(launcher);
         }

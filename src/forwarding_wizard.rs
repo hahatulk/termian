@@ -49,11 +49,14 @@ pub fn can_continue(step: Step, rule: &ForwardingRule) -> bool {
 
 /// The slider title: "New Port Forwarding" while choosing the kind.
 pub fn title(step: Step, kind: RuleKind) -> &'static str {
-    match (step, kind) {
-        (Step::Kind, _) => "New Port Forwarding",
-        (_, RuleKind::Local) => "Local Port Forwarding",
-        (_, RuleKind::Remote) => "Remote Port Forwarding",
-        (_, RuleKind::Dynamic) => "Dynamic Port Forwarding",
+    if step == Step::Kind { "New Port Forwarding" } else { kind_title(kind) }
+}
+
+pub fn kind_title(kind: RuleKind) -> &'static str {
+    match kind {
+        RuleKind::Local => "Local Port Forwarding",
+        RuleKind::Remote => "Remote Port Forwarding",
+        RuleKind::Dynamic => "Dynamic Port Forwarding",
     }
 }
 

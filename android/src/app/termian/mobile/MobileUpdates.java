@@ -232,11 +232,11 @@ final class MobileUpdates {
                     String version=reply.getString("version");
                     if(apk==null) {
                         candidate=version;
-                        result="Termian "+version+" is available.";
+                        result=text("Termian {version} is available").replace("{version}",version);
                     } else {
                         verifyApk(apk,version);
                         verified=true;
-                        result="Termian "+version+" is ready to install. Installation closes open sessions.";
+                        result=text("Termian {version} is ready to install. Installation closes open sessions.").replace("{version}",version);
                     }
                 } else result=text("No newer version in this channel.");
             } catch(Exception error) {
@@ -258,7 +258,7 @@ final class MobileUpdates {
                 if(visible && status==null && !app.privacyLocked()
                     && (downloaded!=null || (found!=null && !found.equals(notifiedVersion)))) {
                     notifiedVersion=found;
-                    app.toast(done+" Open Settings > Version.");
+                    app.toast(done+" "+text("Open Settings > Version."));
                 }
                 nextCheck=SystemClock.elapsedRealtime()+intervalMillis();
                 render();
@@ -270,7 +270,7 @@ final class MobileUpdates {
     private void updateProgress(String version,long downloaded,long total) {
         handler.post(() -> {
             if(closed || !busy) return;
-            message="Downloading Termian "+version+"… "+(downloaded/1048576)+" MB";
+            message=text("Download {version}: {} MB").replace("{version}","Termian "+version).replace("{}",Long.toString(downloaded/1048576));
             percent=total>0 ? (int)Math.min(100,downloaded*100/total) : -1;
             render();
         });

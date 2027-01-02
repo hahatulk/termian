@@ -6,7 +6,7 @@
 
 use termian_native::language::text as tr;
 use crate::ui::appearance::rgb;
-use gpui::{div, prelude::*, px, rgba, AnyElement, Context, Div, FontWeight, Keystroke, ModifiersChangedEvent, SharedString, Window};
+use gpui::{div, prelude::*, px, AnyElement, Context, Div, FontWeight, Keystroke, ModifiersChangedEvent, SharedString, Window};
 use termian_native::shortcuts::{self, ShortcutSettings, ACTIONS};
 use termian_native::theme;
 
@@ -162,7 +162,7 @@ impl SettingsWindow {
                         d.child(div().text_size(px(13.)).text_color(rgb(MUTED)).child(format!("+  {suffix}")))
                     })
                     .when_some(conflict.filter(|_| editing), |d, other| {
-                        d.child(div().text_size(px(12.)).text_color(rgb(0xf0bc6b)).child(format!("⚠ This will disable \"{other}\" shortcut")))
+                        d.child(div().text_size(px(12.)).text_color(rgb(0xf0bc6b)).child(format!("⚠ {}", termian_native::ui_format!("This will disable the shortcut for \"{other}\"", "Сочетание для действия «{other}» будет отключено", other = tr(other)))))
                     }),
             )
             .child(div().text_size(px(13.)).text_color(rgb(MUTED)).child(description.to_owned()))
@@ -190,7 +190,7 @@ impl SettingsWindow {
             .text_size(px(16.))
             .font_weight(FontWeight::MEDIUM)
             .text_color(rgb(theme::TEXT))
-            .child(text_input::text(("settings", Field::SchemeName), typing.as_deref().unwrap_or(if current.is_none() { tr("Disabled") } else { &name }), "", typing.is_some(), Mode::Line, cx));
+            .child(text_input::text(("settings", Field::SchemeName), typing.as_deref().unwrap_or(if editable { &name } else { tr(&name) }), "", typing.is_some(), Mode::Line, cx));
         let name_field = if editable {
             let name = name.clone();
             text_input::field(name_field.cursor_text(), ("settings", Field::SchemeName), Mode::Line, move |settings, window, cx| {
@@ -241,7 +241,7 @@ impl SettingsWindow {
                     .text_color(rgb(theme::TEXT))
                     .cursor_pointer()
                     .hover(super::pointer::hover)
-                    .child(if choice == "Disabled" { tr("Disabled").to_owned() } else { choice.clone() })
+                    .child(if removable { choice.clone() } else { tr(&choice).to_owned() })
                     .child(
                         div()
                             .flex()
@@ -269,7 +269,7 @@ impl SettingsWindow {
                         settings.change_shortcuts(cx, move |s| s.select((pick != "Disabled").then_some(pick.as_str())));
                     }))
             });
-            header.push(div().mt(px(6.)).w(px(320.)).p(px(5.)).rounded(px(15.)).border_1().border_color(rgba(0xffffff1a)).bg(rgb(theme::SURFACE)).children(items).into_any_element());
+            super::settings_terminal::menu_list(&mut header, "shortcut-scheme-list", items.map(IntoElement::into_any_element).collect(), cx);
         }
 
         if let Some(scheme) = self.remove_scheme.clone() {
@@ -323,13 +323,13 @@ impl SettingsWindow {
                 .child(tr("Action"))
                 .into_any_element(),
         );
-        out.push(self.shortcut_row(TAB_MOD, Some(scheme.tab_mod.clone()), Some("[1…9]"), "Switch to specific Tab [1…9]", None, cx));
-        out.push(self.shortcut_row(PANE_MOD, Some(scheme.pane_mod.clone()), Some("arrows"), tr("Move focus between Split View panes"), None, cx));
+        out.push(self.shortcut_row(TAB_MOD, Some(scheme.tab_mod.clone()), Some("[1…9]"), tr("Switch to specific Tab [1…9]"), None, cx));
+        out.push(self.shortcut_row(PANE_MOD, Some(scheme.pane_mod.clone()), Some(tr("arrows")), tr("Move focus between Split View panes"), None, cx));
         let recording_new = self.recording.as_ref().and_then(|r| r.new.clone());
         for (kind, action) in ACTIONS {
             let keys = scheme.shortcut(kind).map(str::to_owned);
             let conflict = recording_new.as_deref().and_then(|new| settings.conflict(kind, new));
-            out.push(self.shortcut_row(kind, keys, None, action, conflict, cx));
+            out.push(self.shortcut_row(kind, keys, None, tr(action), conflict, cx));
         }
         out.push(div().h(px(30.)).into_any_element());
         out

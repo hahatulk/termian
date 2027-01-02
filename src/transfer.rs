@@ -199,10 +199,10 @@ impl Progress {
     pub fn summary(&self, is_dir: bool) -> String {
         let mut parts = Vec::new();
         if is_dir {
-            parts.push(format!("{} of {} files", self.files_done, self.files_total));
+            parts.push(ui_format!("{} of {} files", "Файлов: {} из {}", self.files_done, self.files_total));
         }
         parts.push(format!("{}/{}", format_size(self.bytes_done), format_size(self.bytes_total)));
-        parts.push(format!("{}/s", format_size(self.speed())));
+        parts.push(ui_format!("{}/s", "{}/с", format_size(self.speed())));
         if let Some(left) = self.remaining() {
             parts.push(format_duration(left));
         }
@@ -215,9 +215,9 @@ pub fn format_duration(duration: Duration) -> String {
     let total = duration.as_secs();
     let (hours, minutes, seconds) = (total / 3600, total / 60 % 60, total % 60);
     match (hours, minutes) {
-        (0, 0) => format!("{seconds}s"),
-        (0, _) => format!("{minutes}m {seconds}s"),
-        _ => format!("{hours}h {minutes}m {seconds}s"),
+        (0, 0) => ui_format!("{}s", "{} с", seconds),
+        (0, _) => ui_format!("{}m {}s", "{} мин {} с", minutes, seconds),
+        _ => ui_format!("{}h {}m {}s", "{} ч {} мин {} с", hours, minutes, seconds),
     }
 }
 

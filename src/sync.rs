@@ -18,6 +18,7 @@ use crate::cloud::{Condition, Remote};
 
 pub const FORMAT: &str = "termius-portable-snapshot";
 pub const VERSION: u64 = 1;
+pub(crate) const VPN_PREFIX: &str = "termian_vpn:";
 
 pub const KINDS: [&str; 11] = [
     "groups", "hosts", "identities", "sshKeys", "snippets", "snippetPackages",
@@ -64,6 +65,7 @@ fn kind_label(kind: &str) -> &'static str {
         "proxies" => "Прокси",
         "workspaceTemplates" => "Шаблон рабочей области",
         "settings" => "Настройка",
+        "vpn" => "VPN-туннель",
         _ => "Запись",
     }
 }
@@ -390,8 +392,12 @@ fn records_of(snapshot: Option<&Value>) -> BTreeMap<String, Record> {
         }
     }
     for (name, value) in snapshot.get("settings").and_then(Value::as_object).into_iter().flatten() {
-        let label = crate::log_backup::catalog_label(name, value);
-        out.insert(format!("settings|{name}"), Record { kind: "settings".into(), name: Some(name.clone()), value: value.clone(), label: label.unwrap_or_else(|| name.clone()), digest: sha(value) });
+        let (kind, label) = if name.starts_with(VPN_PREFIX) {
+            ("vpn", value["name"].as_str().unwrap_or_default().chars().filter(|c| !c.is_control()).take(256).collect())
+        } else {
+            ("settings", crate::log_backup::catalog_label(name, value).unwrap_or_else(|| name.clone()))
+        };
+        out.insert(format!("settings|{name}"), Record { kind: kind.into(), name: Some(name.clone()), value: value.clone(), label, digest: sha(value) });
     }
     out
 }
@@ -410,8 +416,8 @@ fn assemble(template: &Value, records: &BTreeMap<String, Record>) -> Value {
         out[kind] = json!([]);
     }
     for record in records.values() {
-        if record.kind == "settings" {
-            out["settings"][record.name.as_deref().unwrap_or_default()] = record.value.clone();
+        if let Some(name) = &record.name {
+            out["settings"][name] = record.value.clone();
         } else if let Some(list) = out[record.kind.as_str()].as_array_mut() {
             list.push(record.value.clone());
         }
@@ -425,7 +431,7 @@ fn restore_references(records: &mut BTreeMap<String, Record>, sources: &[&BTreeM
         let mut changed = false;
         let wanted: Vec<String> = records
             .values()
-            .filter(|r| r.kind != "settings")
+            .filter(|r| r.name.is_none())
             .flat_map(|r| references_of(&r.value, &r.kind))
             .filter(|key| !records.contains_key(key))
             .collect();
@@ -522,6 +528,9 @@ fn same_digests(a: &BTreeMap<String, Record>, b: &BTreeMap<String, Record>) -> b
 pub const CREDENTIAL_CONFLICT: &str = "Sync cannot merge these credentials. Compare the conflicting records on your devices.";
 
 fn credentials_conflict(kind: &str, local: Option<&Record>, remote: Option<&Record>) -> bool {
+    if kind == "vpn" {
+        return true;
+    }
     let (Some(l), Some(r)) = (local, remote) else { return matches!(kind, "identities" | "sshKeys") };
     let (l, r) = (&l.value, &r.value);
     let changed = |field: &str| l[field].as_str().unwrap_or_default() != r[field].as_str().unwrap_or_default();
@@ -772,6 +781,8 @@ fn validate_with_budget(snapshot: &Value, limit: usize) -> Result<Value, String>
         return fail("snapshot.settings must be an object".into());
     }
     charge(snapshot_weight(snapshot))?;
+    #[cfg(not(target_os = "android"))]
+    crate::vpn::read_profiles(&snapshot["settings"])?;
     let mut indexes: HashMap<&str, HashMap<String, &Value>> = HashMap::new();
     for name in COLLECTIONS {
         let Some(list) = object.get(name).and_then(Value::as_array) else { return fail(format!("snapshot.{name} must be an array")) };

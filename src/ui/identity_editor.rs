@@ -131,6 +131,7 @@ impl Shell {
                 }
                 self.save_identity_draft();
             }
+            Key::Escape if editor.keys_open => editor.keys_open = false,
             Key::Escape => self.identity_editor = None,
             Key::Enter | Key::Ignored => return,
         }
@@ -200,7 +201,7 @@ impl Shell {
             .id("identity-key")
             .surface_feedback(theme::INPUT)
             .child(super::hosts::colored_icon("keychain", 14.))
-            .child(div().flex_1().text_color(rgb(if chosen.is_some() { theme::TEXT } else { theme::TEXT_MUTED })).child(chosen.unwrap_or_else(|| "Key".into())))
+            .child(div().flex_1().text_color(rgb(if chosen.is_some() { theme::TEXT } else { theme::TEXT_MUTED })).child(chosen.unwrap_or_else(|| tr("Key").into())))
             .child(svg().path(icon("caret_down")).size(px(10.)).text_color(rgb(theme::TEXT_MUTED)))
             .on_click(cx.listener(|shell, _, _, cx| {
                 if let Some(editor) = &mut shell.identity_editor {
@@ -221,13 +222,18 @@ impl Shell {
                     }))
                 })
             };
-            let mut list = div().id("identity-key-list").max_h(px(220.)).overflow_y_scroll().p_1().rounded(px(12.)).bg(rgb(theme::INPUT)).shadow_lg().child(choice(None, tr("No key").into(), true, cx));
+            let mut list = div().id("identity-key-list").p_1().rounded(px(12.)).bg(rgb(theme::INPUT)).shadow_lg().child(choice(None, tr("No key").into(), true, cx));
             for key in &self.vault.keys {
                 let usable = key.private_key.is_some();
-                let note = if usable { "" } else { " — not available in this client" };
+                let note = if usable { String::new() } else { format!(" ({})", tr("Unavailable")) };
                 list = list.child(choice(Some(key.id), format!("{} ({}){note}", key.label, key.kind), usable, cx));
             }
-            gpui::deferred(div().absolute().top_full().left_0().right_0().mt_1().child(list))
+            list
+        });
+        let picker = super::dialog::dropdown(picker, list, cx, |shell, _| {
+            if let Some(editor) = &mut shell.identity_editor {
+                editor.keys_open = false;
+            }
         });
 
         let form = div()
@@ -245,7 +251,7 @@ impl Shell {
                 IdentityKind::Ssh => None,
             }, |form, domain| form.child(self.identity_input(Field::Domain, tr("Domain"), domain, false, window, cx)))
             .child(self.identity_input(Field::Password, tr("Password"), identity.password.as_deref().unwrap_or(""), true, window, cx))
-            .when(identity.is_ssh(), |form| form.child(div().relative().child(picker).children(list)));
+            .when(identity.is_ssh(), |form| form.child(picker));
 
         let id = identity.id;
         let saved = self.vault.identity(id).is_some();
@@ -266,7 +272,7 @@ impl Shell {
                 }
                 cx.notify();
             }));
-            dialog::backdrop(dialog::card("Remove identity", false, close, dialog::text("Are you sure you want to delete this identity?"), vec![
+            dialog::backdrop(dialog::card(tr("Remove identity"), false, close, dialog::text(tr("Are you sure you want to delete this identity?")), vec![
                 dialog::button("identity-remove-confirm", tr("Remove"), Kind::Error, false)
                     .on_click(cx.listener(move |shell, _, _, cx| {
                         shell.vault.remove_identity(id);

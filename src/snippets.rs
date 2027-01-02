@@ -28,6 +28,17 @@ fn counts(parts: &[(usize, &str, &str)], numbers: bool) -> String {
 pub fn remove_texts(vault: &Vault, packages: &[u64], snippets: &[u64]) -> (String, String) {
     let inside: usize = packages.iter().map(|p| vault.package_snippet_count(*p)).sum();
     let outside = snippets.iter().filter(|s| vault.snippet(**s).is_none_or(|s| s.package.is_none_or(|p| !packages.contains(&p)))).count();
+    if crate::language::current() != crate::language::Language::English {
+        use crate::language::text as tr;
+        let mut lines = vec![tr("Remove selected items?").to_owned()];
+        if !packages.is_empty() {
+            lines.push(format!("{}: {}", tr("Packages"), packages.len()));
+        }
+        if inside + outside > 0 {
+            lines.push(format!("{}: {}", tr("Snippets"), inside + outside));
+        }
+        return (tr("Remove").to_owned(), lines.join("\n"));
+    }
     let parts = [(packages.len(), "package", "packages"), (outside + inside, "snippet", "snippets")];
     (format!("Remove {}", counts(&parts, false)), format!("Are you sure you want to remove {}?", counts(&parts, true)))
 }

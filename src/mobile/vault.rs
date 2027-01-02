@@ -25,7 +25,7 @@ pub(super) fn optional_id(args: &Value, field: &str) -> Result<Option<u64>, Stri
     value
         .parse()
         .map(Some)
-        .map_err(|_| format!("Invalid {field}."))
+        .map_err(|_| "Invalid selection".to_owned())
 }
 
 fn password(args: &Value, previous: Option<String>) -> Option<String> {
@@ -91,11 +91,11 @@ impl App {
                     },
                     ForwardEvent::Active { port } => {
                         f.port = Some(port);
-                        json!({"type":"active","value":format!("Listening on port {port}")})
+                        json!({"type":"active","value":ui_format!("Listening on port {port}", "Ожидание подключений на порту {port}", port = port)})
                     }
                     ForwardEvent::Closed(reason) => {
                         closed.push(*id);
-                        json!({"type":"closed","value":reason.unwrap_or_else(|| "Forwarding stopped".into())})
+                        json!({"type":"closed","value":crate::language::text(reason.as_deref().unwrap_or("Forwarding stopped"))})
                     }
                 };
                 value["id"] = json!(id.to_string());
@@ -253,7 +253,7 @@ impl App {
                     log: None,
                     pending_log: None,
                     notices: Default::default(),
-                    status: note.unwrap_or("Session log").to_owned(),
+                    status: crate::language::text(note.unwrap_or("Session log")).to_owned(),
                 },
             );
             return Ok(json!({"tabs":self.tabs(),"selected":self.next_tab.to_string()}));
@@ -498,7 +498,7 @@ impl App {
                 let removed = session_log::clear(&mut v.history, &dirs, since);
                 self.save(v)?;
                 return Ok(
-                    json!({"message":format!("Deleted: {}. Failed: {}.", removed.files, removed.failed)}),
+                    json!({"message":ui_format!("Deleted: {}. Errors: {}.", "Удалено: {}. Ошибок: {}.", removed.files, removed.failed)}),
                 );
             }
             "saveWorkspace" => {

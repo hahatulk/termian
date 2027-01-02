@@ -378,7 +378,7 @@ impl Shell {
         let sort = (self.logs_view.oldest_first, self.logs_view.saved_first);
         self.logs_view.list.update(&self.vault.history, sort, editing, &self.editor_focus);
         if self.logs_view.list.items.is_empty() {
-            return bare_page("logs-scroll", empty_state("logs", tr("Session logs"), "Sessions you open are recorded here, encrypted. Recordings are kept for 60 days.")).into_any_element();
+            return bare_page("logs-scroll", empty_state("logs", tr("Session logs"), tr("Sessions you open are recorded here, encrypted. Recordings are kept for 60 days."))).into_any_element();
         }
         let arrow = || svg().path(icon("sorting")).size(px(12.)).text_color(rgb(super::hosts::icon_color("sorting")))
             .when(self.logs_view.oldest_first, |s| s.with_transformation(gpui::Transformation::rotate(gpui::percentage(0.5))));

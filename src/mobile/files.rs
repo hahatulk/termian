@@ -697,7 +697,7 @@ impl Browser {
                                     TransferEvent::Finished => "Upload complete".into(),
                                     TransferEvent::Cancelled => "Transfer cancelled".into(),
                                     TransferEvent::CommitFailed { error } => error,
-                                    _ => "Transfer incomplete".into(),
+                                    _ => "Transfer was incomplete".into(),
                                 };
                                 events.push(json!({"type":"transferDone","value":value}));
                                 if !download {

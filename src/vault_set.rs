@@ -69,6 +69,8 @@ pub struct VaultSet {
     base: Store,
     catalog: Catalog,
     open_elsewhere: HashSet<Uuid>,
+    #[cfg(not(target_os = "android"))]
+    vpn: Result<std::sync::Arc<crate::vpn::Catalog>, String>,
 }
 
 impl VaultSet {
@@ -85,7 +87,13 @@ impl VaultSet {
         {
             return Err(language::text("The Vault list is damaged.").into());
         }
-        let mut set = Self { base, catalog, open_elsewhere: HashSet::new() };
+        let mut set = Self {
+            #[cfg(not(target_os = "android"))]
+            vpn: crate::vpn::Catalog::load(&base),
+            base,
+            catalog,
+            open_elsewhere: HashSet::new(),
+        };
         let store = set.store_for(set.selected());
         let mut vault = if set.selected().is_nil() {
             personal.clone()
@@ -109,6 +117,31 @@ impl VaultSet {
 
     pub fn set_open_elsewhere(&mut self, ids: impl Iterator<Item = Uuid>) {
         self.open_elsewhere = ids.collect();
+    }
+
+    #[cfg(not(target_os = "android"))]
+    pub fn init_vpn(&self) {
+        crate::vpn::init(self.vpn.clone());
+    }
+
+    #[cfg(not(target_os = "android"))]
+    pub fn checked_preview(&self, mut vault: Vault, source: cloud::SyncSource) -> Result<(self_cloud::Preview, Option<self_cloud::UploadPreview>), String> {
+        if self.selected().is_nil() {
+            self.vpn.as_ref().map_err(Clone::clone)?.export(&mut vault);
+        }
+        self_cloud::checked_preview_for(&vault, source)
+    }
+
+    pub fn with_vpn<T>(
+        &self,
+        vault: &mut Vault,
+        operation: impl FnOnce(&mut Vault) -> Result<T, String>,
+    ) -> Result<T, String> {
+        #[cfg(not(target_os = "android"))]
+        if vault.cloud.as_ref().is_some_and(|config| config.workspace.is_nil()) {
+            return self.vpn.as_ref().map_err(Clone::clone)?.with_profiles(vault, operation);
+        }
+        operation(vault)
     }
 
     pub fn entries(&self) -> &[VaultEntry] {
@@ -285,7 +318,17 @@ impl VaultSet {
         active: &mut Vault,
         running_logs: &HashSet<u64>,
     ) -> Result<String, String> {
-        self.sync_catalog()?;
+        self.sync_all_for(active, running_logs, cloud::SyncSource::Manual)
+    }
+
+    pub fn sync_all_for(
+        &mut self,
+        active: &mut Vault,
+        running_logs: &HashSet<u64>,
+        source: cloud::SyncSource,
+    ) -> Result<String, String> {
+        let client = self.sync_client(source)?;
+        self.sync_catalog_with(client.clone().into_catalog())?;
         for entry in self
             .entries()
             .iter()
@@ -295,13 +338,15 @@ impl VaultSet {
                 let store = self.store_for(entry.id);
                 let mut vault = load_saved(&store)?;
                 self.attach_cloud(entry.id, &mut vault);
-                sync_records(&mut vault, &store, &HashSet::new())?;
+                let scoped = client.clone().for_workspace(entry.id);
+                self.with_vpn(&mut vault, |v| sync_records(v, &store, &HashSet::new(), &scoped))?;
                 store.save(&vault)
             };
             sync().map_err(|error| format!("{}: {error}", entry.name()))?;
         }
         self.attach_cloud(self.selected(), active);
-        let message = sync_records(active, &self.store_for(self.selected()), running_logs)?;
+        let scoped = client.for_workspace(self.selected());
+        let message = self.with_vpn(active, |v| sync_records(v, &self.store_for(self.selected()), running_logs, &scoped))?;
         Ok(if self.open_elsewhere.is_empty() { message } else {
             format!("{message}. {}", language::text("Background Vaults with open connections were skipped."))
         })
@@ -312,11 +357,19 @@ impl VaultSet {
         Ok(CloudCatalog::read(remote.snapshot)?.entries)
     }
 
-    pub fn sync_catalog(&mut self) -> Result<(), String> {
+    fn sync_client(&self, source: cloud::SyncSource) -> Result<cloud::Cloud, String> {
         let config = self.catalog.cloud.as_ref().ok_or_else(|| {
             language::text("Connect a sync server in Account settings.").to_owned()
         })?;
-        let client = config.catalog()?;
+        config.client_for(source)
+    }
+
+    pub fn sync_catalog(&mut self) -> Result<(), String> {
+        self.sync_catalog_with(self.sync_client(cloud::SyncSource::Manual)?.into_catalog())
+    }
+
+    fn sync_catalog_with(&mut self, client: cloud::Cloud) -> Result<(), String> {
+        let config = self.catalog.cloud.as_ref().ok_or(self_cloud::NOT_CONFIGURED)?;
         let mut conflicts = 0;
         let remote_entries = loop {
             let (remote, can_create) = client
@@ -475,9 +528,10 @@ fn sync_records(
     vault: &mut Vault,
     store: &Store,
     running_logs: &HashSet<u64>,
+    client: &cloud::Cloud,
 ) -> Result<String, String> {
-    let notice = self_cloud::prepare_logs(vault, &store.logs_dir(), running_logs);
-    self_cloud::sync(vault, &store.cloud_backups()).map(|message| match notice {
+    let notice = self_cloud::prepare_logs_with(vault, &store.logs_dir(), running_logs, client);
+    self_cloud::sync_with(vault, &store.cloud_backups(), client).map(|message| match notice {
         Some(notice) => format!("{message}. {notice}"),
         None => message,
     })
@@ -949,6 +1003,12 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let base = Store::new(dir.path().join("vault.bin"), [7; 32]);
         let config = cloud::tests::config("https://sync.invalid");
+        #[cfg(not(target_os = "android"))]
+        let config = CloudConfig {
+            vpn: Some(Uuid::new_v4()),
+            routes: Some(cloud::SyncRoutes { manual: cloud::SyncMode::Vpn, background: cloud::SyncMode::Auto }),
+            ..config
+        };
         let (mut set, _, mut vault) = VaultSet::load(base.clone(), Vault::default()).unwrap();
         set.set_cloud(&mut vault, config.clone()).unwrap();
         set.set_cloud_enabled(&mut vault, false).unwrap();

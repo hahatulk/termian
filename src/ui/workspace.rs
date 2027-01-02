@@ -369,6 +369,9 @@ impl Shell {
             Origin::None | Origin::Plain(_) => {}
         }
         self.split_into = None;
+        if self.vpn_focus.is_focused(window) {
+            return;
+        }
         if let Some(view) = self.focused_view(self.tabs.active().id) {
             view.read(cx).focus(window);
         }
@@ -378,13 +381,20 @@ impl Shell {
     /// Legacy «Run» on several targets: one workspace named after the
     /// snippet, its panes laid out as a balanced tree.
     pub fn open_workspace_for(&mut self, title: &str, hosts: &[HostId], script: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let (title, script, targets) = (title.to_owned(), script.to_owned(), hosts.to_vec());
+        self.choose_route(hosts, window, cx, move |sh, route, w, cx| {
+            sh.workspace_via(&title, &targets, &script, route, w, cx);
+        });
+    }
+
+    fn workspace_via(&mut self, title: &str, hosts: &[HostId], script: &str, route: super::vpn::Route, window: &mut Window, cx: &mut Context<Self>) {
         let Some((first, rest)) = hosts.split_first() else { return };
-        self.connect_host_with(*first, Some(script.to_owned()), window, cx);
+        self.connect_host_via(*first, Some(script.to_owned()), route, window, cx);
         let tab = self.tabs.active().id;
         for host in rest {
             let target = self.workspaces.get(&tab).map(|w| w.focused);
             self.split_into = target.map(|pane| (tab, pane));
-            self.connect_host_with(*host, Some(script.to_owned()), window, cx);
+            self.connect_host_via(*host, Some(script.to_owned()), route, window, cx);
         }
         self.split_into = None;
         if let Some(workspace) = self.workspaces.get_mut(&tab) {
@@ -454,8 +464,7 @@ impl Shell {
     /// The panes of the active tab, each in its share of the area.
     /// Legacy «open workspace template»: its terminals in one tab, with its
     /// layout, titles and view mode. Hosts that are gone are skipped.
-    pub fn open_template(&mut self, id: u64, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(template) = templates::templates(&self.vault).into_iter().find(|t| t.id == id) else { return };
+    pub(super) fn open_template(&mut self, template: WorkspaceTemplate, route: super::vpn::Route, window: &mut Window, cx: &mut Context<Self>) {
         let mut tab = None;
         let mut opened: Vec<(String, u64)> = Vec::new();
         for terminal in &template.workspace_terminals {
@@ -465,7 +474,7 @@ impl Shell {
             // Legacy runs the template's startup snippet (directory, then script).
             let startup = terminal.startup();
             match target {
-                Target::Host(host) => self.connect_host_with(host, startup.clone(), window, cx),
+                Target::Host(host) => self.connect_host_via(host, startup.clone(), route, window, cx),
                 Target::Local => self.open_local_terminal(window, cx),
             }
             self.split_into = None;

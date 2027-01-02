@@ -114,8 +114,10 @@ final class MobileSettings {
     private LinearLayout card(LinearLayout page, String title) {
         LinearLayout card = app.column();
         card.setPadding(app.dp(12), app.dp(8), app.dp(12), app.dp(12));
-        card.setBackground(app.style.shape(TermianStyle.SURFACE, 18));
-        card.addView(app.label(text(title), 16, TermianStyle.TEXT));
+        card.setBackground(app.style.shape(TermianStyle.SURFACE, 14));
+        android.widget.TextView heading=app.style.text(text(title),16,TermianStyle.TEXT,800);
+        heading.setPadding(app.dp(2),app.dp(4),app.dp(2),app.dp(8));
+        card.addView(heading);
         LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(-1, -2);
         params.bottomMargin = app.dp(12);
         page.addView(card, params);

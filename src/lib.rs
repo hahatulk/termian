@@ -94,4 +94,6 @@ pub mod transfer;
 pub mod updater;
 pub mod vault;
 pub mod vault_set;
+#[cfg(not(target_os = "android"))]
+pub mod vpn;
 pub mod workspace_template;

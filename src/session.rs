@@ -48,6 +48,8 @@ pub enum SessionEvent {
 
 #[derive(Default)]
 pub(crate) struct ServerState {
+    #[cfg(not(target_os = "android"))]
+    vpn: std::sync::OnceLock<crate::vpn::Lease>,
     version: std::sync::Mutex<Option<String>>,
     pub routes: std::sync::Mutex<std::collections::HashMap<u32, (String, u16)>>,
 }
@@ -96,6 +98,8 @@ pub struct Session {
     input: UnboundedSender<Input>,
     events: Option<Receiver<SessionEvent>>,
     server_child: Option<ServerChild>,
+    #[cfg(not(target_os = "android"))]
+    local_vpn: Option<crate::vpn::Lease>,
 }
 
 type SharedChild = std::sync::Arc<std::sync::Mutex<Box<dyn portable_pty::Child + Send + Sync>>>;
@@ -113,6 +117,16 @@ impl Drop for ServerChild {
 }
 
 impl Session {
+    #[cfg(not(target_os = "android"))]
+    pub fn local_vpn_name(&self) -> Option<&str> {
+        self.local_vpn.as_ref().map(crate::vpn::Lease::name)
+    }
+
+    #[cfg(not(target_os = "android"))]
+    pub fn release_local_vpn(&mut self) {
+        self.local_vpn.take();
+    }
+
     pub fn channels(&self) -> Channels {
         let input = self.input.clone();
         Channels::new(move |task| {
@@ -228,7 +242,11 @@ fn channels() -> (UnboundedSender<Input>, UnboundedReceiver<Input>, EventTx, Ses
         input.clone(),
         input_rx,
         EventTx(events_tx),
-        Session { counters: Default::default(), username: Default::default(), input, events: Some(events), server_child: None },
+        Session {
+            counters: Default::default(), username: Default::default(), input, events: Some(events), server_child: None,
+            #[cfg(not(target_os = "android"))]
+            local_vpn: None,
+        },
     )
 }
 
@@ -262,6 +280,14 @@ pub fn local_shell(shell: Option<&str>, term: &str, columns: u16, rows: u16, imp
     let history_shell = import_history.then(|| shell.filter(|s| !s.trim().is_empty()).map(|s| s.trim().to_owned()).unwrap_or_else(|| command.get_shell()));
     #[cfg(not(unix))]
     let history_shell = { let _ = import_history; None };
+    #[cfg(not(target_os = "android"))]
+    {
+        let vpn = crate::vpn::terminal::attach(&mut command)?;
+        let mut session = local_command_with_history(command, columns, rows, history_shell, false)?;
+        session.local_vpn = vpn;
+        Ok(session)
+    }
+    #[cfg(target_os = "android")]
     local_command_with_history(command, columns, rows, history_shell, false)
 }
 
@@ -392,7 +418,7 @@ pub fn serial(options: &crate::serial::SerialOptions) -> Result<Session, String>
     use crate::serial::{FlowControl, Parity};
     options.validate()?;
     if !crate::serial::list_ports().contains(&options.path) {
-        return Err("Serial port is not connected or was not found by the operating system".into());
+        return Err(crate::language::text("Serial port is not connected or was not found by the operating system").into());
     }
     let invalid = |e: String| std::io::Error::new(std::io::ErrorKind::InvalidInput, e);
     let mut port = serial2::SerialPort::open(&options.path, |mut settings: serial2::Settings| {
@@ -412,7 +438,7 @@ pub fn serial(options: &crate::serial::SerialOptions) -> Result<Session, String>
         });
         Ok(settings)
     })
-    .map_err(|e| format!("Unable to open serial port {}: {e}", options.path))?;
+    .map_err(|e| ui_format!("Unable to open serial port {}: {e}", "Не удалось открыть последовательный порт {}: {e}", options.path, e = e))?;
     port.set_read_timeout(std::time::Duration::from_millis(140)).map_err(|e| e.to_string())?;
     port.set_write_timeout(std::time::Duration::from_secs(2)).map_err(|e| e.to_string())?;
     let encoding = crate::serial::encoding(&options.charset).ok_or("unsupported charset")?;
@@ -510,6 +536,7 @@ impl LoginKey {
 /// Settings → Terminal values a connection uses.
 #[derive(Clone, Debug, PartialEq)]
 pub struct SshOptions {
+    pub vpn: Option<uuid::Uuid>,
     pub gateway: Option<Result<Box<SshTarget>, String>>,
     pub tmux: Option<String>,
     /// «Terminal emulation type», sent with the PTY request.
@@ -536,6 +563,7 @@ pub struct SshOptions {
 impl Default for SshOptions {
     fn default() -> Self {
         Self {
+            vpn: None,
             gateway: None,
             tmux: None,
             term: "xterm-256color".into(),
@@ -613,6 +641,7 @@ impl SshTarget {
         };
         if let Some(port) = host.port { target.port = port; }
         let settings = &host.settings;
+        target.options.vpn = settings.vpn;
         if settings.card.tmux {
             target.options.tmux = Some(format!("termian-{}", uuid::Uuid::new_v4().simple()));
         }
@@ -829,32 +858,33 @@ impl client::Handler for Verifier {
         };
         let mut io = self.io.lock().await;
         io.event(LoginEvent::Stage(Stage::Verifying));
-        io.log(format!("Server host key: {} {fingerprint}", info.algorithm));
+        io.log(ui_format!("Server host key: {} {fingerprint}", "Ключ сервера: {} {fingerprint}", info.algorithm, fingerprint = fingerprint));
         match crate::known_hosts::check(&self.host, self.port, &key, &self.known_hosts) {
             Ok(crate::known_hosts::Trust::Match) => {
-                io.log("Host key matches a known_hosts entry".into());
+                io.log(crate::language::text("Host key matches a known_hosts entry").into());
                 return Ok(true);
             }
             Ok(crate::known_hosts::Trust::Changed(line)) => {
-                io.log(format!("Host key differs from known_hosts line {line}"));
+                io.log(ui_format!("Host key differs from known_hosts line {line}", "Ключ хоста отличается от записи в строке {line} файла known_hosts", line = line));
                 io.event(LoginEvent::HostKeyChanged(info));
                 return Ok(false);
             }
             Ok(crate::known_hosts::Trust::Unknown) => {}
             Err(error) => {
-                io.log(format!("Cannot read known_hosts: {error}"));
-                return Err(std::io::Error::new(error.kind(), format!("Cannot read known_hosts: {error}")).into());
+                let message = ui_format!("Cannot read known_hosts: {error}", "Не удалось прочитать known_hosts: {error}", error = error);
+                io.log(message.clone());
+                return Err(std::io::Error::new(error.kind(), message).into());
             }
         }
         match io.host_key(info).await {
             HostKeyDecision::Reject => Ok(false),
             HostKeyDecision::Once => {
-                io.log("Host key accepted for this session".into());
+                io.log(crate::language::text("Host key accepted for this session").into());
                 Ok(true)
             }
             HostKeyDecision::Save => {
                 match crate::known_hosts::learn(&self.host, self.port, &key, &self.known_hosts) {
-                    Ok(()) => io.log(format!("Permanently added '{}' to the list of known hosts", self.host)),
+                    Ok(()) => io.log(ui_format!("Permanently added '{}' to the list of known hosts", "Хост «{}» добавлен в список известных хостов", self.host)),
                     Err(error) => return Err(error.into()),
                 }
                 Ok(true)
@@ -1142,14 +1172,14 @@ pub(crate) async fn open(
     }
     if !target.options.route.jumps.trim().is_empty() {
         for entry in target.options.route.jumps.split(',') {
-            let (user, host, port) = route::jump(entry.trim()).ok_or("Invalid SSH jump host. Use [user@]host[:port].")?;
+            let (user, host, port) = route::jump(entry.trim()).ok_or(crate::language::text("Invalid SSH jump host. Use [user@]host[:port]."))?;
             if jumps.len() == route::MAX_JUMPS {
-                return Err("SSH supports at most eight jump hosts.".into());
+                return Err(crate::language::text("SSH supports at most eight jump hosts.").into());
             }
             let username = user.map(str::to_owned).or_else(|| {
                 std::env::var(if cfg!(windows) { "USERNAME" } else { "USER" }).ok()
                     .filter(|user| route::valid_username(user))
-            }).ok_or("Enter a username for the SSH jump host.")?;
+            }).ok_or(crate::language::text("Enter a username for the SSH jump host."))?;
             let mut hop = SshTarget::new(host, Some(username));
             hop.port = port;
             hop.known_hosts = target.known_hosts.clone();
@@ -1159,13 +1189,27 @@ pub(crate) async fn open(
             jumps.push(hop);
         }
     }
+    let mut tunnels = jumps.iter().chain(std::iter::once(target)).filter_map(|t| t.options.vpn);
+    if let Some(id) = tunnels.next() {
+        #[cfg(target_os = "android")]
+        return Err(crate::language::text("This host requires a desktop VPN tunnel.").into());
+        #[cfg(not(target_os = "android"))]
+        {
+            if tunnels.any(|other| other != id) {
+                return Err(crate::language::text("Select the same VPN for the host and its SSH gateway.").into());
+            }
+            let mut prompt = io.lock().await;
+            let lease = crate::vpn::acquire_logged(id, |step| prompt.event(LoginEvent::Vpn(step.line))).await?;
+            server_id.vpn.set(lease).map_err(|_| crate::language::text("Could not establish the VPN connection."))?;
+        }
+    }
     let proxy = jumps.first().map(|h|h.options.route.proxy.trim()).filter(|p|!p.is_empty()).unwrap_or(target.options.route.proxy.trim());
     let mut jump = None;
     for hop in &jumps {
-        let (handle, _) = open_hop(hop, io.clone(), None, Arc::default(), jump, proxy).await?;
+        let (handle, _) = open_hop(hop, io.clone(), None, Arc::default(), jump, proxy, &server_id).await?;
         jump = Some(handle);
     }
-    open_hop(target, io, forward_to, server_id, jump, proxy).await
+    open_hop(target, io, forward_to, server_id.clone(), jump, proxy, &server_id).await
 }
 
 async fn open_hop(
@@ -1175,12 +1219,13 @@ async fn open_hop(
     server_id: Arc<ServerState>,
     jump: Option<Handle<Verifier>>,
     proxy: &str,
+    transport: &ServerState,
 ) -> Result<(Handle<Verifier>, String), String> {
     let address = route::authority(&target.host, target.port);
     {
         let mut io = io.lock().await;
         io.event(LoginEvent::Stage(Stage::Connecting));
-        io.log(format!("Connecting to {address}"));
+        io.log(ui_format!("Connecting to {address}", "Подключение к {address}", address = address));
         if target.options.verbose {
             io.log(format!("debug1: Connecting to host {} port {} using russh", target.host, target.port));
             io.log(format!("debug1: Post-quantum key exchange {}", if target.options.pqc_kex { "offered first" } else { "off" }));
@@ -1190,8 +1235,21 @@ async fn open_hop(
     let connect = async {
         if let Some(jump) = jump.as_ref() {
             let channel = jump.channel_open_direct_tcpip(target.host.as_str(), target.port.into(), "127.0.0.1", 0).await
-                .map_err(|error| format!("Jump host could not open a channel to {address}: {error}"))?;
+                .map_err(|error| ui_format!("Jump host could not open a channel to {address}: {error}", "Промежуточный хост не смог открыть канал к {address}: {error}", address = address, error = error))?;
             return Ok::<Box<dyn route::Transport>, String>(Box::new(channel.into_stream()));
+        }
+        #[cfg(not(target_os = "android"))]
+        if let Some(vpn) = transport.vpn.get() {
+            let (host, port) = if proxy.is_empty() {
+                (target.host.as_str(), target.port)
+            } else {
+                route::proxy_address(proxy).map_err(|e| e.to_string())?
+            };
+            let mut stream = vpn.connect(host, port).await.map_err(|e| e.to_string())?;
+            if !proxy.is_empty() {
+                route::negotiate_proxy(&mut stream, proxy, &target.host, target.port).await.map_err(|e| e.to_string())?;
+            }
+            return Ok(Box::new(stream));
         }
         let stream = if proxy.is_empty() {
             #[cfg(target_os = "macos")]
@@ -1213,9 +1271,9 @@ async fn open_hop(
     };
     let stream = tokio::time::timeout(CONNECT_TIMEOUT, connect)
         .await
-        .map_err(|_| format!("ssh: connect to host {address}: timed out"))?
-        .map_err(|error| format!("ssh: connect to host {address}: {error}"))?;
-    io.lock().await.log("TCP connection established".into());
+        .map_err(|_| ui_format!("ssh: connect to host {address}: timed out", "SSH: время ожидания подключения к {address} истекло", address = address))?
+        .map_err(|error| ui_format!("ssh: connect to host {address}: {error}", "SSH: ошибка подключения к {address}: {error}", address = address, error = error))?;
+    io.lock().await.log(crate::language::text("TCP connection established").into());
     if target.options.verbose {
         io.lock().await.log(format!("debug1: Connection established to {address}, starting the SSH handshake"));
     }
@@ -1233,23 +1291,23 @@ async fn open_hop(
         agent: target.options.agent_forwarding,
     };
     let mut handle = client::connect_stream(Arc::new(config), stream, verifier).await.map_err(|error| match error {
-        russh::Error::UnknownKey => "Host key verification failed.".to_string(),
-        other => format!("SSH handshake failed: {other}"),
+        russh::Error::UnknownKey => crate::language::text("Host key verification failed.").to_string(),
+        other => ui_format!("SSH handshake failed: {other}", "Ошибка согласования SSH: {other}", other = other),
     })?;
 
     let username = match target.username.clone().filter(|u| !u.is_empty()) {
         Some(user) => user,
-        None => io.lock().await.ask("Username", true).await.ok_or("Authentication cancelled.")?,
+        None => io.lock().await.ask("Username", true).await.ok_or(crate::language::text("Authentication cancelled."))?,
     };
     {
         let mut io = io.lock().await;
         io.event(LoginEvent::Stage(Stage::Authenticating));
-        io.log(format!("Authenticating as '{username}'"));
+        io.log(ui_format!("Authenticating as '{username}'", "Вход под именем «{username}»", username = username));
     }
     // An identity picked for the username brings its own credentials.
     let picked = io.lock().await.take_identity().map(|(password, key)| SshTarget { password, key, ..target.clone() });
     authenticate(&mut handle, &username, picked.as_ref().unwrap_or(target), &io).await?;
-    io.lock().await.log("Authentication succeeded".into());
+    io.lock().await.log(crate::language::text("Authentication succeeded").into());
     Ok((handle, username))
 }
 
@@ -1264,37 +1322,37 @@ async fn authenticate(
         return Ok(());
     }
     if let Some(LoginKey { private_key, passphrase, certificate }) = &target.key {
-        io.lock().await.log("Offering the key from the Keychain".into());
+        io.lock().await.log(crate::language::text("Offering the key from the Keychain").into());
         let key = match crate::keys::decode(private_key, passphrase.as_deref()) {
             Ok(key) => Some(key),
             Err(crate::keys::KeyCheck::NeedsPassphrase) => {
-                let typed = io.lock().await.ask("Passphrase for the Keychain key", false).await;
+                let typed = io.lock().await.ask(crate::language::text("Passphrase for the Keychain key"), false).await;
                 typed.and_then(|p| crate::keys::decode(private_key, Some(&p)).ok())
             }
             Err(_) => None,
         };
         let certificate = certificate.as_deref().and_then(crate::keys::parse_certificate);
         if let (Some(key), Some(certificate)) = (&key, certificate) {
-            io.lock().await.log("Offering the certificate of the Keychain key".into());
+            io.lock().await.log(crate::language::text("Offering the certificate of the Keychain key").into());
             if handle.authenticate_openssh_cert(user, Arc::new(key.clone()), certificate).await.map_err(failed)?.success() {
-                io.lock().await.log("Authenticated with the Keychain certificate".into());
+                io.lock().await.log(crate::language::text("Authenticated with the Keychain certificate").into());
                 return Ok(());
             }
         }
         if let Some(key) = key {
             let hash = handle.best_supported_rsa_hash().await.ok().flatten().flatten();
             if handle.authenticate_publickey(user, PrivateKeyWithHashAlg::new(Arc::new(key), hash)).await.map_err(failed)?.success() {
-                io.lock().await.log("Authenticated with the Keychain key".into());
+                io.lock().await.log(crate::language::text("Authenticated with the Keychain key").into());
                 return Ok(());
             }
         }
     }
     for path in target.identity_files.iter().filter(|p| p.is_file()) {
-        io.lock().await.log(format!("Offering public key {}", path.display()));
+        io.lock().await.log(ui_format!("Offering public key {}", "Предлагаем открытый ключ {}", path.display()));
         let key = match load_secret_key(path, None) {
             Ok(key) => key,
             Err(_) => {
-                let prompt = format!("Passphrase for key '{}'", path.display());
+                let prompt = ui_format!("Passphrase for key '{}'", "Парольная фраза для ключа «{}»", path.display());
                 let Some(passphrase) = io.lock().await.ask(&prompt, false).await else { continue };
                 match load_secret_key(path, Some(&passphrase)) {
                     Ok(key) => key,
@@ -1305,29 +1363,29 @@ async fn authenticate(
         let hash = handle.best_supported_rsa_hash().await.ok().flatten().flatten();
         let result = handle.authenticate_publickey(user, PrivateKeyWithHashAlg::new(Arc::new(key), hash)).await;
         if result.map_err(failed)?.success() {
-            io.lock().await.log("Authenticated with public key".into());
+            io.lock().await.log(crate::language::text("Authenticated with public key").into());
             return Ok(());
         }
     }
     if let Some(password) = &target.password {
-        io.lock().await.log("Trying the saved password".into());
+        io.lock().await.log(crate::language::text("Trying the saved password").into());
         if handle.authenticate_password(user, password).await.map_err(failed)?.success() {
             return Ok(());
         }
-        io.lock().await.log("The saved password was not accepted".into());
+        io.lock().await.log(crate::language::text("The saved password was not accepted").into());
     }
     for _ in 0..PASSWORD_ATTEMPTS {
-        let prompt = format!("{user}@{}'s password", target.host);
-        let password = io.lock().await.ask(&prompt, false).await.ok_or("Authentication cancelled.")?;
+        let prompt = ui_format!("{user}@{}'s password", "Пароль для {user}@{}", target.host, user = user);
+        let password = io.lock().await.ask(&prompt, false).await.ok_or(crate::language::text("Authentication cancelled."))?;
         if handle.authenticate_password(user, &password).await.map_err(failed)?.success() {
             return Ok(());
         }
         if keyboard_interactive(handle, user, io).await? {
             return Ok(());
         }
-        io.lock().await.log("Permission denied, please try again".into());
+        io.lock().await.log(crate::language::text("Permission denied, please try again").into());
     }
-    Err(format!("{user}@{}: Permission denied.", target.host))
+    Err(ui_format!("{user}@{}: Permission denied.", "{user}@{}: доступ запрещён.", target.host, user = user))
 }
 
 async fn keyboard_interactive(handle: &mut Handle<Verifier>, user: &str, io: &SharedPrompter) -> Result<bool, String> {
@@ -1344,7 +1402,7 @@ async fn keyboard_interactive(handle: &mut Handle<Verifier>, user: &str, io: &Sh
                 }
                 let mut answers = Vec::new();
                 for prompt in prompts {
-                    answers.push(io.ask(&prompt.prompt, prompt.echo).await.ok_or("Authentication cancelled.")?);
+                    answers.push(io.ask(&prompt.prompt, prompt.echo).await.ok_or(crate::language::text("Authentication cancelled."))?);
                 }
                 drop(io);
                 response =
@@ -1587,7 +1645,7 @@ pub(crate) mod tests {
                             LoginEvent::Prompt { text, echo } => format!("<prompt {text} echo={echo}>"),
                             LoginEvent::HostKeyChanged(_) => "<changed>".into(),
                             LoginEvent::Stage(stage) => format!("<stage {stage:?}>"),
-                            LoginEvent::Log(line) => format!("<log {line}>"),
+                            LoginEvent::Log(line) | LoginEvent::Vpn(line) => format!("<log {line}>"),
                         };
                         seen.extend(text.bytes());
                         if String::from_utf8_lossy(&seen).contains(needle) {
@@ -2408,13 +2466,32 @@ pub(crate) mod tests {
                 socket.read_exact(&mut line).unwrap();
                 assert_eq!(line, if telnet { &b"ok\r\n"[..] } else { &b"ok\r"[..] });
             });
-            let mut s = tcp("127.0.0.1".into(), port, telnet);
+            let mut s = tcp("127.0.0.1".into(), port, telnet, None);
             assert!(collect_until(&mut s, "welcome").contains("welcome"));
             s.write(b"ok\r");
             task.join().unwrap();
         }
     }
 
+
+    #[test]
+    fn missing_vpn_blocks_ssh_jump_and_tcp_before_dial() {
+        let listener = std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let dir = tempfile::tempdir().unwrap();
+        let vpn = Some(uuid::Uuid::new_v4());
+        let mut direct = target(port, dir.path().join("known_hosts"));
+        let mut via = direct.clone();
+        direct.options.vpn = vpn;
+        assert!(!openssh_available(&direct));
+        via.options.gateway = Some(Ok(Box::new(direct.clone())));
+        for mut session in [ssh(direct, 80, 24), ssh(via, 80, 24), tcp("127.0.0.1".into(), port, false, vpn)] {
+            let result = collect_until(&mut session, "<closed");
+            assert!(result.contains("VPN") && result.contains("<closed"), "{result}");
+        }
+        assert_eq!(listener.accept().unwrap_err().kind(), std::io::ErrorKind::WouldBlock);
+    }
 
     #[test]
     fn explorer_changes_files_on_the_terminal_connection() {

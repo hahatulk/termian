@@ -18,6 +18,9 @@
 #include <freerdp/gdi/gdi.h>
 #include <freerdp/input.h>
 #include <freerdp/error.h>
+#include <freerdp/log.h>
+#include <freerdp/transport_io.h>
+#include <stdio.h>
 #include <freerdp/event.h>
 #include <winpr/clipboard.h>
 #include <winpr/synch.h>
@@ -38,12 +41,15 @@ typedef struct {
     const char *program, *arguments, *directory;
     const char *reader, *container, *provider;
     const Monitor *monitors;
-    uint32_t count, width, height, port, gateway_port;
+    uint32_t count, width, height, port, gateway_port, relay_port;
+    const char *relay_token;
     uint8_t detect, audio, clipboard, relative, aad, dynamic;
 } Options;
 
 typedef struct {
     rdpClientContext client;
+    pTCPConnect tcp_connect;
+    pTransportFkt tls_connect;
     const void *output;
     CliprdrClientContext *clipboard;
     RailClientContext *rail;
@@ -66,6 +72,7 @@ typedef struct {
     UINT64 next_frame;
 } Session;
 
+extern void term_stage(const void *, const char *, int);
 extern int term_verify(const void *, const BYTE *, size_t, const char *, uint16_t, int);
 extern int term_clipboard_active(const void *);
 extern void term_clipboard_failed(const void *);
@@ -81,6 +88,7 @@ static int verify(freerdp *instance, const BYTE *pem, size_t len, const char *ho
     int direct = !(flags & (VERIFY_CERT_FLAG_GATEWAY | VERIFY_CERT_FLAG_REDIRECT | VERIFY_CERT_FLAG_HTTP));
     if (!pem || !host || !len || len > 4194304)
         return 0;
+    term_stage(s->output, direct ? "TLS certificate" : "Gateway / TLS certificate", 0);
     return term_verify(s->output, pem, len, host, port, direct) ? 2 : 0;
 }
 
@@ -622,6 +630,50 @@ static BOOL resize(rdpContext *ctx) {
     return TRUE;
 }
 
+static WINPR_TLS int socket_error;
+
+static BOOL socket_message(const wLogMessage *msg) {
+    if (msg->FunctionName && strcmp(msg->FunctionName, "freerdp_tcp_connect_timeout") == 0 &&
+        msg->TextString && strstr(msg->TextString, " failed with error: ")) {
+        const char *number = strrchr(msg->TextString, '[');
+        int error = 0;
+        if (number && sscanf(number, "[%d]", &error) == 1 && error > 0)
+            socket_error = error;
+    }
+    return TRUE;
+}
+
+static int trace_tcp(rdpContext *ctx, rdpSettings *settings, const char *host, int port, DWORD timeout) {
+    Session *s = (Session *)ctx;
+    term_stage(s->output, "TCP", 0);
+    socket_error = 0;
+    UINT64 start = GetTickCount64();
+    int socket = s->tcp_connect(ctx, settings, host, port, timeout);
+    if (socket >= 0)
+        term_stage(s->output, "TCP OK", 0);
+    else if (freerdp_get_last_error(ctx) == FREERDP_ERROR_DNS_NAME_NOT_FOUND ||
+             freerdp_get_last_error(ctx) == FREERDP_ERROR_DNS_ERROR)
+        term_stage(s->output, "DNS", 0);
+    else if (!socket_error && timeout && GetTickCount64() - start >= timeout)
+        term_stage(s->output, "TCP timeout", 0);
+    else
+        term_stage(s->output, "TCP failed", socket_error);
+    return socket;
+}
+
+static BOOL trace_tls(rdpTransport *transport) {
+    Session *s = (Session *)transport_get_context(transport);
+    term_stage(s->output, "TLS", 0);
+    BOOL ok = s->tls_connect(transport);
+    term_stage(s->output, ok ? "TLS OK" : "TLS failed", 0);
+    return ok;
+}
+
+static void state_changed(void *context, const StateChangedEventArgs *event) {
+    if (event->newState != CONNECTION_STATE_INITIAL)
+        term_stage(((Session *)context)->output, freerdp_state_string(event->newState), 0);
+}
+
 static INIT_ONCE addin_once = INIT_ONCE_STATIC_INIT;
 static CRITICAL_SECTION addin_lock;
 
@@ -629,7 +681,14 @@ static BOOL CALLBACK init_addins(PINIT_ONCE once, PVOID param, PVOID *context) {
     (void)once;
     (void)param;
     (void)context;
-    WLog_SetLogLevel(WLog_GetRoot(), WLOG_OFF);
+    wLog *root = WLog_GetRoot();
+    WLog_SetLogLevel(root, WLOG_OFF);
+    wLogCallbacks callbacks = {0};
+    callbacks.message = socket_message;
+    if (WLog_SetLogAppenderType(root, WLOG_APPENDER_CALLBACK) &&
+        WLog_ConfigureAppender(WLog_GetLogAppender(root), "callbacks", &callbacks) &&
+        WLog_OpenAppender(root))
+        WLog_SetLogLevel(WLog_Get(FREERDP_TAG("core")), WLOG_WARN);
     InitializeCriticalSection(&addin_lock);
     return TRUE;
 }
@@ -643,7 +702,8 @@ static BOOL load_channels(freerdp *instance) {
 
 static BOOL pre_connect(freerdp *instance) {
     wPubSub *events = instance->context->pubSub;
-    return PubSub_SubscribeChannelConnected(events, connected) >= 0 &&
+    return PubSub_SubscribeStateChanged(events, state_changed) >= 0 &&
+           PubSub_SubscribeChannelConnected(events, connected) >= 0 &&
            PubSub_SubscribeChannelDisconnected(events, disconnected) >= 0;
 }
 
@@ -669,6 +729,7 @@ static BOOL post_connect(freerdp *instance) {
 
 static void post_disconnect(freerdp *instance) {
     rdpContext *ctx = instance->context;
+    PubSub_UnsubscribeStateChanged(ctx->pubSub, state_changed);
     PubSub_UnsubscribeChannelConnected(ctx->pubSub, connected);
     PubSub_UnsubscribeChannelDisconnected(ctx->pubSub, disconnected);
     gdi_free(instance);
@@ -728,6 +789,13 @@ IWTSPlugin *term_usb_plugin(void *session) {
 static BOOL configure(rdpSettings *cfg, const Options *o) {
     SET(string, ServerHostname, o->host);
     SET(uint32, ServerPort, o->port);
+    if (o->relay_port) {
+        SET(uint32, ProxyType, PROXY_TYPE_HTTP);
+        SET(string, ProxyHostname, "127.0.0.1");
+        SET(uint16, ProxyPort, (UINT16)o->relay_port);
+        SET(string, ProxyUsername, "termian");
+        SET(string, ProxyPassword, o->relay_token);
+    }
     SET(string, ClientHostname, "Termian");
     SET(uint32, DesktopWidth, o->width);
     SET(uint32, DesktopHeight, o->height);
@@ -860,6 +928,16 @@ int term_connect(Session *s, const Options *o) {
     rdpContext *ctx = &s->client.context;
     if (!configure(ctx->settings, o))
         return -1;
+    const rdpTransportIo *defaults = freerdp_get_io_callbacks(ctx);
+    if (!defaults || !defaults->TCPConnect || !defaults->TLSConnect)
+        return -1;
+    rdpTransportIo io = *defaults;
+    s->tcp_connect = io.TCPConnect;
+    s->tls_connect = io.TLSConnect;
+    io.TCPConnect = trace_tcp;
+    io.TLSConnect = trace_tls;
+    if (!freerdp_set_io_callbacks(ctx, &io))
+        return -1;
     s->active = freerdp_connect(ctx->instance);
     if (s->loading_channels) {
         s->loading_channels = FALSE;
@@ -872,9 +950,10 @@ int term_logon_failed(Session *s) {
     return freerdp_get_last_error(&s->client.context) == FREERDP_ERROR_CONNECT_LOGON_FAILURE;
 }
 
-const char *term_error(Session *s) {
-    UINT32 code = freerdp_get_last_error(&s->client.context);
-    return code ? freerdp_get_last_error_string(code) : NULL;
+const char *term_error(Session *s, uint32_t *code, const char **name) {
+    *code = freerdp_get_last_error(&s->client.context);
+    *name = *code ? freerdp_get_last_error_name(*code) : NULL;
+    return *code ? freerdp_get_last_error_string(*code) : NULL;
 }
 
 void term_close(Session *s) {

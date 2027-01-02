@@ -89,7 +89,7 @@ public final class MainActivity extends Activity {
     private Button privacyAction;
     private TerminalView terminal, secondaryTerminal;
     private LinearLayout terminalSurface, terminalBar, findBar;
-    private View assistantButton;
+    private View assistantButton, vaultChip;
     private View explorerButton, settingsButton;
     private EditText findQuery;
     private String findTab;
@@ -98,7 +98,7 @@ public final class MainActivity extends Activity {
     private boolean broadcasting;
     private Boolean sideBySide;
     private float splitRatio=0.5f;
-    private TextView status;
+    private TextView status, sessionName;
     private Button ctrlButton;
     private AlertDialog question;
     private Runnable pendingNetwork;
@@ -251,7 +251,7 @@ public final class MainActivity extends Activity {
 
     TextView label(String value, int size, int color) {
         TextView text = style.text(value, size, color, size >= 20 ? 700 : 400);
-        text.setPadding(dp(12), dp(8), dp(12), dp(8));
+        text.setPadding(dp(10), dp(8), dp(10), dp(8));
         return text;
     }
 
@@ -263,8 +263,12 @@ public final class MainActivity extends Activity {
         button.setMinHeight(dp(48));
         button.setOnClickListener(v -> action.run());
         button.setTextColor(TermianStyle.TEXT);
-        button.setTypeface(style.text("", 14, TermianStyle.TEXT, 500).getTypeface());
-        style.action(button, TermianStyle.SURFACE);
+        button.setTypeface(style.medium);
+        button.setTextSize(13);
+        button.setLetterSpacing(0);
+        button.setStateListAnimator(null);
+        button.setElevation(0);
+        style.action(button, TermianStyle.INPUT);
         button.setPadding(dp(12), 0, dp(12), 0);
         return button;
     }
@@ -275,7 +279,7 @@ public final class MainActivity extends Activity {
         titleBar.setGravity(Gravity.CENTER_VERTICAL);
         titleBar.setPadding(dp(4),0,dp(4),0);
         titleBar.setBackgroundColor(TermianStyle.BAR);
-        root.addView(titleBar,new LinearLayout.LayoutParams(-1,dp(56)));
+        root.addView(titleBar,new LinearLayout.LayoutParams(-1,dp(50)));
         restoreButton=button(text("Restore SSH"),() -> {});
         restoreButton.setVisibility(View.GONE);
         root.addView(restoreButton,new LinearLayout.LayoutParams(-1,dp(44)));
@@ -284,16 +288,17 @@ public final class MainActivity extends Activity {
         settingsBack=style.iconAction("arrow_left",text("Back"),this::back);
         titleBar.addView(drawerButton,new LinearLayout.LayoutParams(dp(48),dp(48)));
         titleBar.addView(settingsBack);
-        pageTitle=style.text("",21,TermianStyle.TEXT,700);
+        pageTitle=style.text("",18,TermianStyle.TEXT,700);
         pageTitle.setSingleLine(true);
         pageTitle.setEllipsize(android.text.TextUtils.TruncateAt.END);
         titleBar.addView(pageTitle,new LinearLayout.LayoutParams(0,-2,1));
 
         tabStrip=new android.widget.HorizontalScrollView(this);
         tabStrip.setHorizontalScrollBarEnabled(false);
+        tabStrip.setFillViewport(true);
         tabButtons=new LinearLayout(this);
         tabButtons.setGravity(Gravity.CENTER_VERTICAL);
-        tabStrip.addView(tabButtons);
+        tabStrip.addView(tabButtons,new FrameLayout.LayoutParams(-2,-1));
         titleBar.addView(tabStrip,new LinearLayout.LayoutParams(0,-1,1));
         settingsButton=style.iconAction("gear",text("Settings"),TermianStyle.MUTED,48,22,() -> confirmDiscard(() -> {
             hostEditor=null;
@@ -309,12 +314,19 @@ public final class MainActivity extends Activity {
         hosts=column();
         console=column();
         console.setBackgroundColor(TermianStyle.BAR);
-        status=style.text("Select a host",12,TermianStyle.MUTED,400);
-        status.setPadding(dp(12),0,dp(6),0);
-        status.setMaxLines(2);
         terminalBar=new LinearLayout(this);
         terminalBar.setGravity(Gravity.CENTER_VERTICAL);
-        terminalBar.addView(status,new LinearLayout.LayoutParams(0,-2,1));
+        terminalBar.setPadding(dp(12),0,dp(4),0);
+        LinearLayout session=column();
+        sessionName=style.text("",14,TermianStyle.TEXT,800);
+        sessionName.setMaxLines(1);
+        sessionName.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        session.addView(sessionName);
+        status=style.text("",12,TermianStyle.MUTED,400);
+        status.setMaxLines(2);
+        status.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        session.addView(status);
+        terminalBar.addView(session,new LinearLayout.LayoutParams(0,-2,1));
         explorerButton=style.iconAction("sftp",text("SSH Explorer"),() -> files.openTerminal(tabId,explorerButton.getTag().toString()));
         explorerButton.setVisibility(View.GONE);
         terminalBar.addView(explorerButton);
@@ -329,6 +341,7 @@ public final class MainActivity extends Activity {
         findQuery=new EditText(this);
         findQuery.setSingleLine(true);
         findQuery.setTextSize(14);
+        findQuery.setTypeface(style.medium);
         findQuery.setTextColor(TermianStyle.TEXT);
         findQuery.setHint(text("Search terminal"));
         findQuery.setHintTextColor(MUTED);
@@ -371,6 +384,15 @@ public final class MainActivity extends Activity {
             {"Home","home"},{"End","end"},{"PgUp","pageup"},{"PgDn","pagedown"}})
             keys.addView(button(pair[0],() -> key(pair[1],null,false,false,false)),
                 new LinearLayout.LayoutParams(dp(pair[0].length()==1 ? 48 : 72),dp(48)));
+        for(int i=0;i<keys.getChildCount();i++) {
+            View key=keys.getChildAt(i);
+            if(key instanceof Button) {
+                LinearLayout.LayoutParams slot=(LinearLayout.LayoutParams)key.getLayoutParams();
+                slot.rightMargin=dp(4);
+                slot.height=dp(38);
+                key.setPadding(dp(4),0,dp(4),0);
+            }
+        }
         suggestionStrip=new android.widget.HorizontalScrollView(this);
         suggestions=new LinearLayout(this);
         suggestionStrip.addView(suggestions);
@@ -408,6 +430,7 @@ public final class MainActivity extends Activity {
 
     private void arrange() {
         body.removeAllViews();
+        if(page.equals("vault")) titleBar.setVisibility(hostEditor!=null && widthDp<900 ? View.GONE : View.VISIBLE);
         if (assistant!=null) {
             body.addView(assistant.view,new LinearLayout.LayoutParams(-1,-1));
             return;
@@ -416,11 +439,10 @@ public final class MainActivity extends Activity {
             ScrollView sidebar=new ScrollView(this);
             sidebar.setBackgroundColor(TermianStyle.SIDEBAR);
             LinearLayout items=column();
-            items.setPadding(dp(8),dp(8),dp(8),dp(8));
-            drawerEntry(items,"vaults",vaultName,false,this::switchVault,null);
-            vault.addSections(items,true);
+            items.setPadding(dp(3),dp(6),dp(3),dp(6));
+            vault.rail(items);
             sidebar.addView(items);
-            body.addView(sidebar,new LinearLayout.LayoutParams(dp(192),-1));
+            body.addView(sidebar,new LinearLayout.LayoutParams(dp(88),-1));
         }
         if (page.equals("settings")) {
             body.addView(settings.view(),new LinearLayout.LayoutParams(-1,-1));
@@ -569,6 +591,7 @@ public final class MainActivity extends Activity {
         if (page.equals("settings") && !value.equals("settings")) updates.detach();
         if (page.equals("sftp") && !value.equals("sftp")) files.closePreview();
         if (!value.equals("terminal")) ime().hideSoftInputFromWindow(root.getWindowToken(),0);
+        if(page.equals("vault")) titleBar.setVisibility(View.VISIBLE);
         page=value;
         redrawHosts();
         redrawNavigation();
@@ -604,6 +627,20 @@ public final class MainActivity extends Activity {
                 }
             }
         }
+        if(vaultChip!=null) {
+            titleBar.removeView(vaultChip);
+            vaultChip=null;
+        }
+        if(servers || wide && page.equals("vault")) {
+            LinearLayout chip=style.tool("vaults",vaultName.isEmpty()?text("Vault"):vaultName,
+                TermianStyle.INPUT,() -> confirmDiscard(this::switchVault));
+            chip.addView(style.icon("caret_down",TermianStyle.MUTED),new LinearLayout.LayoutParams(dp(12),dp(12)));
+            TextView label=(TextView)chip.getChildAt(1);
+            label.setPadding(dp(8),0,dp(10),0);
+            label.setMaxWidth(dp(Math.max(48,Math.min(160,widthDp-172))));
+            vaultChip=chip;
+            titleBar.addView(chip,wide ? titleBar.indexOfChild(assistantButton) : 2,new LinearLayout.LayoutParams(-2,dp(36)));
+        }
         pageTitle.setText(servers ? "" : title);
         settingsButton.setVisibility(page.equals("vault") ? View.VISIBLE : View.GONE);
         boolean showTabs=!inSettings && (wide || !servers && (tabs.length()>0 || page.equals("new")));
@@ -629,12 +666,17 @@ public final class MainActivity extends Activity {
     }
 
     private View addTab(String icon,int flag,String label,boolean selected,Runnable select) {
-        int background=page.equals("terminal") ? terminalTint(selected ? 36 : 16)
-            : selected ? TermianStyle.ACTIVE : TermianStyle.BAR;
-        View tab=style.tool(icon,label,background,select);
-        if(flag>=0) ((LinearLayout)tab).addView(style.flag(flag),new LinearLayout.LayoutParams(dp(16),dp(12)));
+        int background=selected ? TermianStyle.ACTIVE : page.equals("terminal") ? terminalTint(16) : TermianStyle.BAR;
+        LinearLayout tab=style.tool(icon,label,background,select);
+        if(flag>=0) {
+            LinearLayout.LayoutParams badge=new LinearLayout.LayoutParams(dp(16),dp(12));
+            badge.leftMargin=dp(6);
+            tab.addView(style.flag(flag),badge);
+        }
         tab.setSelected(selected);
-        tabButtons.addView(tab,new LinearLayout.LayoutParams(-2,dp(48)));
+        LinearLayout.LayoutParams slot=new LinearLayout.LayoutParams(-2,dp(36));
+        slot.rightMargin=dp(5);
+        tabButtons.addView(tab,slot);
         if(selected) tab.post(() -> {
             if(tab.getParent()==tabButtons) tab.requestRectangleOnScreen(new android.graphics.Rect(0,0,tab.getWidth(),tab.getHeight()),true);
         });
@@ -735,7 +777,7 @@ public final class MainActivity extends Activity {
         row.setGravity(Gravity.CENTER_VERTICAL);
         row.addView(style.section(icon,title,selected,() -> { closeDrawer(); action.run(); }),
             new LinearLayout.LayoutParams(0,-1,1));
-        if(close!=null) row.addView(style.iconAction("close","Close "+title,TermianStyle.MUTED,48,14,() -> {
+        if(close!=null) row.addView(style.iconAction("close",text("Close")+" "+title,TermianStyle.MUTED,48,14,() -> {
             closeDrawer();
             close.run();
         }));
@@ -946,6 +988,10 @@ public final class MainActivity extends Activity {
 
     void pingHost(JSONObject host) {
         if(pinging) return;
+        if(host.optBoolean("vpnRequired")) {
+            toast(text("This host requires a desktop VPN tunnel."));
+            return;
+        }
         String address=host.optString("address").trim();
         if(address.isEmpty()) return;
         allowNetwork(() -> {
@@ -1166,9 +1212,10 @@ public final class MainActivity extends Activity {
             JSONObject tab = tabs.optJSONObject(i);
             if (tabId.equals(tab.optString("id"))) {
                 ready = tab.optBoolean("ready");
+                sessionName.setText(tab.optString("label"));
                 explorerButton.setTag(tab.optString("label"));
                 explorerButton.setVisibility(tab.optBoolean("ssh") ? View.VISIBLE : View.GONE);
-                status.setText(tab.optString("status")+(broadcasting ? "  ·  Broadcast" : ""));
+                status.setText(tab.optString("status")+(broadcasting ? "  ·  "+text("Broadcast") : ""));
                 break;
             }
         }
@@ -1232,7 +1279,8 @@ public final class MainActivity extends Activity {
 
     private void setControl(boolean enabled) {
         control=enabled;
-        ctrlButton.setTextColor(enabled ? ACCENT : TermianStyle.TEXT);
+        style.action(ctrlButton,enabled ? TermianStyle.GREEN : TermianStyle.INPUT);
+        ctrlButton.setTextColor(enabled ? TermianStyle.ON_ACCENT : TermianStyle.TEXT);
         ctrlButton.setSelected(enabled);
     }
 
@@ -1351,7 +1399,7 @@ public final class MainActivity extends Activity {
             case "changed":
                 dismissQuestion();
                 question = new AlertDialog.Builder(this).setTitle(text("Ключ сервера изменился"))
-                    .setMessage(fingerprint(event) + "\nПодключение отклонено.")
+                    .setMessage(fingerprint(event) + "\n" + text("Подключение отклонено."))
                     .setPositiveButton("OK", null).show();
                 break;
             case "trust":
@@ -1391,26 +1439,41 @@ public final class MainActivity extends Activity {
     void toast(String message) { Toast.makeText(this, text(message), Toast.LENGTH_LONG).show(); }
 
     EditText field(LinearLayout form, String label, String initial, int type) {
-        form.addView(label(label, 14, MUTED));
+        form.addView(fieldLabel(label));
         EditText input = new EditText(this);
         input.setTextSize(14);
-        input.setTypeface(style.text("",14,TermianStyle.TEXT,400).getTypeface());
         input.setContentDescription(label);
         input.setSingleLine((type & InputType.TYPE_TEXT_FLAG_MULTI_LINE) == 0);
         input.setInputType(type);
+        input.setTypeface(style.medium);
         input.setText(initial);
         input.setSaveEnabled(false);
         input.setTextColor(TermianStyle.TEXT);
         input.setPadding(dp(14), dp(10), dp(14), dp(10));
-        input.setMinimumHeight(dp(48));
-        input.setBackground(style.shape(TermianStyle.INPUT,16));
+        input.setMinimumHeight(dp(44));
+        input.setBackground(style.shape(TermianStyle.INPUT,12));
+        input.setOnFocusChangeListener((v,focused) -> {
+            android.graphics.drawable.GradientDrawable bg=style.shape(TermianStyle.INPUT,12);
+            if(focused) bg.setStroke(dp(1),TermianStyle.GREEN);
+            v.setBackground(bg);
+        });
         form.addView(input, new LinearLayout.LayoutParams(-1, -2));
         return input;
+    }
+
+    TextView fieldLabel(String label) {
+        TextView title=style.text(label,12,TermianStyle.MUTED,500);
+        title.setPadding(dp(2),dp(10),dp(2),dp(6));
+        return title;
     }
 
     CheckBox check(LinearLayout form, String text) {
         CheckBox box = new CheckBox(this);
         box.setText(text);
+        box.setTextColor(TermianStyle.TEXT);
+        box.setTypeface(style.medium);
+        box.setTextSize(13);
+        box.setMinHeight(dp(44));
         form.addView(box);
         return box;
     }
@@ -1430,8 +1493,10 @@ public final class MainActivity extends Activity {
     private LinearLayout editorCard(LinearLayout form, String title) {
         LinearLayout card=column();
         card.setPadding(dp(12),dp(4),dp(12),dp(12));
-        card.setBackground(style.shape(TermianStyle.SURFACE,20));
-        card.addView(label(title,14,TermianStyle.TEXT));
+        card.setBackground(style.shape(TermianStyle.SURFACE,14));
+        TextView heading=style.text(title,15,TermianStyle.TEXT,800);
+        heading.setPadding(0,dp(8),0,dp(4));
+        card.addView(heading);
         LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(-1,-2);
         lp.bottomMargin=dp(12);
         form.addView(card,lp);
@@ -1466,8 +1531,14 @@ public final class MainActivity extends Activity {
         LinearLayout header=new LinearLayout(this);
         header.setGravity(Gravity.CENTER_VERTICAL);
         header.setBackgroundColor(TermianStyle.SIDEBAR);
+        android.widget.ImageView logo=style.icon(host==null ? "new_host" : style.hostIcon(host),0xffffffff);
+        logo.setPadding(dp(9),dp(9),dp(9),dp(9));
+        logo.setBackground(style.shape(host==null ? 0xff0c4a79 : style.tileColor(style.hostIcon(host)),13));
+        LinearLayout.LayoutParams logoSlot=new LinearLayout.LayoutParams(dp(40),dp(40));
+        logoSlot.leftMargin=dp(14);
+        header.addView(logo,logoSlot);
         LinearLayout title=column();
-        title.setPadding(dp(14),dp(8),0,dp(8));
+        title.setPadding(dp(10),dp(8),0,dp(8));
         title.addView(style.text(host==null ? text("New Host") : text("Host Details"),17,TermianStyle.TEXT,700));
         title.addView(style.text(vaultName,13,MUTED,400));
         header.addView(title,new LinearLayout.LayoutParams(0,-2,1));
@@ -1480,7 +1551,7 @@ public final class MainActivity extends Activity {
                         if(!result.has("error")) closeHostEditor();
                         updateHosts(result);
                     }).show()).show()));
-        header.addView(style.iconAction("collapse_right",text("Close host editor"),() -> confirmDiscard(this::closeHostEditor)));
+        header.addView(style.iconAction("close",text("Close host editor"),() -> confirmDiscard(this::closeHostEditor)));
         pane.addView(header,new LinearLayout.LayoutParams(-1,dp(64)));
 
         LinearLayout form=column();
@@ -1489,11 +1560,38 @@ public final class MainActivity extends Activity {
         String originalProtocol=host==null ? "SSH" : host.optString("protocol","SSH");
         String[] protocols={"SSH","RDP","VNC"};
         String[] ports={"22","3389","5900"};
-        android.widget.Spinner protocol=vault.spinner(addressCard,text("Type"),protocols);
         int originalType=Arrays.asList(protocols).indexOf(originalProtocol);
-        protocol.setSelection(originalType);
-        EditText address=field(addressCard,text("IP or Hostname"),host==null ? "" : host.optString("address"),
+        android.widget.RadioGroup protocol=new android.widget.RadioGroup(this);
+        protocol.setOrientation(LinearLayout.HORIZONTAL);
+        addressCard.addView(protocol);
+        for(int i=0;i<protocols.length;i++) {
+            android.widget.RadioButton item=new android.widget.RadioButton(this);
+            item.setId(View.generateViewId());
+            item.setButtonDrawable(null);
+            item.setGravity(Gravity.CENTER);
+            item.setPadding(0,0,0,0);
+            item.setText(protocols[i]);
+            item.setTextSize(13);
+            item.setTypeface(style.medium);
+            item.setTextColor(TermianStyle.TEXT);
+            item.setOnCheckedChangeListener((v,checked) -> style.action(v,checked ? TermianStyle.ACTIVE : TermianStyle.INPUT,12));
+            style.action(item,TermianStyle.INPUT,12);
+            android.widget.RadioGroup.LayoutParams lp=new android.widget.RadioGroup.LayoutParams(0,dp(44),1);
+            if(i>0) lp.leftMargin=dp(4);
+            protocol.addView(item,lp);
+        }
+        protocol.check(protocol.getChildAt(originalType).getId());
+        java.util.function.IntSupplier typeIndex=() -> protocol.indexOfChild(protocol.findViewById(protocol.getCheckedRadioButtonId()));
+        LinearLayout endpoint=new LinearLayout(this);
+        addressCard.addView(endpoint);
+        LinearLayout hostFields=column(),portFields=column();
+        endpoint.addView(hostFields,new LinearLayout.LayoutParams(0,-2,1));
+        LinearLayout.LayoutParams portSlot=new LinearLayout.LayoutParams(dp(86),-2);
+        portSlot.leftMargin=dp(8);
+        endpoint.addView(portFields,portSlot);
+        EditText address=field(hostFields,text("IP or Hostname"),host==null ? "" : host.optString("address"),
             InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI);
+        EditText port=field(portFields,text("Port"),host==null ? "22" : String.valueOf(host.optInt("port")),InputType.TYPE_CLASS_NUMBER);
         LinearLayout general=editorCard(form,text("General"));
         EditText name=field(general,text("Label"),host==null ? "" : host.optString("label"),InputType.TYPE_CLASS_TEXT);
         JSONObject data=call("vault");
@@ -1518,9 +1616,17 @@ public final class MainActivity extends Activity {
         JSONObject card=host==null ? new JSONObject() : host;
         EditText environment=field(metadata,text("Environment"),card.optString("environment"),InputType.TYPE_CLASS_TEXT);
         int decimal=InputType.TYPE_CLASS_NUMBER|InputType.TYPE_NUMBER_FLAG_DECIMAL;
-        EditText cpu=field(metadata,text("CPU"),card.optString("cpu"),decimal);
-        EditText ram=field(metadata,text("RAM (GiB)"),card.optString("ram"),decimal);
-        EditText disk=field(metadata,text("Disk (GiB)"),card.optString("disk"),decimal);
+        LinearLayout hardware=new LinearLayout(this);
+        metadata.addView(hardware);
+        LinearLayout[] specs={column(),column(),column()};
+        for(LinearLayout spec:specs) {
+            LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(0,-2,1);
+            if(spec!=specs[0]) lp.leftMargin=dp(6);
+            hardware.addView(spec,lp);
+        }
+        EditText cpu=field(specs[0],text("CPU"),card.optString("cpu"),decimal);
+        EditText ram=field(specs[1],text("RAM (GiB)"),card.optString("ram"),decimal);
+        EditText disk=field(specs[2],text("Disk (GiB)"),card.optString("disk"),decimal);
         EditText country=field(metadata,text("Country"),card.optString("country"),InputType.TYPE_CLASS_TEXT);
         CheckBox hideFlag=check(metadata,text("Hide flag"));
         hideFlag.setChecked(card.optBoolean("hideFlag"));
@@ -1540,7 +1646,6 @@ public final class MainActivity extends Activity {
             imageButton.setText(text("Choose image"));
         }));
         LinearLayout credentials=editorCard(form,text("Credentials"));
-        EditText port=field(credentials,text("Port"),host==null ? "22" : String.valueOf(host.optInt("port")),InputType.TYPE_CLASS_NUMBER);
         LinearLayout sshAccount=column(),rdpAccount=column(),vnc=column(),personal=column(),domainBox=column(),keyBox=column();
         credentials.addView(sshAccount);
         JSONArray hops=new JSONArray(), allHosts=data.optJSONArray("hosts");
@@ -1572,7 +1677,7 @@ public final class MainActivity extends Activity {
         String originalSize=host==null ? "" : fieldValue(host,"resolution");
         EditText resolution=field(rdpAccount,text("Resolution"),originalSize.equals("Auto") ? "" : originalSize,InputType.TYPE_CLASS_TEXT);
         resolution.setHint("1920x1080");
-        CheckBox auto=check(rdpAccount,"Auto");
+        CheckBox auto=check(rdpAccount,text("Auto"));
         auto.setChecked(originalSize.equals("Auto"));
         resolution.setEnabled(!auto.isChecked());
         auto.setOnCheckedChangeListener((b,on) -> resolution.setEnabled(!on));
@@ -1585,7 +1690,7 @@ public final class MainActivity extends Activity {
         EditText domain=field(domainBox,text("Domain"),host==null ? "" : fieldValue(host,"domain"),InputType.TYPE_CLASS_TEXT);
         String originalDomain=value(domain);
         EditText password=field(personal,text("Password"),"",PASSWORD);
-        CheckBox clear=host==null ? null : check(personal,"Remove saved password");
+        CheckBox clear=host==null ? null : check(personal,text("Remove saved password"));
         personal.addView(keyBox);
         android.widget.Spinner key=vault.pick(keyBox,text("SSH key"),data.optJSONArray("keys"),host==null ? "" : fieldValue(host,"keyId"));
         LinearLayout ssh=editorCard(form,"SSH");
@@ -1617,12 +1722,12 @@ public final class MainActivity extends Activity {
         LinearLayout appearance=editorCard(form,text("Terminal theme"));
         MobileThemes.Choice theme=themes().new Choice(originalTheme,call("terminalSettings").optString("theme"),nameValue -> true);
         appearance.addView(theme);
-        java.util.function.Supplier<String> selectedIdentity=() -> protocol.getSelectedItemPosition()==0 ? MobileVault.choice(identity)
-            : protocol.getSelectedItemPosition()==1 ? MobileVault.choice(rdpIdentity) : "";
+        java.util.function.Supplier<String> selectedIdentity=() -> typeIndex.getAsInt()==0 ? MobileVault.choice(identity)
+            : typeIndex.getAsInt()==1 ? MobileVault.choice(rdpIdentity) : "";
         java.util.function.Supplier<String> size=() -> auto.isChecked() ? "Auto" : value(resolution);
         int[] lastType={originalType};
         Runnable refreshProtocol=() -> {
-            int type=protocol.getSelectedItemPosition();
+            int type=typeIndex.getAsInt();
             if(lastType[0]!=type) {
                 if(value(port).equals(ports[lastType[0]])) port.setText(ports[type]);
                 password.getText().clear();
@@ -1641,7 +1746,7 @@ public final class MainActivity extends Activity {
             public void onItemSelected(android.widget.AdapterView<?> parent,View view,int position,long item) { refreshProtocol.run(); }
             public void onNothingSelected(android.widget.AdapterView<?> parent) {}
         };
-        protocol.setOnItemSelectedListener(change);
+        protocol.setOnCheckedChangeListener((g,checked) -> refreshProtocol.run());
         identity.setOnItemSelectedListener(change);
         rdpIdentity.setOnItemSelectedListener(change);
         refreshProtocol.run();
@@ -1650,7 +1755,7 @@ public final class MainActivity extends Activity {
         hostEdited=() -> hostImage!=null || !originalDetails.equals(details.get()) || !value(address).equals(originalAddress) || !value(name).equals(originalName) ||
             !value(port).equals(originalPort) || !value(tags).equals(originalTags) || !value(user).equals(originalUser) ||
             !MobileVault.choice(group).equals(originalGroup) || !selectedIdentity.get().equals(originalIdentity) ||
-            protocol.getSelectedItemPosition()!=originalType || security.getSelectedItemPosition()!=originalMode ||
+            typeIndex.getAsInt()!=originalType || security.getSelectedItemPosition()!=originalMode ||
             !value(domain).equals(originalDomain) || !size.get().equals(originalSize) ||
             !MobileVault.choice(key).equals(originalKey) || !theme.value().equals(originalTheme) || startupChanged.getAsBoolean() ||
             (destination!=null && !MobileVault.choice(destination).equals(sourceVault)) ||
@@ -1661,7 +1766,9 @@ public final class MainActivity extends Activity {
         footer.setGravity(Gravity.END|Gravity.CENTER_VERTICAL);
         footer.setPadding(dp(10),dp(4),dp(10),dp(4));
         footer.setBackgroundColor(TermianStyle.SIDEBAR);
-        footer.addView(button(text("Cancel"),() -> confirmDiscard(this::closeHostEditor)));
+        Button cancel=button(text("Cancel"),() -> confirmDiscard(this::closeHostEditor));
+        style.action(cancel,0);
+        footer.addView(cancel);
         footer.addView(style.tool("check",text("Save"),TermianStyle.GREEN,() -> {
             if(value(address).trim().isEmpty()) {address.setError(text("Enter a host address"));address.requestFocus();return;}
             String target=destination==null ? sourceVault : MobileVault.choice(destination);
@@ -1675,7 +1782,7 @@ public final class MainActivity extends Activity {
                     "icon",icon.getSelectedItemPosition()==initialIcon && hostImage==null ? null : icons[icon.getSelectedItemPosition()],
                     "image",hostImage,"tmux",tmux.isChecked(),"backspace",backspace.isChecked(),
                     "clearPassword",clear!=null && clear.isChecked(),"group",MobileVault.choice(group),
-                    "protocol",protocol.getSelectedItem().toString(),"domain",value(domain),"resolution",size.get(),
+                    "protocol",protocols[typeIndex.getAsInt()],"domain",value(domain),"resolution",size.get(),
                     "transport",modes[security.getSelectedItemPosition()],
                     "identity",selectedIdentity.get(),"key",MobileVault.choice(key),"tags",value(tags),
                     "theme",theme.value().equals(originalTheme) ? null : theme.value(),

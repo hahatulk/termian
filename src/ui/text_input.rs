@@ -1,13 +1,14 @@
 use termian_native::language::text as tr;
+use std::cell::Cell;
 use std::fmt::Debug;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::ops::Range;
 
 use crate::ui::appearance::rgb;
 use gpui::{
-    anchored, canvas, deferred, div, fill, point, prelude::*, px, rgba, size, App, Bounds,
-    ClipboardItem, ContentMask, Context, Div, EntityId, Global, Keystroke, Modifiers, MouseButton,
-    Pixels, Point, SharedString, Stateful, TextRun, Window,
+    anchored, canvas, deferred, div, fill, point, prelude::*, px, rgba, size, App, Bounds, ClipboardItem,
+    ContentMask, Context, Div, EntityId, Global, HighlightStyle, Keystroke, Modifiers, MouseButton,
+    MouseDownEvent, Pixels, Point, SharedString, Stateful, StyledText, TextRun, Window,
 };
 use termian_native::theme;
 
@@ -37,12 +38,24 @@ struct Inputs {
     id: Option<Id>,
     editor: Editor,
     menu: Option<(Id, Point<Pixels>)>,
+    pressed: Option<Id>,
+    hit: Option<Hit>,
+}
+
+struct Hit {
+    fingerprint: u64,
+    offset: usize,
+    scroll: Pixels,
+    wrap_start: bool,
 }
 
 impl Global for Inputs {}
 
 pub fn reset(cx: &mut App) {
-    if cx.try_global::<Inputs>().is_some_and(|state| state.id.is_some() || state.menu.is_some()) {
+    if cx
+        .try_global::<Inputs>()
+        .is_some_and(|state| state.id.is_some() || state.menu.is_some() || state.pressed.is_some())
+    {
         cx.set_global(Inputs::default());
     }
 }
@@ -52,6 +65,8 @@ struct Editor {
     fingerprint: u64,
     anchor: usize,
     cursor: usize,
+    scroll: Cell<Pixels>,
+    wrap_start: bool,
     undo: Vec<(String, usize, usize)>,
     redo: Vec<(String, usize, usize)>,
 }
@@ -78,6 +93,7 @@ impl Editor {
 
     fn move_to(&mut self, cursor: usize, extend: bool) {
         self.cursor = cursor;
+        self.wrap_start = false;
         if !extend {
             self.anchor = cursor;
         }
@@ -132,7 +148,7 @@ impl Editor {
         Self::remember(to, value, self.anchor, self.cursor);
         *value = text;
         self.anchor = anchor;
-        self.cursor = cursor;
+        self.move_to(cursor, true);
         true
     }
 }
@@ -367,7 +383,24 @@ pub fn edit<T: 'static>(
     if changed { Key::Edited } else { Key::Ignored }
 }
 
+fn hit_test(window: &mut Window, id: Id, locate: impl Fn(Point<Pixels>) -> Option<Hit> + 'static) {
+    window.on_mouse_event(move |event: &MouseDownEvent, phase, _, cx| {
+        if phase.capture()
+            && event.button == MouseButton::Left
+            && cx
+                .try_global::<Inputs>()
+                .is_some_and(|state| state.pressed.as_ref() == Some(&id))
+        {
+            if let Some(hit) = locate(event.position) {
+                cx.global_mut::<Inputs>().hit = Some(hit);
+            }
+        }
+    });
+}
+
 fn line(
+    id: Id,
+    hash: u64,
     value: &str,
     placeholder: &str,
     focused: bool,
@@ -376,6 +409,13 @@ fn line(
     cursor: usize,
 ) -> Div {
     let placeholder_shown = value.is_empty();
+    let offsets = secret.then(|| {
+        value
+            .char_indices()
+            .map(|(i, _)| i)
+            .chain([value.len()])
+            .collect::<Vec<_>>()
+    });
     let (text, selection, cursor) = if placeholder_shown {
         (placeholder.to_owned(), 0..0, 0)
     } else if secret {
@@ -420,7 +460,24 @@ fn line(
                     text.x_for_index(cursor)
                 };
                 let scroll = if focused {
-                    (cursor_x - (bounds.size.width - caret_width).max(px(0.))).max(px(0.))
+                    let width = (bounds.size.width - caret_width).max(px(0.));
+                    let minimum = (cursor_x - width).max(px(0.));
+                    let editor = cx
+                        .try_global::<Inputs>()
+                        .filter(|s| s.id.as_ref() == Some(&id) && s.editor.fingerprint == hash)
+                        .map(|s| &s.editor);
+                    if let Some(editor) = editor {
+                        let scroll = editor
+                            .scroll
+                            .get()
+                            .max(minimum)
+                            .min(cursor_x)
+                            .min((text.width - width).max(px(0.)));
+                        editor.scroll.set(scroll);
+                        scroll
+                    } else {
+                        minimum
+                    }
                 } else {
                     px(0.)
                 };
@@ -457,10 +514,56 @@ fn line(
                         ));
                     }
                 });
+                hit_test(window, id, move |at| {
+                    let hit = |offset| {
+                        Some(Hit {
+                            fingerprint: hash,
+                            offset,
+                            scroll,
+                            wrap_start: false,
+                        })
+                    };
+                    if placeholder_shown {
+                        return hit(0);
+                    }
+                    let x = at.x - origin.x;
+                    let mut index = text.closest_index_for_x(x);
+                    if index == text.len() {
+                        if let Some(last) = text.index_for_x(x) {
+                            if x - text.x_for_index(last) < text.width - x {
+                                index = last;
+                            }
+                        }
+                    }
+                    hit(match &offsets {
+                        Some(offsets) => offsets[index / '•'.len_utf8()],
+                        None => index,
+                    })
+                });
             },
         )
         .size_full(),
     )
+}
+
+fn multiline_index(layout: &gpui::TextLayout, at: Point<Pixels>) -> Option<usize> {
+    let line = layout.line_layout_for_index(0)?;
+    let height = layout.line_height();
+    let position = at - layout.bounds().origin;
+    let index = match line.closest_index_for_position(position, height) {
+        Ok(index) => index,
+        Err(edge) => return Some(edge),
+    };
+    if index == line.len() {
+        let last = line.index_for_position(position, height).ok()?;
+        let left = line.position_for_index(last, height)?;
+        let right = line.position_for_index(index, height)?;
+        let x = if left.y == right.y { left.x } else { px(0.) };
+        if position.x - x < right.x - position.x {
+            return Some(last);
+        }
+    }
+    Some(index)
 }
 
 pub fn text<T: 'static>(
@@ -472,18 +575,21 @@ pub fn text<T: 'static>(
     cx: &Context<T>,
 ) -> Div {
     let id = Id::new(key, cx);
-    let (range, cursor) = cx
+    let hash = fingerprint(value);
+    let (range, cursor, wrap_start) = cx
         .try_global::<Inputs>()
-        .filter(|state| {
-            focused
-                && state.id.as_ref() == Some(&id)
-                && state.editor.fingerprint == fingerprint(value)
-        })
-        .map_or((value.len()..value.len(), value.len()), |state| {
-            (state.editor.selection(), state.editor.cursor)
+        .filter(|state| focused && state.id.as_ref() == Some(&id) && state.editor.fingerprint == hash)
+        .map_or((value.len()..value.len(), value.len(), false), |state| {
+            (
+                state.editor.selection(),
+                state.editor.cursor,
+                state.editor.wrap_start,
+            )
         });
     if matches!(mode, Mode::Line | Mode::Secret) {
         return line(
+            id,
+            hash,
             value,
             placeholder,
             focused,
@@ -492,49 +598,82 @@ pub fn text<T: 'static>(
             cursor,
         );
     }
-    let show = |s: &str| s.to_owned();
-    let caret = || {
-        div()
-            .mx(px(1.))
-            .w(px(1.5))
-            .h(px(16.))
-            .flex_none()
-            .bg(rgb(theme::TEXT))
-    };
     let mut at = 0;
-    let mut column = div()
-        .min_w_0()
-        .flex()
-        .flex_col()
-        .text_color(rgb(theme::TEXT));
+    let mut column = div().min_w_0().flex().flex_col().text_color(rgb(theme::TEXT));
+    let len = value.len();
     for line in value.split('\n') {
-        let end = at + line.len();
-        let mut row = div().flex_none().min_h(px(16.)).flex().items_center().flex_wrap();
-        if value.is_empty() {
-            row = row.relative().text_color(rgb(theme::TEXT_MUTED))
-                .when(focused, |d| d.child(caret().absolute().left(px(-3.))))
-                .child(placeholder.to_owned());
-        } else if focused && range.is_empty() && (at..=end).contains(&cursor) {
-            row = row
-                .child(show(&value[at..cursor]))
-                .child(caret())
-                .child(show(&value[cursor..end]));
-        } else if focused && !range.is_empty() && range.start <= end && range.end > at {
-            let start = range.start.clamp(at, end);
-            let stop = range.end.clamp(at, end);
-            let selected = if stop == end && range.end > end {
-                format!("{} ", show(&value[start..stop]))
-            } else {
-                show(&value[start..stop])
-            };
-            row = row
-                .child(show(&value[at..start]))
-                .child(div().bg(rgba(0x5372e866)).child(selected))
-                .child(show(&value[stop..end]));
+        let start = at;
+        let end = start + line.len();
+        let show_newline = focused && range.start <= end && range.end > end;
+        let shown = if value.is_empty() && !placeholder.is_empty() {
+            placeholder.to_owned()
+        } else if line.is_empty() || show_newline {
+            format!("{line} ")
         } else {
-            row = row.child(show(line));
-        }
-        column = column.child(row);
+            line.to_owned()
+        };
+        let selection = range.start.clamp(start, end) - start
+            ..range.end.clamp(start, end) - start + usize::from(show_newline);
+        let highlight = HighlightStyle {
+            background_color: Some(rgba(0x5372e866).into()),
+            ..Default::default()
+        };
+        let text = StyledText::new(shown)
+            .with_highlights((focused && !selection.is_empty()).then_some((selection, highlight)));
+        let layout = text.layout().clone();
+        let caret = focused && range.is_empty() && (start..=end).contains(&cursor);
+        let row_id = id.clone();
+        let paint = canvas(
+            |_, _, _| (),
+            move |bounds, _, window, _| {
+                if caret {
+                    if let Some(mut position) = layout.position_for_index(cursor - start) {
+                        if wrap_start
+                            && layout
+                                .position_for_index(cursor - start + 1)
+                                .is_some_and(|next| next.y > position.y)
+                        {
+                            position = point(layout.bounds().left(), position.y + layout.line_height());
+                        }
+                        window.paint_quad(fill(
+                            Bounds::new(position, size(px(1.5), layout.line_height())),
+                            rgb(theme::TEXT),
+                        ));
+                    }
+                }
+                hit_test(window, row_id, move |at| {
+                    let hit = |offset, wrap_start| Hit {
+                        fingerprint: hash,
+                        offset,
+                        scroll: px(0.),
+                        wrap_start,
+                    };
+                    if at.y < bounds.top() {
+                        return (start == 0).then(|| hit(0, false));
+                    }
+                    if at.y >= bounds.bottom() {
+                        return (end == len).then(|| hit(len, false));
+                    }
+                    let index = multiline_index(&layout, at)?.min(end - start);
+                    let wrap_start = layout
+                        .position_for_index(index)
+                        .is_some_and(|p| at.y >= p.y + layout.line_height());
+                    Some(hit(start + index, wrap_start))
+                });
+            },
+        )
+        .absolute()
+        .inset_0();
+        column = column.child(
+            div()
+                .relative()
+                .flex_none()
+                .min_h(px(16.))
+                .min_w_0()
+                .when(value.is_empty(), |d| d.text_color(rgb(theme::TEXT_MUTED)))
+                .child(text)
+                .child(paint),
+        );
         at = end + 1;
     }
     column
@@ -572,11 +711,37 @@ pub fn field<T: 'static>(
     let activate = std::rc::Rc::new(activate);
     let left = activate.clone();
     let click_id = id.clone();
+    let press_id = id.clone();
     let mut field = target
         .cursor_text()
-        .on_click(cx.listener(move |view, _, window, cx| {
+        .capture_any_mouse_down(move |event, _, cx| {
+            if event.button == MouseButton::Left {
+                let state = cx.default_global::<Inputs>();
+                state.pressed = Some(press_id.clone());
+                state.hit = None;
+            }
+        })
+        .on_click(cx.listener(move |view, event: &gpui::ClickEvent, window, cx| {
             let state = cx.default_global::<Inputs>();
-            if state.id.as_ref() != Some(&click_id) {
+            let hit = state
+                .hit
+                .take()
+                .filter(|_| event.mouse_position().is_some() && state.pressed.as_ref() == Some(&click_id));
+            state.pressed = None;
+            if let Some(hit) = hit {
+                let same =
+                    state.id.as_ref() == Some(&click_id) && state.editor.fingerprint == hit.fingerprint;
+                if !same {
+                    state.id = Some(click_id.clone());
+                    state.editor = Editor {
+                        fingerprint: hit.fingerprint,
+                        ..Editor::default()
+                    };
+                }
+                state.editor.scroll.set(hit.scroll);
+                state.editor.move_to(hit.offset, same && event.modifiers().shift);
+                state.editor.wrap_start = hit.wrap_start;
+            } else if state.id.as_ref() != Some(&click_id) {
                 state.id = None;
                 state.editor = Editor::default();
             }

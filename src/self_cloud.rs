@@ -122,6 +122,7 @@ fn collection_label(kind: &str, n: usize) -> &'static str {
         "proxies" => ["Прокси", "Прокси", "Прокси"],
         "workspaceTemplates" => ["Шаблон рабочей области", "Шаблона рабочей области", "Шаблонов рабочей области"],
         "settings" => ["Настройки", "Настройки", "Настройки"],
+        "vpn" => return tr(if n == 1 { "VPN tunnel" } else { "VPN tunnels" }),
         _ => ["Запись", "Записи", "Записей"],
     };
     if language::current() == Language::Russian {
@@ -288,8 +289,12 @@ pub struct UploadPreview {
 
 /// Compares this device with the cloud without changing either side.
 pub fn checked_preview(vault: &Vault) -> Result<(Preview, Option<UploadPreview>), String> {
-    let Some(config) = vault.cloud.clone().filter(|c| c.validate().is_ok()) else { return Ok((Preview::Unconfigured, None)) };
-    let client = config.validate()?;
+    checked_preview_for(vault, cloud::SyncSource::Manual)
+}
+
+pub(crate) fn checked_preview_for(vault: &Vault, source: cloud::SyncSource) -> Result<(Preview, Option<UploadPreview>), String> {
+    let Some(config) = vault.cloud.as_ref() else { return Ok((Preview::Unconfigured, None)) };
+    let Ok(client) = config.client_for(source) else { return Ok((Preview::Unconfigured, None)) };
     let (remote, can_create) = client.fetch_for_sync().map_err(|e| config.redact(&e))?;
     if remote.is_none() && !can_create && !config.workspace.is_nil() {
         return Err(crate::language::text("Update the sync server to use more than one Vault.").into());
@@ -321,6 +326,10 @@ pub fn checked_preview(vault: &Vault) -> Result<(Preview, Option<UploadPreview>)
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct ConfigChanges {
     pub url: String,
+    #[cfg(not(target_os = "android"))]
+    pub vpn: Option<uuid::Uuid>,
+    #[cfg(not(target_os = "android"))]
+    pub routes: cloud::SyncRoutes,
     pub token: String,
     pub passphrase: String,
     /// Empty turns Basic auth off.
@@ -342,6 +351,10 @@ pub fn candidate_config(vault: &Vault, changes: ConfigChanges) -> Result<cloud::
     let same_server = cloud::same_snapshot_endpoint(&url, &saved.url);
     let config = cloud::CloudConfig {
         url: if same_server { saved.url } else { url },
+        #[cfg(not(target_os = "android"))]
+        vpn: changes.vpn,
+        #[cfg(not(target_os = "android"))]
+        routes: Some(changes.routes),
         token: keep(changes.token, if same_server { saved.token } else { String::new() }),
         passphrase: keep(changes.passphrase, if same_server { saved.passphrase } else { String::new() }),
         basic_password: if basic_user.is_empty() {
@@ -354,6 +367,10 @@ pub fn candidate_config(vault: &Vault, changes: ConfigChanges) -> Result<cloud::
         disabled: saved.disabled,
         workspace: saved.workspace,
     };
+    #[cfg(not(target_os = "android"))]
+    if config.vpn.is_none() && changes.routes != cloud::SyncRoutes::default() {
+        return Err(tr("Select a VPN tunnel on this device.").into());
+    }
     config.validate()?;
     Ok(config)
 }
@@ -384,11 +401,16 @@ fn configured(vault: &Vault) -> Result<(cloud::CloudConfig, cloud::Cloud), Strin
 }
 
 pub fn prepare_logs(vault: &mut Vault, logs_dir: &Path, active: &std::collections::HashSet<u64>) -> Option<String> {
+    let (_, client) = configured(vault).ok()?;
+    prepare_logs_with(vault, logs_dir, active, &client)
+}
+
+pub(crate) fn prepare_logs_with(vault: &mut Vault, logs_dir: &Path, active: &std::collections::HashSet<u64>, client: &cloud::Cloud) -> Option<String> {
     if vault.secrets_missing {
         return None;
     }
-    let (config, client) = configured(vault).ok()?;
-    match crate::log_backup::backup(&client, logs_dir, &vault.history) {
+    let config = vault.cloud.as_ref()?;
+    match crate::log_backup::backup(client, logs_dir, &vault.history) {
         Ok(outcome) => {
             crate::log_backup::prepare_catalog(vault, &outcome.ready, active);
             if outcome.pending_snapshot {
@@ -407,7 +429,12 @@ pub fn prepare_logs(vault: &mut Vault, logs_dir: &Path, active: &std::collection
 
 /// Sync: merge, retrying twice when another device uploaded meanwhile.
 pub fn sync(vault: &mut Vault, backups: &CloudBackups) -> Result<String, String> {
-    let (config, client) = configured(vault)?;
+    let (_, client) = configured(vault)?;
+    sync_with(vault, backups, &client)
+}
+
+pub(crate) fn sync_with(vault: &mut Vault, backups: &CloudBackups, client: &cloud::Cloud) -> Result<String, String> {
+    let config = vault.cloud.clone().ok_or(NOT_CONFIGURED)?;
     if vault.secrets_missing {
         return Err(SECRETS_MISSING.into());
     }
@@ -417,7 +444,7 @@ pub fn sync(vault: &mut Vault, backups: &CloudBackups) -> Result<String, String>
         let saved = vault.sync_state.clone();
         let result = {
             let mut device = VaultDevice { vault: &mut *vault, now: now(), backup: Box::new(|vault| backups.save(vault)) };
-            sync::sync_once(saved, &server, &mut device, &client, &now())
+            sync::sync_once(saved, &server, &mut device, client, &now())
         };
         match result {
             Ok(outcome) => {
@@ -863,6 +890,7 @@ mod tests {
             passphrase: "long enough passphrase".into(),
             basic_user: "proxy".into(),
             basic_password: "test password".into(),
+            ..Default::default()
         };
         save_config(&mut vault, changes.clone()).unwrap();
         let same = ConfigChanges { url: changes.url.clone(), basic_user: changes.basic_user.clone(), ..ConfigChanges::default() };

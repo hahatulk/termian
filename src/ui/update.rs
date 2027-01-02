@@ -179,7 +179,7 @@ impl Shell {
         }
         let (title, text, action) = if installed {
             (termian_native::ui_format!("Termian {version} is ready", "Termian {version} установлен", version = version), self.update.restart_error.clone()
-                .unwrap_or_else(|| "Новая версия запустится после перезапуска. Открытые SSH-сессии при перезапуске закроются.".into()), tr("Перезапустить"))
+                .unwrap_or_else(|| tr("Новая версия запустится после перезапуска. Открытые SSH-сессии при перезапуске закроются.").into()), tr("Перезапустить"))
         } else {
             (termian_native::ui_format!("Termian {version} is available", "Доступен Termian {version}", version = version), tr("Скачать обновление можно в Settings → Version.").into(), tr("Скачать"))
         };

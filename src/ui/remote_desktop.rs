@@ -8,9 +8,10 @@ use std::io::{self, BufRead, BufReader, Write};
 use std::process::{ChildStdin, Command, Stdio};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
-use termian_native::profile::{DesktopEvent, DesktopRequest, Protocol};
+use termian_native::profile::{ConnectionLog, ConnectionStep, DesktopEvent, DesktopRequest, Protocol, WindowInput};
 use termian_native::rdp_trust::RdpTrust;
-use termian_native::vault::HostId;
+use termian_native::vault::{Host, HostId};
+use termian_native::vpn::{self, Lease};
 
 #[derive(Default)]
 pub(super) struct Windows {
@@ -25,7 +26,15 @@ struct Desktop {
     sessions: BTreeMap<u64, Reply>,
 }
 
+#[derive(Clone)]
+enum Destination {
+    Tab(TabId),
+    Window(std::sync::Weak<Mutex<Desktop>>, u64),
+}
+
 struct Reply {
+    _waiting: Option<gpui::Task<()>>,
+    vpn: Option<Lease>,
     trust: Option<RdpTrust>,
     sender: oneshot::Sender<String>,
     errors: Vec<String>,
@@ -33,6 +42,9 @@ struct Reply {
 
 impl Reply {
     fn finish(mut self, error: Option<String>) {
+        if error.is_some() {
+            self.errors.extend(self.vpn.as_ref().and_then(Lease::desktop_status));
+        }
         self.errors.extend(error);
         if !self.errors.is_empty() {
             let _ = self.sender.send(self.errors.join("\n"));
@@ -61,6 +73,13 @@ impl Desktop {
                 }
             }
         }
+    }
+
+    fn update(&mut self, event: WindowInput) -> io::Result<()> {
+        let input = self.input.as_mut().ok_or(io::ErrorKind::BrokenPipe)?;
+        let mut line = zeroize::Zeroizing::new(serde_json::to_vec(&event)?);
+        line.push(b'\n');
+        input.write_all(&line)
     }
 
     fn send(&mut self, id: u64, message: &[u8], reply: Reply) -> io::Result<()> {
@@ -136,28 +155,35 @@ impl Windows {
         serde_json::from_slice::<Result<_, String>>(&output.stdout)?.map_err(io::Error::other)
     }
 
-    fn open(cx: &mut App, request: DesktopRequest, trust: Option<RdpTrust>) -> io::Result<oneshot::Receiver<String>> {
+    fn open(cx: &mut App, request: &DesktopRequest, trust: Option<RdpTrust>, isolated: bool) -> io::Result<(oneshot::Receiver<String>, Option<Destination>)> {
         let windows = cx.default_global::<Self>();
         windows.desktops.retain(|d| d.lock().unwrap().input.is_some());
         windows.next_id += 1;
         let id = windows.next_id;
-        let rdp = request.profile.protocol == Protocol::Rdp;
-        let mut message = zeroize::Zeroizing::new(serde_json::to_vec(&(id, &request))?);
+        let rdp = !isolated && request.profile.protocol == Protocol::Rdp;
+        let mut message = zeroize::Zeroizing::new(if isolated {
+            serde_json::to_vec(&(request.language, request.profile.protocol))?
+        } else {
+            serde_json::to_vec(&(id, request))?
+        });
         message.push(b'\n');
         let (sender, result) = oneshot::channel();
-        let reply = Reply { trust, sender, errors: Vec::new() };
+        let reply = Reply { _waiting: None, vpn: None, trust, sender, errors: Vec::new() };
         if rdp {
             for desktop in &windows.desktops {
                 let mut desktop = desktop.lock().unwrap();
                 if desktop.rdp && desktop.input.is_some() {
                     desktop.send(id, &message, reply)?;
-                    return Ok(result);
+                    return Ok((result, None));
                 }
             }
         }
 
         let (mut command, folder) = Self::command()?;
-        let mut child = command.stdout(Stdio::piped()).arg("--host-stdin").stdin(Stdio::piped()).spawn()?;
+        if isolated {
+            command.env_remove("no_proxy").env_remove("NO_PROXY");
+        }
+        let mut child = command.stdout(Stdio::piped()).arg(if isolated { "--vpn-host-stdin" } else { "--host-stdin" }).stdin(Stdio::piped()).spawn()?;
         let desktop = Arc::new(Mutex::new(Desktop {
             rdp,
             input: child.stdin.take(),
@@ -187,16 +213,22 @@ impl Windows {
             drop(folder);
         });
         desktop.lock().unwrap().send(id, &message, reply)?;
+        let pending = isolated.then(|| Destination::Window(Arc::downgrade(&desktop), id));
         windows.desktops.push(desktop);
-        Ok(result)
+        Ok((result, pending))
     }
 }
 
 impl crate::Shell {
-    pub(crate) fn open_external_desktop(&mut self, id: HostId, window: &mut Window, cx: &mut gpui::Context<Self>) {
-        let Some(host) = self.vault.host(id) else { return };
+    pub(crate) fn open_external_desktop(&mut self, id: HostId, window: &mut Window, cx: &mut Context<Self>) {
+        self.choose_route(&[id], window, cx, move |sh, route, w, cx| sh.external_via(id, route, w, cx));
+    }
+
+    fn external_via(&mut self, id: HostId, route: super::vpn::Route, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(host) = self.vault.host(id).cloned() else { return };
+        let tunnel = route.tunnel(&host);
         let settings = self.host_editor.as_ref().filter(|e| e.host.id == id).map(|e| &e.desktop);
-        let request = settings.unwrap_or(&SessionSettings::for_host(host)).request(host, &self.vault);
+        let request = settings.unwrap_or(&SessionSettings::for_host(&host)).request(&host, &self.vault);
         let vault = self.vaults.selected();
         let result = request.and_then(|mut request| {
             let p = &request.profile;
@@ -207,13 +239,17 @@ impl crate::Shell {
             } else {
                 None
             };
-            Windows::open(cx, request, trust).map_err(|error| {
+            let (reply, destination) = Windows::open(cx, &request, trust, tunnel.is_some()).map_err(|error| {
                 if error.kind() == io::ErrorKind::NotFound {
                     termian_native::language::text("Remote Desktop is not installed beside Termian.").to_owned()
                 } else {
                     error.to_string()
                 }
-            })
+            })?;
+            if let (Some(tunnel), Some(destination)) = (tunnel, destination) {
+                self.wait_desktop_vpn(id, tunnel, request, destination, cx);
+            }
+            Ok(reply)
         });
         if result.is_ok() {
             if let Some(editor) = self.host_editor.as_mut().filter(|e| e.host.id == id) {
@@ -272,9 +308,11 @@ enum Menu {
 
 pub(crate) struct DesktopTab {
     pub(super) host: HostId,
-    input: ChildStdin,
+    input: Option<ChildStdin>,
+    connection_log: ConnectionLog,
+    connection_scroll: gpui::ScrollHandle,
+    _waiting: Option<gpui::Task<()>>,
     pub(crate) focus: gpui::FocusHandle,
-    status: String,
     frame: Option<(usize, usize, Arc<gpui::RenderImage>)>,
     certificate: Option<[u8; 32]>,
     trust: Option<RdpTrust>,
@@ -352,9 +390,24 @@ impl DesktopTab {
         self.host == id && !self.ended && self.frame.is_some()
     }
 
+    fn progress(&mut self, step: ConnectionStep) {
+        self.connection_log.push(step);
+        self.connection_scroll.scroll_to_bottom();
+    }
+
+    fn finish(&mut self, message: &str) {
+        self.ended = true;
+        self.connection_log.finish(message);
+        self.connection_scroll.scroll_to_bottom();
+        self.frame = None;
+        self.certificate = None;
+    }
+
     fn send(&mut self, event: TabInput) {
-        if let Ok(line) = serde_json::to_string(&event) {
-            let _ = writeln!(self.input, "{line}");
+        if let Some(input) = &mut self.input {
+            if let Ok(line) = serde_json::to_string(&event) {
+                let _ = writeln!(input, "{line}");
+            }
         }
     }
 
@@ -457,17 +510,79 @@ impl crate::Shell {
                 .get(&self.tabs.active().id)
                 .is_some_and(|d| d.frame.is_some())
     }
-    pub(crate) fn open_desktop_host(&mut self, id: HostId, w: &mut Window, cx: &mut Context<Self>) {
-        if let Some(host) = self.vault.host(id).cloned() {
-            self.open_desktop_tab(host, w, cx)
+    fn wait_desktop_vpn(&mut self, id: HostId, tunnel: uuid::Uuid, mut request: DesktopRequest, destination: Destination, cx: &mut Context<Self>) {
+        let saved = self.vault.host(id).cloned();
+        let vault = self.vaults.selected();
+        let owner = destination.clone();
+        let task = cx.spawn(async move |this, cx| {
+            let result = vpn::acquire_logged(tunnel, |step| {
+                let _ = this.update(cx, |sh, cx| match &destination {
+                    Destination::Tab(tab) => {
+                        if let Some(d) = sh.desktops.get_mut(tab) {
+                            d.progress(step);
+                            cx.notify();
+                        }
+                    }
+                    Destination::Window(weak, _) => {
+                        if let Some(window) = weak.upgrade() {
+                            let _ = window.lock().unwrap().update(WindowInput::Log(step));
+                        }
+                    }
+                });
+            }).await;
+            let _ = this.update(cx, |sh, cx| {
+                let result = result.and_then(|mut lease| {
+                    if sh.main_window.is_none() || sh.privacy_locked() || sh.vaults.selected() != vault || sh.vault.host(id) != saved.as_ref() {
+                        return Err(tr("Disconnected").to_owned());
+                    }
+                    lease.desktop(&mut request.profile).map_err(|e| e.to_string())?;
+                    Ok(lease)
+                });
+                match destination {
+                    Destination::Tab(tab) => match result {
+                        Ok(lease) => sh.start_desktop_tab(tab, request, Some(lease), cx),
+                        Err(error) => {
+                            if let Some(d) = sh.desktops.get_mut(&tab) {
+                                d.finish(&error);
+                                cx.notify();
+                            }
+                        }
+                    },
+                    Destination::Window(weak, id) => {
+                        let Some(desktop) = weak.upgrade() else { return };
+                        let mut desktop = desktop.lock().unwrap();
+                        let Some(reply) = desktop.sessions.get_mut(&id) else { return };
+                        let event = match result {
+                            Ok(lease) => {
+                                reply.vpn = Some(lease);
+                                WindowInput::Connect(id, Box::new(request))
+                            }
+                            Err(error) => WindowInput::Failed(error),
+                        };
+                        if desktop.update(event).is_err() {
+                            desktop.input = None;
+                        }
+                    }
+                }
+            });
+        });
+        match owner {
+            Destination::Tab(tab) => {
+                if let Some(d) = self.desktops.get_mut(&tab) {
+                    d._waiting = Some(task);
+                }
+            }
+            Destination::Window(weak, id) => {
+                if let Some(window) = weak.upgrade() {
+                    if let Some(reply) = window.lock().unwrap().sessions.get_mut(&id) {
+                        reply._waiting = Some(task);
+                    }
+                }
+            }
         }
     }
-    pub(super) fn open_desktop_tab(
-        &mut self,
-        host: termian_native::vault::Host,
-        w: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+
+    pub(crate) fn open_desktop_tab(&mut self, host: Host, w: &mut Window, cx: &mut Context<Self>) {
         let id = host.id;
         let result = (|| -> anyhow::Result<_> {
             let settings = self
@@ -494,19 +609,9 @@ impl crate::Shell {
             if let Some(size) = size {
                 (p.width, p.height) = size;
             }
-            let (mut cmd, folder) = Windows::command()?;
-            let mut child = cmd
-                .arg("--tab-stdin")
-                .stdin(Stdio::piped())
-                .stdout(Stdio::piped())
-                .spawn()?;
-            let mut input = child.stdin.take().unwrap();
-            let mut line = zeroize::Zeroizing::new(serde_json::to_vec(&(id, request))?);
-            line.push(b'\n');
-            input.write_all(&line)?;
-            Ok((child, folder, input, trust, rdp, size))
+            Ok((request, trust, rdp, size))
         })();
-        let (mut child, folder, input, trust, rdp, size) = match result {
+        let (request, trust, rdp, size) = match result {
             Ok(parts) => parts,
             Err(e) => {
                 if let Some(editor) = &mut self.host_editor {
@@ -518,7 +623,6 @@ impl crate::Shell {
                 return;
             }
         };
-        let mut reader = BufReader::new(child.stdout.take().unwrap());
         let tab = self.tabs.open(TabKind::Desktop(format!(
             "{} · {}",
             host.display_label(),
@@ -536,9 +640,11 @@ impl crate::Shell {
             DesktopTab {
                 host: id,
                 focus,
-                input,
+                input: None,
+                connection_log: ConnectionLog::new(host.settings.vpn.is_some()),
+                connection_scroll: gpui::ScrollHandle::new(),
+                _waiting: None,
                 trust,
-                status: tr("Connecting…").into(),
                 frame: None,
                 certificate: None,
                 ended: false,
@@ -556,6 +662,43 @@ impl crate::Shell {
             },
         );
         self.host_editor = None;
+        if let Some(tunnel) = host.settings.vpn {
+            self.wait_desktop_vpn(id, tunnel, request, Destination::Tab(tab), cx);
+            cx.notify();
+        } else {
+            self.start_desktop_tab(tab, request, None, cx);
+        }
+    }
+
+    fn start_desktop_tab(&mut self, tab: TabId, request: DesktopRequest, vpn: Option<Lease>, cx: &mut Context<Self>) {
+        let Some(d) = self.desktops.get_mut(&tab) else { return };
+        d.connection_log.status = tr("Connecting…").into();
+        let result = (|| -> io::Result<_> {
+            let (mut cmd, folder) = Windows::command()?;
+            if vpn.is_some() {
+                cmd.env_remove("no_proxy").env_remove("NO_PROXY");
+            }
+            let mut child = cmd
+                .arg(if vpn.is_some() { "--vpn-tab-stdin" } else { "--tab-stdin" })
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .spawn()?;
+            let mut input = child.stdin.take().unwrap();
+            let mut line = zeroize::Zeroizing::new(serde_json::to_vec(&(d.host, request))?);
+            line.push(b'\n');
+            input.write_all(&line)?;
+            d.input = Some(input);
+            Ok((child, folder))
+        })();
+        let (mut child, folder) = match result {
+            Ok(parts) => parts,
+            Err(error) => {
+                d.finish(&error.to_string());
+                cx.notify();
+                return;
+            }
+        };
+        let mut reader = BufReader::new(child.stdout.take().unwrap());
         let (mut tx, mut rx) = futures::channel::mpsc::channel(1);
         std::thread::spawn(move || {
             use futures::SinkExt;
@@ -565,7 +708,7 @@ impl crate::Shell {
                 if !matches!(reader.read_line(&mut line),Ok(n) if n>0) {
                     break;
                 }
-                let Ok(event) = serde_json::from_str::<TabOutput>(&line) else {
+                let Ok(mut event) = serde_json::from_str::<TabOutput>(&line) else {
                     break;
                 };
                 let mut data = Vec::new();
@@ -576,6 +719,14 @@ impl crate::Shell {
                     data.resize(w * h * 4, 0);
                     if reader.read_exact(&mut data).is_err() {
                         break;
+                    }
+                }
+                if let TabOutput::Closed(message) = &mut event {
+                    if message != "Disconnected" && message != tr("Disconnected") {
+                        if let Some(status) = vpn.as_ref().and_then(Lease::desktop_status) {
+                            message.push('\n');
+                            message.push_str(&status);
+                        }
                     }
                 }
                 let done = matches!(event, TabOutput::Closed(_));
@@ -596,17 +747,12 @@ impl crate::Shell {
                             return false;
                         };
                         match event {
-                            TabOutput::Status(s) => d.status = s,
+                            TabOutput::Progress(step) => d.progress(step),
                             TabOutput::Controls(controls) => d.controls = controls,
                             TabOutput::Usb(devices) => d.usb = Some(devices),
                             TabOutput::Keyboard(keys) => d.keys = keys,
                             TabOutput::Certificate(pin) => d.certificate = Some(pin),
-                            TabOutput::Closed(s) => {
-                                d.ended = true;
-                                d.status = s;
-                                d.frame = None;
-                                d.certificate = None;
-                            }
+                            TabOutput::Closed(s) => d.finish(&s),
                             TabOutput::Image(w, h) => {
                                 if let Some(img) = image::RgbaImage::from_raw(w as u32, h as u32, data) {
                                     d.frame =
@@ -626,10 +772,7 @@ impl crate::Shell {
             let _ = this.update(cx, |sh, cx| {
                 if let Some(d) = sh.desktops.get_mut(&tab) {
                     if !d.ended {
-                        d.ended = true;
-                        d.status = tr("Remote desktop connection closed").into();
-                        d.frame = None;
-                        d.certificate = None;
+                        d.finish(tr("Remote desktop connection closed"));
                         cx.notify()
                     }
                 }
@@ -668,6 +811,15 @@ impl crate::Shell {
                         cx.stop_propagation();
                     }
                 }));
+            let status = if d.certificate.is_some() { tr("RDP certificate") } else { &d.connection_log.status };
+            let root = root
+                .child(div().flex_none().text_lg().when(d.ended, |s| s.text_color(rgb(theme::ERROR))).child(status.to_owned()))
+                .child(
+                    div().id("desktop-connection-log").w_full().max_w(px(680.)).min_h_0().max_h(px(320.))
+                        .overflow_y_scroll().track_scroll(&d.connection_scroll).p_4().rounded(px(14.)).bg(rgb(theme::SURFACE))
+                        .flex().flex_col().gap_1().text_sm().text_color(rgb(theme::TEXT_MUTED))
+                        .children(d.connection_log.lines.iter().map(|line| div().flex_none().child(line.clone()))),
+                );
             if let Some(pin) = d.certificate {
                 return root
                     .child(tr("Verify the RDP certificate fingerprint before connecting."))
@@ -685,7 +837,8 @@ impl crate::Shell {
                                         if save {
                                             if let Some(t) = &d.trust {
                                                 if let Err(e) = t.remember(pin) {
-                                                    d.status = e;
+                                                    d.connection_log.lines.push(e);
+                                                    d.connection_scroll.scroll_to_bottom();
                                                     cx.notify();
                                                     return;
                                                 }
@@ -700,10 +853,9 @@ impl crate::Shell {
                             ))
                         }),
                     )
-                    .child(d.status.clone())
                     .into_any_element();
             }
-            return root.child(d.status.clone()).into_any_element();
+            return root.into_any_element();
         }
         let (width, height, img) = d.frame.as_ref().unwrap();
         let image_size = img.size(0);

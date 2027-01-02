@@ -1,19 +1,19 @@
 <resources>
     <style name="Termian" parent="android:style/Theme.Material.NoActionBar">
-        <item name="android:colorAccent">#69E1C4</item>
+        <item name="android:colorAccent">#ADC5DC</item>
         <item name="android:colorControlHighlight">#0DFFFFFF</item>
-        <item name="android:windowBackground">#0E1420</item>
-        <item name="android:navigationBarColor">#131B28</item>
-        <item name="android:statusBarColor">#131B28</item>
+        <item name="android:windowBackground">#171B20</item>
+        <item name="android:navigationBarColor">#1C2127</item>
+        <item name="android:statusBarColor">#1C2127</item>
         <item name="android:alertDialogTheme">@style/TermianDialog</item>
     </style>
     <style name="TermianDialog" parent="android:style/Theme.Material.Dialog.Alert">
-        <item name="android:colorAccent">#69E1C4</item>
+        <item name="android:colorAccent">#ADC5DC</item>
         <item name="android:colorControlHighlight">#0DFFFFFF</item>
-        <item name="android:colorBackground">#192333</item>
+        <item name="android:colorBackground">#232930</item>
     </style>
     <style name="TermianLight" parent="android:style/Theme.Material.Light.NoActionBar">
-        <item name="android:colorAccent">#006857</item>
+        <item name="android:colorAccent">#265D89</item>
         <item name="android:colorControlHighlight">#16000000</item>
         <item name="android:windowBackground">#F4F6FA</item>
         <item name="android:navigationBarColor">#E6EDF5</item>
@@ -21,6 +21,6 @@
         <item name="android:alertDialogTheme">@style/TermianLightDialog</item>
     </style>
     <style name="TermianLightDialog" parent="android:style/Theme.Material.Light.Dialog.Alert">
-        <item name="android:colorAccent">#006857</item>
+        <item name="android:colorAccent">#265D89</item>
     </style>
 </resources>

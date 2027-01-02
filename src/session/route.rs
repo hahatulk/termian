@@ -89,6 +89,12 @@ fn rejected(reason: &'static str) -> io::Error {
 }
 
 pub(super) async fn proxy_connect(proxy: &str, host: &str, port: u16) -> io::Result<TcpStream> {
+    let mut stream = TcpStream::connect(proxy_address(proxy)?).await?;
+    negotiate_proxy(&mut stream, proxy, host, port).await?;
+    Ok(stream)
+}
+
+pub(super) fn proxy_address(proxy: &str) -> io::Result<(&str, u16)> {
     let (scheme, address) = proxy
         .split_once("://")
         .ok_or_else(|| rejected("Use http://host:port or socks5://host:port for the SSH proxy."))?;
@@ -101,18 +107,23 @@ pub(super) async fn proxy_connect(proxy: &str, host: &str, port: u16) -> io::Res
             ))
         }
     };
-    let address =
-        endpoint(address, default_port).ok_or_else(|| rejected("Invalid SSH proxy address."))?;
+    endpoint(address, default_port).ok_or_else(|| rejected("Invalid SSH proxy address."))
+}
+
+pub(super) async fn negotiate_proxy(
+    stream: &mut (impl AsyncRead + AsyncWrite + Unpin),
+    proxy: &str,
+    host: &str,
+    port: u16,
+) -> io::Result<()> {
     if !valid_hostname(host) || port == 0 {
         return Err(rejected("Invalid SSH destination."));
     }
-    let mut stream = TcpStream::connect(address).await?;
-    if scheme == "http" {
-        http_connect(&mut stream, host, port).await?;
+    if proxy.starts_with("http://") {
+        http_connect(stream, host, port).await
     } else {
-        socks_connect(&mut stream, host, port).await?;
+        socks_connect(stream, host, port).await
     }
-    Ok(stream)
 }
 
 async fn http_connect(

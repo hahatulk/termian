@@ -3,7 +3,7 @@
 //! closes and Enter confirms, as in the legacy `MessageDialog`.
 
 use crate::ui::appearance::rgb;
-use gpui::{div, prelude::*, px, svg, AnyElement, Context, Div, FocusHandle, FontWeight, SharedString, Stateful};
+use gpui::{canvas, point, size, AvailableSpace, Bounds, MouseDownEvent, div, prelude::*, px, svg, AnyElement, Context, Div, FocusHandle, FontWeight, SharedString, Stateful};
 use termian_native::theme;
 
 use super::assets::icon;
@@ -182,4 +182,47 @@ pub enum Key {
     Enter,
     Escape,
     Ignored,
+}
+
+pub(super) fn dropdown<V: 'static>(
+    anchor: impl IntoElement,
+    menu: Option<Stateful<Div>>,
+    cx: &Context<V>,
+    dismiss: impl Fn(&mut V, &mut Context<V>) + 'static,
+) -> Div {
+    let field = div().relative().child(anchor);
+    let Some(menu) = menu else { return field };
+    let close = cx.listener(move |view, _: &MouseDownEvent, _, cx| {
+        dismiss(view, cx);
+        cx.notify();
+    });
+    field.child(canvas(
+        move |anchor, window, cx| {
+            let viewport = window.content_mask().bounds;
+            let visible = viewport.intersect(&anchor);
+            let gap = px(4.);
+            let above = (anchor.top() - viewport.top() - gap).max(px(0.));
+            let below = (viewport.bottom() - anchor.bottom() - gap).max(px(0.));
+            let max_height = above.max(below).min(px(240.));
+            if visible.is_empty() || max_height <= px(0.) {
+                return None;
+            }
+
+            let mut menu = menu.occlude().overflow_y_scroll().w(anchor.size.width).max_h(max_height).into_any_element();
+            let size = menu.layout_as_root(size(AvailableSpace::Definite(anchor.size.width), AvailableSpace::MaxContent), window, cx);
+            let y = if size.height <= below { anchor.bottom() + gap } else { anchor.top() - gap - size.height };
+            let origin = point(anchor.left(), y);
+            window.defer_draw(menu, origin, 1);
+            Some((visible, Bounds { origin, size }))
+        },
+        move |_, bounds, window, _| {
+            window.on_mouse_event(move |event: &MouseDownEvent, phase, window, cx| {
+                if phase.capture() && !bounds.is_some_and(|(anchor, menu)| {
+                    anchor.contains(&event.position) || menu.contains(&event.position)
+                }) {
+                    close(event, window, cx);
+                }
+            });
+        },
+    ).absolute().inset_0())
 }

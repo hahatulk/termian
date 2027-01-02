@@ -17,28 +17,34 @@ Linux needs a running Secret Service provider to open the Vault. If FUSE is unav
 
 ## Connect to your first host
 
-1. Open **Servers** and select **New Host**. On Android, tap **+** and choose **Host**.
+1. Open **Servers** and select **New Host**. On Android, choose SSH, RDP or VNC above the address.
 2. Enter the server address, username and password or SSH key. The desktop editor saves changes automatically. On Android, tap **Save**.
 3. In the desktop list, double-click the host or select it and click **SSH** in the details panel. In grid view, in narrow windows and on Android, select the host once. Before trusting a new host key, compare its fingerprint with the one from your server administrator.
 4. Run `pwd` to check the remote working directory.
 
 Use the path above the host cards to return to a parent group or **All hosts**. On Android, search by name, address or group. Tap the filter beside the search field to sort servers or switch views. Tap a group to open its subgroups or fold its server list. Long-press a group or server for actions.
 
-On desktop, use `Tab` and `Shift+Tab` to move between controls. A thin outline shows which control has keyboard focus.
+On desktop, use `Tab` and `Shift+Tab` to move between controls. A thin outline shows which control has keyboard focus. Click in a text field to place the cursor. Hold `Shift` and click to extend the selection.
 
 On desktop, click the dot at the bottom right of a host icon to check reachability. Green means the host replied or its local SSH port accepted a connection. Red means the check failed. The flag at the bottom left comes from a local IP database. On Android, choose **Ping** from the host menu to resolve a hostname. A flag can appear even if the host blocks ping. Private addresses have no flag.
 
-To import named `Host` entries from an SSH config file, select **Import** in the desktop Servers toolbar or **+ > Import SSH config** on Android. Review the imported settings before connecting. The importer rejects `Include`, `Match` and `ProxyCommand`.
+To import named `Host` entries from an SSH config file, select **Import** in the desktop Servers toolbar or tap the arrow beside **New Host** on Android and choose **Import SSH config**. Review the imported settings before connecting. The importer rejects `Include`, `Match` and `ProxyCommand`.
 
 ### Organize hosts
 
 On desktop, click the bookmark on a card to add a favorite. **Favorites** and **Connected** can be combined with a group name or tags. Drag a host onto a folder to move it. Drop it on another host to set the order. Drag a folder onto another folder to nest it, or onto its handle to reorder it. Press Ctrl+Z within 12 seconds to undo a move, rename, tag change or deletion after closing the editor.
 
-On Android, tap the bookmark on a server card. The filter menu has **Favorites**, **Connected** and sort options for address, CPU, RAM and disk. Long-press a server and choose **Move** to pick a group and position. For a group, open its editor and tap **Move**. Tap **Undo** beside the search field within 12 seconds to undo a move, rename, tag change or deletion.
+On Android, tap the bookmark on a server card. Use **Favorites** and **Connected** below the search field to filter the list. Tap **Collapse all** or **Expand all** to hide or show grouped servers. Open the filter menu to sort by address, CPU, RAM or disk. Long-press a server and choose **Move** to pick a group and position. For a group, open its editor and tap **Move**. Tap **Undo** beside the search field within 12 seconds to undo a move, rename, tag change or deletion.
+
+On desktop, enter an address in **New Host** or **Host Details**. Changes save as you type. Click **Save** to write the host to the Vault and close the editor without connecting. **Connect** starts a session. Drop-down lists open over the form and scroll independently.
 
 Host Details lets you set the environment, hardware, icon and country. Select a saved **Jump Host** to use that server's SSH credentials. Enable **Resume via tmux** before connecting if the server has tmux and you want to return to a running task after a network interruption.
 
 Right-click a host to choose a protocol and port for one connection. Telnet and Raw TCP send unencrypted traffic. RDP and VNC open in tabs. Choose **Separate window** to combine multiple RDP sessions in a grid or record input.
+
+While RDP or VNC connects, the tab or separate window shows the current step above a scrolling log. VPN and remote desktop steps appear in the same log. Times prefixed with `+` start at the RDP or VNC connection attempt. Press Esc to cancel before the first frame arrives.
+
+If RDP fails, check the log. The error includes the route, port and FreeRDP error code when available. A TCP error can also include the operating system's socket error. For VPN connections, check the final VPN line to see whether the tunnel could resolve the host and reach the destination port.
 
 In a desktop RDP tab, open **File transfer** to upload a file or share a folder with read/write access. Select **USB devices** to connect or disconnect a device. These controls appear above the remote desktop when the session starts.
 
@@ -51,6 +57,28 @@ RDP tabs start in **Direct** mode. Windows receives key presses, repeats and rel
 In RDP or VNC, click the target field and select **Paste text** on the toolbar. In a narrow tab, use the clipboard icon or open **Keyboard** and select **Paste text**. Termian types up to 64 KiB from your local clipboard, even when clipboard sharing is off. Each line break presses Enter. Wait for Termian to finish typing before you press another key. The on-screen keyboard opens below the desktop, which shrinks to fit.
 
 Click **Full screen** at the right of the toolbar or press Ctrl+Alt+Enter. The toolbar stays above the remote desktop in full screen. Click the remote desktop to send Ctrl+C, Ctrl+V or Alt+Tab. On macOS, Command+C and Command+V work too. Turn on **Share clipboard** to copy between computers. If the local system intercepts Alt+Tab, click **Alt+Tab** on the toolbar. **Keyboard** also has buttons for these shortcuts and Ctrl+Alt+Del.
+
+### Use a VPN tunnel
+
+On macOS or Windows, open **VPN > New VPN tunnel**. Select **Import .ovpn** and choose a trusted, self-contained OpenVPN client file (UTF-8, up to 1 MiB) with `remote` and embedded certificates or a peer fingerprint. Use `dev tun` or a named TUN device such as `dev tunrw` or `dev tun0`. Termian rejects scripts, plugins and external certificate files. If the embedded private key is encrypted, enter its passphrase and click **Check** beside the field. Termian checks the passphrase locally without saving the profile or connecting to the VPN. Enter the VPN username and password separately if required. Name the tunnel and select **Save**.
+
+Select the tunnel under **VPN** in the host editor or when connecting to a new SSH or SFTP address. Use the same VPN for a host and its SSH gateway.
+
+When you open a saved host with a VPN, choose **Via VPN** or **Connect directly**. Use **Connect directly** if you are already on the host's network. The choice applies to this session only. Press Esc to cancel. For a group of hosts, the choice applies to the hosts listed in the dialog. Host pings still use the saved tunnel.
+
+After you choose **Via VPN**, the RDP or VNC tab or window opens immediately. While OpenVPN connects, a live log shows the time of each step, from name resolution and the TLS handshake to tunnel setup. If OpenVPN fails, the log and error stay on screen. SSH and SFTP show the same steps in the login log. Telnet and Raw TCP show them in the terminal. The log excludes passwords, private keys and profile contents. Closing a tab or window while it waits for the VPN leaves other sessions on the same tunnel running.
+
+Termian runs OpenVPN inside the app. It needs no administrator privileges or system network adapter. System routes and DNS settings stay unchanged, even if the server requests a default route. Other apps and unassigned hosts use the normal network. For hostnames inside the tunnel, Termian uses DNS servers supplied through OpenVPN. If none are available, enter the host's IP address. If the tunnel fails, Termian closes the affected connections and never retries them directly.
+
+Sessions across Vaults share one connection per tunnel. Termian disconnects when the last session or test ends. **Connect VPN** keeps the tunnel open for assigned connections until you select **Disconnect** or quit Termian. Active sessions keep the tunnel open until they finish.
+
+To use the VPN in a local terminal, connect one VPN manually and open a **new** terminal in Termian. The tab title shows the VPN name. Existing tabs keep their original network settings. On macOS, wait for the shell prompt, then use `ping HOST`, `ping -c 3 HOST` or `ssh HOST` in zsh, bash or fish. Programs that support the `socks5h` proxy environment variables, including `curl`, can use the tunnel too. Commands that bypass the shell aliases and ignore proxy settings use the normal network. This includes `/sbin/ping` on macOS.
+
+**Check availability** pings the server or checks the public test address outside the tunnel. **Test connection** starts or reuses the tunnel and checks the internal test address through it if you supplied one. Enter an IP for ping or an IP and port for TCP. Enclose IPv6 addresses in brackets when specifying a port.
+
+Termian keeps saved L2TP/IPsec profiles but cannot start them without a system VPN. To replace one, edit the tunnel and import an OpenVPN profile.
+
+Termian encrypts VPN profiles in `vpn.bin` beside the main Vault. Sync includes the profiles, embedded keys, credentials and test addresses in the encrypted **Personal** snapshot. Other Vaults use the same tunnels by ID. Sync both computers to use the tunnels without importing the files again. If two devices change the same profile, compare the changes before replacing either snapshot. Android preserves the profiles during sync but cannot connect to hosts that require a desktop VPN.
 
 ### Use the terminal
 
@@ -91,9 +119,13 @@ For other protocols on desktop, open **New Tab > File Clients**. Install OpenSSH
 
 1. [Start a sync server](cloud-sync-server/README.md) on a machine you control.
 2. In **Settings > Account**, enter its URL, access token and encryption password. Use the same values on each device.
-3. To pause sync for every Vault on this device, turn off **Enable server sync**. Turn it back on to reuse the saved credentials and hourly sync preference.
+3. On desktop, open **Self-hosted cloud > Connection settings**. Choose a mode separately for **Automatic sync** and **Manual sync**. For **Auto** or **VPN**, select a **VPN tunnel** from the VPN section. Click **Save settings**.
+   - **Auto** tries a direct connection first and uses the selected tunnel if the server is unreachable. An HTTP error does not trigger a retry over VPN.
+   - **Directly** uses a direct connection even when a tunnel is selected.
+   - **VPN** uses only the selected tunnel. If the tunnel is unavailable, sync stops.
+4. To pause sync for every Vault on this device, turn off **Enable server sync**. Turn it back on to reuse the saved credentials and hourly sync preference.
 
-On desktop, the Sync action appears when the server is configured and sync is enabled. On an Android phone, tap **Sync** below the server list to set up a server, resume sync or check changes. To switch Vaults, select the current Vault name in the desktop Servers toolbar or open the menu at the top left on Android and select the Vault name.
+On desktop, the Sync action appears when the server is configured and sync is enabled. Changing the mode in the **Sync** dialog saves the manual mode and checks for changes again. On an Android phone, tap **Sync** below the server list to set up a server, resume sync or check changes. To switch Vaults, select the current Vault name at the top of **Servers**.
 
 ### Ask the AI assistant
 
@@ -163,8 +195,8 @@ cd termian
 
 Install Rust and CMake 3.21 or later. Use stable Rust on macOS and Windows. On Linux, use Rust 1.99.1.
 
-- macOS: install Xcode Command Line Tools, run `brew install openssl@3 json-c libusb krb5`, then `export MACOSX_DEPLOYMENT_TARGET=11.0`.
-- Windows x64: install MSVC and the Windows SDK. Set `VCPKG_ROOT` to the vcpkg directory and run `vcpkg install --triplet x64-windows-static-md openssl zlib json-c libusb`.
+- macOS: install Xcode Command Line Tools and check that `perl` and `make` are on `PATH`. Run `brew install openssl@3 json-c libusb krb5`, then `export MACOSX_DEPLOYMENT_TARGET=11.0`.
+- Windows x64: install MSVC with C++ tools, the Windows SDK and Strawberry Perl. If another Perl comes first on `PATH`, set `OPENSSL_SRC_PERL` to Strawberry Perl's `perl.exe`. Set `VCPKG_ROOT` to the vcpkg directory and run `vcpkg install --triplet x64-windows-static-md openssl zlib json-c libusb`.
 - Ubuntu: install the Linux dependencies from the [build workflow](.github/workflows/release.yml). Run `rustup toolchain install 1.99.1` and `rustup override set 1.99.1` in the checkout.
 
 Build the remote desktop viewer and start the client from the repository root:
@@ -176,6 +208,8 @@ cargo run --locked --bin termian-native
 ```
 
 The [CMake script](remote-desktop/freerdp.cmake) downloads FreeRDP, verifies the archive and installs the libraries under `target/freerdp`. Repeat the CMake step when the script changes or the libraries are missing.
+
+Cargo builds OpenVPN 3 Core, OpenSSL 3 and LZ4 from source through `openvpn-rust-bindings`. The desktop build needs a C++17 compiler and Perl.
 
 ### Android
 
@@ -201,6 +235,8 @@ Search [GitHub Issues](https://github.com/hahatulk/termian/issues) or open an is
 
 ## License
 
-[MIT](LICENSE)
+Termian uses the [MIT license](LICENSE).
+
+The desktop client uses OpenVPN 3 Core and [openvpn-rust-bindings](https://github.com/SalahaldinBilal/openvpn-rust-bindings) under the Mozilla Public License 2.0. The source for both is in the `openvpn-rust-bindings` 0.1.0 package on crates.io, with Core in `vendor/openvpn3`.
 
 The country flags use [flag-icons](assets/country/FlagIcons-LICENSE.txt). The IP ranges come from [ip-location-db](https://github.com/sapics/ip-location-db) (`server-country`, PDDL).

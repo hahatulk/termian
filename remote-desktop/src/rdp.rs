@@ -50,6 +50,8 @@ struct Options {
     height: u32,
     port: u32,
     gateway_port: u32,
+    relay_port: u32,
+    relay_token: *const c_char,
     detect: bool,
     audio: u8,
     clipboard: bool,
@@ -64,6 +66,8 @@ struct Callbacks {
     app: Option<Mutex<remote_app::Canvas>>,
     received: AtomicBool,
     error: Mutex<Option<String>>,
+    started: std::time::Instant,
+    trace: Mutex<VecDeque<(String, String)>>,
     files: Mutex<Vec<std::fs::File>>,
 }
 
@@ -71,7 +75,7 @@ unsafe extern "C" {
     fn term_new(output: *const c_void) -> *mut c_void;
     fn term_connect(session: *mut c_void, options: *const Options) -> c_int;
     fn term_logon_failed(session: *mut c_void) -> c_int;
-    fn term_error(session: *mut c_void) -> *const c_char;
+    fn term_error(session: *mut c_void, code: *mut u32, name: *mut *const c_char) -> *const c_char;
     fn term_close(session: *mut c_void);
     fn term_step(session: *mut c_void) -> c_int;
     fn term_resize(session: *mut c_void, width: u32, height: u32);
@@ -142,24 +146,79 @@ impl Callbacks {
     }
 
     fn failure(&self, session: &Session) -> anyhow::Error {
-        if let Some(message) = self.error.lock().unwrap().take() {
-            return anyhow::anyhow!(message);
-        }
         let p = &self.profile;
-        if !p.card && p.entra_id.is_empty() && unsafe { term_logon_failed(session.0) } != 0 {
+        let mut code = 0;
+        let mut name = std::ptr::null();
+        let reason = unsafe { term_error(session.0, &mut code, &mut name) };
+        let trace = self.trace.lock().unwrap();
+        let name = (!name.is_null()).then(|| unsafe { CStr::from_ptr(name) }.to_string_lossy());
+        let message = if let Some(message) = self.error.lock().unwrap().take() {
+            message
+        } else if !p.card && p.entra_id.is_empty() && unsafe { term_logon_failed(session.0) } != 0 {
             let message = if p.domain.is_empty() && !p.user.contains('@') {
                 r"Windows rejected the sign-in (0xc000006d). Enter the full DOMAIN\user name shown in Remote Desktop Connection and check the password."
             } else {
                 "Windows rejected the sign-in (0xc000006d). Check the username, domain and password. For a local account, use the remote computer name as the domain."
             };
-            return anyhow::anyhow!(crate::language::text(message));
+            crate::language::text(message).to_owned()
+        } else if let (Some("ERRCONNECT_CONNECT_FAILED"), Some((_, stage))) = (name.as_deref(), trace.back()) {
+            stage.clone()
+        } else if !reason.is_null() {
+            unsafe { CStr::from_ptr(reason) }.to_string_lossy().into_owned()
+        } else {
+            "RDP session ended before the next frame".into()
+        };
+        let mut details = vec![message];
+        if let Some(name) = name {
+            details.push(format!("{name} (0x{code:08X})"));
         }
-        let reason = unsafe { term_error(session.0) };
-        if !reason.is_null() {
-            return anyhow::anyhow!("{}", unsafe { CStr::from_ptr(reason) }.to_string_lossy());
-        }
-        anyhow::anyhow!("RDP session ended before the next frame")
+        let route = if p.vpn_relay.is_some() { "VPN" } else { crate::language::text("Direct connection") };
+        let gateway = if p.gateway_mode == GatewayMode::Disabled { "" } else { " · RD Gateway" };
+        details.push(format!("{route}{gateway} · RDP :{} · {} ms", p.port, self.started.elapsed().as_millis()));
+        details.extend(trace.iter().map(|(line, _)| line.clone()));
+        anyhow::anyhow!(details.join("\n"))
     }
+}
+
+#[no_mangle]
+unsafe extern "C" fn term_stage(output: &Callbacks, stage: *const c_char, socket_error: c_int) {
+    if stage.is_null() || output.received.load(Ordering::Relaxed) {
+        return;
+    }
+    let stage = CStr::from_ptr(stage).to_string_lossy();
+    let stage = stage.trim_start_matches("CONNECTION_STATE_");
+    let detail = match stage {
+        "TCP failed" if socket_error > 0 => format!("TCP: {}", std::io::Error::from_raw_os_error(socket_error)),
+        "TCP" if output.profile.vpn_relay.is_some() => "TCP → VPN relay".into(),
+        "TCP OK" if output.profile.vpn_relay.is_some() => "TCP OK → HTTP CONNECT".into(),
+        "TCP OK" if output.profile.gateway_mode != GatewayMode::Disabled => "TCP OK → RD Gateway / RDP".into(),
+        "TCP OK" => "TCP OK → X.224".into(),
+        "TLS OK" if output.profile.entra_id.is_empty() => "TLS OK → NLA / CredSSP".into(),
+        "TLS OK" => "TLS OK → AAD".into(),
+        _ => stage.to_owned(),
+    };
+    let mut trace = output.trace.lock().unwrap();
+    if trace.len() == 12 {
+        trace.pop_front();
+    }
+    let ms = output.started.elapsed().as_millis();
+    let status = match stage {
+        "TCP" if output.profile.vpn_relay.is_some() => "Connecting to the VPN relay…",
+        "TCP" if output.profile.gateway_mode != GatewayMode::Disabled => "Connecting to the Remote Desktop Gateway…",
+        "TCP" => "Opening a TCP connection to the server…",
+        "TCP OK" if output.profile.vpn_relay.is_some() => "Connecting to the server through VPN…",
+        "TCP failed" | "TCP timeout" | "DNS" | "TLS failed" => "Connection failed",
+        "TLS" => "Negotiating TLS…",
+        "TLS certificate" | "Gateway / TLS certificate" => "Checking the server certificate…",
+        "TLS OK" | "NLA" | "AAD" => "Verifying sign-in credentials…",
+        "ACTIVE" => "Waiting for the first screen update…",
+        "NEGO" | "TCP OK" => "Negotiating RDP settings…",
+        _ => "Starting the remote desktop session…",
+    };
+    let line = format!("+{ms} ms  {detail}  {}", crate::language::text(status));
+    trace.push_back((line.clone(), detail));
+    drop(trace);
+    output.out.progress(status, line);
 }
 
 #[no_mangle]
@@ -196,7 +255,8 @@ unsafe extern "C" fn term_token(
     key: *const c_char,
 ) -> *mut c_char {
     let result = (|| -> Result<CString> {
-        output.out.status("Waiting for browser sign-in");
+        let status = "Waiting for browser sign-in";
+        output.out.progress(status, format!("AAD  {}", crate::language::text(status)));
         let p = &output.profile;
         let token = tokio::runtime::Handle::current().block_on(crate::entra::sign_in(
             #[cfg(target_os = "android")]
@@ -459,6 +519,8 @@ fn connect(
         height: layout.height.into(),
         port: p.port.into(),
         gateway_port: gateway_port.into(),
+        relay_port: p.vpn_relay.as_ref().map_or(0, |(port, _)| u32::from(*port)),
+        relay_token: string(p.vpn_relay.as_ref().map_or("", |(_, token)| token.as_str()))?,
         detect: p.gateway_mode == GatewayMode::Detect,
         audio: match p.audio {
             AudioMode::Client => 1,
@@ -574,6 +636,8 @@ pub async fn run(
             profile: p,
             received: AtomicBool::new(false),
             error: Mutex::new(None),
+            started: std::time::Instant::now(),
+            trace: Mutex::new(VecDeque::new()),
             files: Mutex::new(Vec::new()),
         };
         let ptr = unsafe { term_new(std::ptr::from_ref(&output).cast()) };
@@ -582,7 +646,7 @@ pub async fn run(
         connect(&session, &output, layout, password, gateway_password)?;
         let mut folder = output.profile.drive.clone();
         output.out.folder_changed(folder.clone(), false);
-        output.out.status("Connected");
+        output.out.connected(format!("RDP · {}", crate::language::text("Connected")));
         let mut paste = PasteQueue::default();
         let mut scans = VecDeque::with_capacity(4);
         loop {

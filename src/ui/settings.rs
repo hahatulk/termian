@@ -6,6 +6,7 @@ use gpui::{
     anchored, div, prelude::*, px, rgba, size, App, Bounds, Context, Corner, Div, Entity, FocusHandle, FontWeight, KeyDownEvent, MouseButton, PathPromptOptions, Pixels, Point, SharedString, Stateful, Subscription,
     TitlebarOptions, Window, WindowBounds, WindowOptions,
 };
+use termian_native::cloud::SyncSource;
 use termian_native::self_cloud::{self, Status};
 use termian_native::session_log::{self, PERIODS};
 use termian_native::theme;
@@ -152,9 +153,9 @@ impl Shell {
                 Ok(Ok(Some(handle))) => {
                     shell.settings_window = Some(handle);
                     // A fresh status, as the legacy window asks for one when it opens.
-                    shell.check_cloud(false, cx);
+                    shell.check_cloud(SyncSource::Background, cx);
                 }
-                Ok(Err(error)) => shell.vault_error = Some(format!("Could not open Settings: {error}")),
+                Ok(Err(error)) => shell.vault_error = Some(termian_native::ui_format!("Could not open Settings: {error}", "Не удалось открыть настройки: {error}", error = error)),
                 Ok(Ok(None)) | Err(_) => {}
             });
         })
@@ -372,6 +373,12 @@ impl SettingsWindow {
             return;
         }
         let keystroke = &event.keystroke;
+        if keystroke.key == "escape" && self.menu.take().is_some() {
+            self.editing = None;
+            cx.stop_propagation();
+            cx.notify();
+            return;
+        }
         if keystroke.key == "w" && (keystroke.modifiers.platform || keystroke.modifiers.control) && self.editing.is_none() {
             window.remove_window();
             return;
@@ -471,7 +478,7 @@ impl SettingsWindow {
                         match shell.vaults.set_cloud_enabled(&mut shell.vault, disabled) {
                             Ok(()) => {
                                 shell.cloud.header.reset();
-                                if disabled { shell.check_cloud(false, cx); }
+                                if disabled { shell.check_cloud(SyncSource::Background, cx); }
                             }
                             Err(message) => shell.cloud.header.set(Status::Error { message, credentials: false }),
                         }
@@ -557,7 +564,7 @@ impl SettingsWindow {
             if configured {
                 buttons.push(
                     action_button("settings-cloud-check", tr("Проверить"), false, checking)
-                        .when(!checking, |d| d.on_click(cx.listener(|settings, _, _, cx| settings.shell.update(cx, |shell, cx| shell.check_cloud(false, cx)))))
+                        .when(!checking, |d| d.on_click(cx.listener(|settings, _, _, cx| settings.shell.update(cx, |shell, cx| shell.check_cloud(SyncSource::Manual, cx)))))
                         .into_any_element(),
                 );
             }
@@ -748,8 +755,10 @@ impl SettingsWindow {
                 .into_any_element(),
         ];
         if open {
-            card.push(
-                super::settings_terminal::menu_list(vec![
+            super::settings_terminal::menu_list(
+                &mut card,
+                "settings-logs-list",
+                vec![
                     super::settings_terminal::menu_item("settings-logs-enabled".into(), tr("Enabled"), enabled)
                         .on_click(cx.listener(|settings, _, _, cx| {
                             settings.menu = None;
@@ -764,8 +773,8 @@ impl SettingsWindow {
                             cx.notify();
                         }))
                         .into_any_element(),
-                ])
-                .into_any_element(),
+                ],
+                cx,
             );
         }
         if self.disable_logs {

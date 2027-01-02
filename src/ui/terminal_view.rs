@@ -336,7 +336,7 @@ impl TerminalView {
     /// A local shell; it gets the shell integration once it is quiet.
     pub fn new(session: Session, settings: &TerminalSettings, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let mut view = Self::build(session, None, settings, window, cx);
-        if settings.shell_integration && !cfg!(windows) {
+        if (settings.shell_integration || view.session.local_vpn_name().is_some()) && !cfg!(windows) {
             view.integration.wanted = true;
             view.schedule_integration(window, cx);
         }
@@ -657,8 +657,8 @@ impl TerminalView {
                 window.focus(&self.login_focus);
             }
             SessionEvent::Closed(reason) if self.reconnect.is_some() => {
-                let reason = reason.unwrap_or_else(|| "The connection was closed.".into());
-                self.terminal.feed(format!("\x1b[2m[Reconnect failed: {reason}]\x1b[0m\r\n").as_bytes());
+                let reason = reason.unwrap_or_else(|| tr("The connection was closed.").into());
+                self.terminal.feed(format!("\x1b[2m[{}]\x1b[0m\r\n", termian_native::ui_format!("Reconnect failed: {reason}", "Не удалось подключиться повторно: {reason}", reason = reason)).as_bytes());
                 self.schedule_reconnect(window, cx);
             }
             SessionEvent::Login(event) => {
@@ -673,7 +673,7 @@ impl TerminalView {
             SessionEvent::Closed(reason) if self.login.is_some() => {
                 self.closed = true;
                 if let Some(login) = self.login.as_mut() {
-                    login.fail(reason.unwrap_or_else(|| "The connection was closed.".into()));
+                    login.fail(reason.unwrap_or_else(|| tr("The connection was closed.").into()));
                 }
             }
             SessionEvent::Output(bytes) if self.openssh => {
@@ -713,7 +713,7 @@ impl TerminalView {
                 if reason.starts_with(session::CONNECTION_LOST) && self.was_ready && self.settings.autoreconnect && self.connection.is_some() =>
             {
                 self.closed = true;
-                self.terminal.feed(format!("\r\n\x1b[33m[{reason}. Reconnecting…]\x1b[0m\r\n").as_bytes());
+                self.terminal.feed(format!("\r\n\x1b[33m[{}. {}]\x1b[0m\r\n", tr(&reason), tr("Reconnecting…")).as_bytes());
                 self.reconnect = Some(session::Backoff::default());
                 cx.emit(TerminalEvent::AssistantChanged);
                 self.schedule_reconnect(window, cx);
@@ -730,10 +730,11 @@ impl TerminalView {
                 cx.emit(TerminalEvent::Os(os));
             }
             SessionEvent::Closed(_) => {
+                self.session.release_local_vpn();
                 self.closed = true;
                 self.log = None;
                 self.ended = true;
-                self.terminal.feed(b"\r\n\x1b[2m[Session closed]\x1b[0m\r\n");
+                self.terminal.feed(format!("\r\n\x1b[2m[{}]\x1b[0m\r\n", tr("Session closed")).as_bytes());
             }
         }
         None
@@ -1111,7 +1112,7 @@ impl TerminalView {
 
     pub(super) fn channels_for(&self,target:&SshTarget)->Option<session::Channels>{
         let t=&self.connection.as_ref()?.target;
-        if t.host!=target.host||t.username!=target.username||t.port!=target.port||t.options.gateway!=target.options.gateway||t.options.route!=target.options.route{return None}
+        if t.host!=target.host||t.username!=target.username||t.port!=target.port||t.options.vpn!=target.options.vpn||t.options.gateway!=target.options.gateway||t.options.route!=target.options.route{return None}
         self.assistant_ssh().map(|s|s.channels())
     }
     pub(super) fn start_browser(&mut self,name:&'static str,cx:&mut Context<Self>){
@@ -1399,7 +1400,14 @@ impl TerminalView {
         }
         // A local shell has drawn only its prompt: the line clears the screen
         // so that prompt is not shown twice.
-        let line = termian_native::shell_integration::install_line(self.connection.is_none());
+        let mut line = if self.settings.shell_integration {
+            termian_native::shell_integration::install_line(self.connection.is_none())
+        } else {
+            " printf '\\033[?1049l\\033[H\\033[2J'\r".to_owned()
+        };
+        if self.session.local_vpn_name().is_some() {
+            line.insert_str(0, r#" alias ping='"$TERMIAN_VPN_CLIENT" --vpn-ping'; alias ssh='command ssh -o "$TERMIAN_VPN_SSH"';"#);
+        }
         self.session.write(&paste_bytes(line.trim_end_matches('\r'), self.terminal.bracketed_paste()));
         self.session.write(b"\r");
         if let Some(script) = self.startup.take() {

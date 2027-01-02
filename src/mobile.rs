@@ -305,7 +305,7 @@ impl App {
             "cpu":h.settings.card.cpu,"ram":h.settings.card.ram,"disk":h.settings.card.disk,
             "icon":h.settings.card.icon,"image":h.settings.card.image,"country":h.settings.card.country,
             "hideFlag":h.settings.card.hide_flag,"tmux":h.settings.card.tmux,
-            "backspace":h.settings.ctrl_h_backspace, "gateway":h.settings.gateway.map(|id|id.to_string()),
+            "vpnRequired":h.settings.vpn.is_some(), "backspace":h.settings.ctrl_h_backspace, "gateway":h.settings.gateway.map(|id|id.to_string()),
             "missing":h.settings.card.gateway_missing,
             "canJump":h.settings.desktop.is_none() && h.settings.gateway.is_none()
                 && !h.settings.card.gateway_missing && h.settings.route.jumps.trim().is_empty(),
@@ -584,7 +584,7 @@ impl App {
     fn tcp_terminal(&mut self, host:String, port:u16, telnet:bool) -> Result<Value, String> {
         let archive = Archive::new(&self.store,self.vaults.selected(),None,Some((&host,port,None)));
         let name = if telnet { "Telnet" } else { "TCP" };
-        self.new_terminal(session::tcp(host.clone(),port,telnet),archive,
+        self.new_terminal(session::tcp(host.clone(),port,telnet,None),archive,
             format!("{name} · {host}:{port}"),None,false,false,None)?;
         if let Some(c) = self.sessions.get_mut(&self.next_tab) {
             c.tcp = Some((host,port,telnet));
@@ -660,7 +660,7 @@ impl App {
         self.selected = Some(self.next_tab);
         self.secondary = None;
         self.broadcast = false;
-        let status = (if local { "Connected" } else { "Connecting…" }).to_owned();
+        let status = crate::language::text(if local { "Connected" } else { "Connecting…" }).to_owned();
         self.sessions.insert(
             self.next_tab,
             Connection {
@@ -919,8 +919,8 @@ impl App {
         let log = completed(&mut self.log_download).map(|result| match result {
             Ok(id) => self
                 .vault_call("openLog", &json!({"id":id}))
-                .unwrap_or_else(|error| json!({"error":error})),
-            Err(error) => json!({"error":error}),
+                .unwrap_or_else(|error| json!({"error":crate::language::text(&error)})),
+            Err(error) => json!({"error":crate::language::text(&error)}),
         });
         json!({"offlineChat":self.offline_assistant.receiving(), "desktop":desktop, "events":events, "frame":frame, "secondaryFrame":secondary_frame, "sync":sync, "preview":preview, "log":log, "tabs":self.tabs(), "files":files, "forwards":forwards})
     }
@@ -1075,7 +1075,7 @@ impl App {
             }
             "quickConnect" => {
                 if self.sync.is_some() {
-                    return Err("Wait for synchronization.".into());
+                    return Err("Wait for sync to finish.".into());
                 }
                 let protocol = text(args, "protocol");
                 if matches!(protocol, "RDP" | "VNC") {
@@ -1434,7 +1434,7 @@ impl Connection {
         if let (Some((_, due)), None, Some(target)) = (&self.reconnect, &self.session, &self.ssh) {
             if !retry {
                 self.reconnect = None;
-                notices.push(json!({"type":"closed","value":session::CONNECTION_LOST}));
+                notices.push(json!({"type":"closed","value":crate::language::text(session::CONNECTION_LOST)}));
             } else if std::time::Instant::now() >= *due {
                 let (cols, rows) = self.screen.size();
                 let mut session = session::ssh(target.clone(), cols as u16, rows as u16);
@@ -1486,10 +1486,10 @@ impl Connection {
                             session.run_command(&script);
                         }
                     }
-                    notices.push(json!({"type":"status","ready":self.ready,"value":match stage {
-                        Stage::Connecting => "Подключение…", Stage::Verifying => "Проверка ключа…",
-                        Stage::Authenticating => "Вход…", Stage::Ready => "Подключено",
-                    }}));
+                    notices.push(json!({"type":"status","ready":self.ready,"value":crate::language::text(match stage {
+                        Stage::Connecting => "Connecting…", Stage::Verifying => "Verifying host key…",
+                        Stage::Authenticating => "Authenticating…", Stage::Ready => "Connected",
+                    })}));
                 }
                 SessionEvent::Login(event) => {
                     if matches!(&event, LoginEvent::Prompt{..} | LoginEvent::HostKey(_) | LoginEvent::HostKeyChanged(_)) {
@@ -1512,7 +1512,7 @@ impl Connection {
                         notices.push(json!({"type":"status","ready":false,"value":crate::language::text("Reconnecting…")}));
                     } else {
                         self.reconnect = None;
-                        notices.push(json!({"type":"closed","value":reason.unwrap_or_else(|| "Сессия завершена".to_owned())}));
+                        notices.push(json!({"type":"closed","value":crate::language::text(reason.as_deref().unwrap_or("Session closed"))}));
                     }
                     break;
                 }
@@ -1558,7 +1558,8 @@ fn login_notice(event: LoginEvent) -> Option<Value> {
         LoginEvent::HostKey(info) => ("trust", info),
         LoginEvent::HostKeyChanged(info) => ("changed", info),
         LoginEvent::Prompt { text, echo } => {
-            return Some(json!({"type":"prompt","value":text,"echo":echo}))
+            let prompt = if text == "Username" { crate::language::text("Username") } else { &text };
+            return Some(json!({"type":"prompt","value":prompt,"echo":echo}))
         }
         _ => return None,
     };
@@ -1609,7 +1610,7 @@ pub extern "system" fn Java_app_termian_mobile_MainActivity_nativeCall(
                 .call(&args),
         }
     })()
-    .unwrap_or_else(|error| json!({"error":error}));
+    .unwrap_or_else(|error| json!({"error":crate::language::text(&error)}));
     env.new_string(reply.to_string())
         .map(JString::into_raw)
         .unwrap_or(std::ptr::null_mut())

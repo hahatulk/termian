@@ -70,7 +70,7 @@ impl Shell {
         let ssh = dirs::home_dir().unwrap_or_default().join(".ssh").join("known_hosts");
         if ssh.is_file() {
             if let Err(error) = known_hosts::import(&ssh, &target) {
-                self.vault_error = Some(format!("Could not import known hosts: {error}"));
+                self.vault_error = Some(termian_native::ui_format!("Could not import known hosts: {error}", "Не удалось импортировать известные хосты: {error}", error = error));
             }
             cx.notify();
             return;
@@ -82,7 +82,7 @@ impl Shell {
             let result = known_hosts::import(&path, &target);
             let _ = this.update_in(cx, |shell, _, cx| {
                 if let Err(error) = result {
-                    shell.vault_error = Some(format!("Could not import known hosts: {error}"));
+                    shell.vault_error = Some(termian_native::ui_format!("Could not import known hosts: {error}", "Не удалось импортировать известные хосты: {error}", error = error));
                 }
                 cx.notify();
             });
@@ -94,7 +94,7 @@ impl Shell {
         match item {
             Item::File(entry) => {
                 if let Err(error) = known_hosts::remove(&self.store.known_hosts_path(), std::slice::from_ref(entry)) {
-                    self.vault_error = Some(format!("Could not remove the known host: {error}"));
+                    self.vault_error = Some(termian_native::ui_format!("Could not remove the known host: {error}", "Не удалось удалить известный хост: {error}", error = error));
                 }
             }
             Item::Legacy(id) => {
@@ -115,7 +115,7 @@ impl Shell {
             }));
             let item = menu.item.clone();
             return Some(
-                dialog::backdrop(dialog::card(tr("Remove known host"), false, close, dialog::text("Are you sure you want to remove 1 known host?"), vec![dialog::button("known-remove-confirm", tr("Remove"), Kind::Error, false)
+                dialog::backdrop(dialog::card(tr("Remove known host"), false, close, dialog::text(tr("Are you sure you want to remove 1 known host?")), vec![dialog::button("known-remove-confirm", tr("Remove"), Kind::Error, false)
                     .on_click(cx.listener(move |shell, _, _, cx| shell.remove_known_host(&item, cx)))
                     .into_any_element()]))
                 .into_any_element(),

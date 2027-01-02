@@ -13,7 +13,7 @@ fn executable() -> Option<PathBuf> {
 }
 
 pub fn openssh_available(target: &SshTarget) -> bool {
-    target.options.gateway.is_none() && target.options.route.jumps.trim().is_empty()
+    target.options.vpn.is_none() && target.options.gateway.is_none() && target.options.route.jumps.trim().is_empty()
         && target.options.route.proxy.trim().is_empty()
         && executable().is_some()
 }
@@ -25,7 +25,7 @@ pub fn openssh(target: &SshTarget, columns: u16, rows: u16) -> Result<Session, S
 }
 
 fn command(program: PathBuf, target: &SshTarget) -> Result<CommandBuilder, String> {
-    if target.options.gateway.is_some() || !target.options.route.jumps.trim().is_empty()
+    if target.options.vpn.is_some() || target.options.gateway.is_some() || !target.options.route.jumps.trim().is_empty()
         || !target.options.route.proxy.trim().is_empty()
     {
         return Err("OpenSSH fallback requires a direct connection.".into());

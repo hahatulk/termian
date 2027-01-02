@@ -88,11 +88,28 @@ impl Telnet {
         (text, reply)
     }
 }
-pub fn tcp(host: String, port: u16, telnet: bool) -> Session {
+pub fn tcp(host: String, port: u16, telnet: bool, vpn: Option<uuid::Uuid>) -> Session {
     let (_, mut input, tx, session) = channels();
     std::thread::spawn(move || {
         let result=tokio::runtime::Builder::new_current_thread().enable_all().build().and_then(|rt|rt.block_on(async{
-            let mut socket=tokio::time::timeout(std::time::Duration::from_secs(20),tokio::net::TcpStream::connect((host.as_str(),port))).await??;
+            #[cfg(not(target_os = "android"))]
+            let lease = match vpn {
+                Some(id) => Some(crate::vpn::acquire_logged(id, |step| {
+                    let _ = tx.send(SessionEvent::Output(format!("{}\r\n", step.line).into_bytes()));
+                }).await.map_err(std::io::Error::other)?),
+                None => None,
+            };
+            #[cfg(target_os = "android")]
+            if vpn.is_some() {
+                return Err(std::io::Error::other(crate::language::text("This host requires a desktop VPN tunnel.")));
+            }
+            let mut socket = tokio::time::timeout(std::time::Duration::from_secs(20), async {
+                #[cfg(not(target_os = "android"))]
+                if let Some(lease) = &lease {
+                    return Ok(Box::new(lease.connect(&host, port).await?) as Box<dyn super::route::Transport>);
+                }
+                Ok::<Box<dyn super::route::Transport>,std::io::Error>(Box::new(tokio::net::TcpStream::connect((host.as_str(),port)).await?))
+            }).await??;
             let _=tx.send(SessionEvent::Login(crate::login::LoginEvent::Stage(crate::login::Stage::Ready)));
 
             let mut buf=[0;16384];

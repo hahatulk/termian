@@ -38,5 +38,6 @@ pub mod sftp_actions;
 pub mod terminal_view;
 pub mod update;
 pub mod vault_picker;
+pub mod vpn;
 pub mod workspace;
 pub(super) mod remote_desktop;

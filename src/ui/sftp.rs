@@ -167,6 +167,7 @@ impl SftpState {
                 && r.target.port == target.port
                 && r.target.username == target.username
                 && r.host_id == Some(host.id)
+                && r.target.options.vpn == target.options.vpn
                 && r.target.options.gateway == target.options.gateway
                 && r.target.options.route == target.options.route)
                 .then(|| r.connection.channels())
@@ -289,7 +290,7 @@ impl SftpState {
             (RemoteEvent::Login(event), RemoteState::Connecting(login)) => login.apply(event),
             (RemoteEvent::Closed(reason), RemoteState::Connecting(login)) => {
                 // Keep the screen (and the target) so the user can read why and retry.
-                login.fail(reason.unwrap_or_else(|| "The connection was closed.".into()));
+                login.fail(reason.unwrap_or_else(|| tr("The connection was closed.").into()));
             }
             (RemoteEvent::Connected { home, username }, _) => {
                 if let Some(remote) = &mut s.remote {
@@ -466,20 +467,26 @@ impl Shell {
     }
     /// "Connect with SFTP" from a host card: the SFTP tab, the right panel on that host.
     pub fn open_sftp_for(&mut self, host: HostId, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(entry) = self.vault.host(host) else { return };
-        self.new_transfer(format!("SFTP · {}", entry.display_label()));
-        self.connect_sftp(Side::Right, host, window, cx);
-        cx.notify();
+        self.choose_route(&[host], window, cx, move |sh, route, w, cx| {
+            let Some(entry) = sh.vault.host(host) else { return };
+            sh.new_transfer(format!("SFTP · {}", entry.display_label()));
+            sh.sftp_via(Side::Right, host, route, w, cx);
+            cx.notify();
+        });
     }
 
     pub(crate) fn connect_sftp(&mut self, side: Side, host: HostId, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(entry) = self.vault.hosts.iter().find(|h| h.id == host && h.settings.desktop.is_none()) else { return };
-        let target = SshTarget::for_host(entry, &self.vault);
+        self.choose_route(&[host], window, cx, move |sh, route, w, cx| sh.sftp_via(side, host, route, w, cx));
+    }
+
+    fn sftp_via(&mut self, side: Side, host: HostId, route: super::vpn::Route, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(entry) = self.vault.host(host).filter(|h| h.settings.desktop.is_none()) else { return };
+        let target = route.ssh(entry, &self.vault);
         let (label, os) = (entry.display_label().to_owned(), entry.os.clone());
         self.connect_sftp_target(side, Some(host), label, os, target, window, cx);
     }
 
-    fn connect_sftp_target(
+    pub(super) fn connect_sftp_target(
         &mut self,
         side: Side,
         host_id: Option<HostId>,
@@ -494,6 +501,7 @@ impl Shell {
         }
         target.known_hosts = self.store.known_hosts_path();
         target.options = termian_native::session::SshOptions {
+            vpn: target.options.vpn,
             gateway: target.options.gateway,
             route: target.options.route,
             ..termian_native::session::SshOptions::from_vault(&self.vault)
@@ -651,7 +659,7 @@ impl Shell {
             self.connect_sftp(side, host, window, cx);
         } else if let Some(target) = termian_native::session::parse_destination(&query) {
             let label = query.trim().trim_start_matches("ssh ").to_owned();
-            self.connect_sftp_target(side, None, label, None, target, window, cx);
+            self.choose_quick_vpn(label, target, Some(side), window, cx);
         }
     }
 

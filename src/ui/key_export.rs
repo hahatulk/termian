@@ -12,7 +12,7 @@ use crate::ui::appearance::rgb;
 use gpui::{div, prelude::*, px, svg, AnyElement, Context, Div, FontWeight, KeyDownEvent, SharedString, Window};
 use termian_native::key_export::{self, ExportEvent, KeyExport};
 use termian_native::login::{Answer, HostKeyDecision, LoginEvent, LoginState};
-use termian_native::session::{SshOptions, SshTarget};
+use termian_native::session::SshOptions;
 use termian_native::theme;
 use termian_native::vault::HostId;
 
@@ -70,13 +70,18 @@ impl Shell {
     }
 
     fn start_key_export(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(host) = self.key_export.as_ref().and_then(|f| f.host) else { return };
+        self.choose_route(&[host], window, cx, |sh, route, w, cx| sh.export_via(route, w, cx));
+    }
+
+    fn export_via(&mut self, route: super::vpn::Route, window: &mut Window, cx: &mut Context<Self>) {
         let Some(form) = &mut self.key_export else { return };
         let (Some(key), Some(host)) = (self.vault.key(form.key), form.host.and_then(|h| self.vault.host(h)).filter(|h| h.settings.desktop.is_none())) else { return };
         let Ok(public_key) = key_export::public_key(key) else { return };
         let script = key_export::prepare(&form.script, &form.location, &form.filename, &key.label, &public_key);
-        let mut target = SshTarget::for_host(host, &self.vault);
+        let mut target = route.ssh(host, &self.vault);
         target.known_hosts = self.store.known_hosts_path();
-        target.options = SshOptions { gateway:target.options.gateway, route: target.options.route, ..SshOptions::from_vault(&self.vault) };
+        target.options = SshOptions { vpn: target.options.vpn, gateway:target.options.gateway, route: target.options.route, ..SshOptions::from_vault(&self.vault) };
         let mut export = KeyExport::start(target, script);
         form.generation += 1;
         let generation = form.generation;
@@ -165,6 +170,7 @@ impl Shell {
         };
         match text_input::edit(("export", form.field), Some(text), &event.keystroke, if form.field == Field::Script { Mode::Multiline } else { Mode::Line }, cx) {
             Key::Edited => {}
+            Key::Escape if form.hosts_open => form.hosts_open = false,
             Key::Escape => self.key_export = None,
             Key::Enter => return self.start_key_export(window, cx),
             Key::Ignored => {
@@ -252,7 +258,7 @@ impl Shell {
                         cx.notify();
                     }));
                 let hosts = form.hosts_open.then(|| {
-                    let mut list = div().id("export-host-list").max_h(px(240.)).overflow_y_scroll().p_1().rounded(px(12.)).bg(rgb(theme::INPUT));
+                    let mut list = div().id("export-host-list").p_1().rounded(px(12.)).bg(rgb(theme::INPUT));
                     for host in self.vault.hosts.iter().filter(|h| h.settings.desktop.is_none()) {
                         let id = host.id;
                         list = list.child(menu_row(format!("export-host-{id}"), host.display_label(), false, false).child(self.host_tile_sized(host, 24., 14.)).on_click(cx.listener(move |shell, _, _, cx| {
@@ -265,6 +271,11 @@ impl Shell {
                     }
                     list
                 });
+                let picker = super::dialog::dropdown(picker, hosts, cx, |shell, _| {
+                    if let Some(form) = &mut shell.key_export {
+                        form.hosts_open = false;
+                    }
+                });
                 let fields = div()
                     .p(px(12.))
                     .flex()
@@ -272,7 +283,7 @@ impl Shell {
                     .gap(px(10.))
                     .rounded(px(18.))
                     .bg(rgb(theme::SURFACE))
-                    .child(div().flex().flex_col().gap_1().child(div().text_xs().text_color(rgb(theme::TEXT_MUTED)).child(tr("Export to *"))).child(picker).children(hosts))
+                    .child(div().flex().flex_col().gap_1().child(div().text_xs().text_color(rgb(theme::TEXT_MUTED)).child(tr("Export to *"))).child(picker))
                     .child(self.export_input(Field::Location, tr("Location – $1 *"), window, cx))
                     .child(self.export_input(Field::Filename, tr("Filename – $2 *"), window, cx))
                     .child(
@@ -329,7 +340,7 @@ impl Shell {
                 .text_sm()
                 .text_color(rgb(theme::TEXT))
                 .child(svg().path(icon("check")).size(px(40.)).text_color(rgb(theme::ACCENT)))
-                .child("Exported")
+                .child(tr("Exported"))
                 .into_any_element(),
             Some((_, login)) => {
                 let target = LoginTarget {

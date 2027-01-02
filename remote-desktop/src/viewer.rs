@@ -113,6 +113,8 @@ struct Display {
     #[cfg(target_os = "android")]
     browser: Option<String>,
     status: String,
+    #[cfg(not(target_os = "android"))]
+    progress: Vec<crate::profile::ConnectionStep>,
     frame: Option<Frame>,
     clipboard: Option<Content>,
     clipboard_active: bool,
@@ -184,10 +186,26 @@ impl Output {
         self.ctx.request_repaint_of(egui::ViewportId::ROOT);
     }
 
-    pub fn status(&self, s: &str) {
-        self.display.lock().unwrap().status = s.into();
+    pub fn progress(&self, status: &str, line: String) {
+        let mut display = self.display.lock().unwrap();
+        #[cfg(not(target_os = "android"))]
+        display.progress.push(crate::profile::ConnectionStep { status: tr(status).into(), line });
+        #[cfg(target_os = "android")]
+        {
+            let _ = line;
+            display.status = crate::language::text(status).into();
+        }
+        drop(display);
         self.ctx.request_repaint_of(egui::ViewportId::ROOT);
     }
+
+    pub fn connected(&self, line: String) {
+        #[cfg(target_os = "android")]
+        self.progress("Connected", line);
+        #[cfg(not(target_os = "android"))]
+        self.progress("Waiting for the first screen update…", line);
+    }
+
     pub fn frame(&self, img: ColorImage) {
         self.display.lock().unwrap().frame = Some(Frame::Image(img));
         self.ctx.request_repaint_of(egui::ViewportId::ROOT);
@@ -281,7 +299,9 @@ mod tests {
             tokio::join!(client, server)
         }).await.unwrap();
         let error = result.unwrap_err();
-        assert!(format!("{error:#}").contains("RDP connection failed:"), "{error:#}");
+        let text = format!("{error:#}");
+        assert!(text.contains("RDP connection failed:") && text.contains("TCP OK") && text.contains("0x"), "{text}");
+        assert!(!text.contains("127.0.0.1"));
     }
 
     #[test]
@@ -394,7 +414,10 @@ impl Session {
             display: Arc::new(Mutex::new(Display { rdp_pin, ..Default::default() })),
             ctx: ctx.clone(),
         };
-        output.status("Connecting…");
+        let route = if p.vpn_relay.is_some() { "VPN" } else { crate::language::text("Direct connection") };
+        let protocol = if p.protocol == Protocol::Rdp { "RDP" } else { "VNC" };
+        let gateway = if p.protocol == Protocol::Rdp && p.gateway_mode != crate::profile::GatewayMode::Disabled { " · RD Gateway" } else { "" };
+        output.progress("Connecting…", format!("{route}{gateway} · {protocol} :{}", p.port));
         let out = output.clone();
         std::thread::Builder::new()
             .name("remote-desktop".into())

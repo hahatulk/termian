@@ -409,6 +409,7 @@ impl Shell {
         }
         if keystroke.key == "escape" {
             match editor.route {
+                Route::Edit if editor.packages_open => editor.packages_open = false,
                 Route::AddTargets => editor.route = Route::Edit,
                 Route::Edit | Route::SelectTargets => self.snippet_editor = None,
             }
@@ -571,21 +572,26 @@ impl Shell {
         let package = text_input::field(package, ("snippet", Field::Package), Mode::Line, |shell, window, cx| shell.focus_snippet_field(Field::Package, window, cx), cx);
         let packages = (editor.packages_open && on(Field::Package)).then(|| {
             let choices = snippets::package_choices(&self.vault, &editor.package_query);
-            let mut list = div().id("snippet-package-list").max_h(px(220.)).overflow_y_scroll().p_1().rounded(px(12.)).bg(rgb(theme::SURFACE)).border_1().border_color(rgb(theme::SURFACE_ACTIVE)).shadow_lg();
+            let mut list = div().id("snippet-package-list").p_1().rounded(px(12.)).bg(rgb(theme::SURFACE)).border_1().border_color(rgb(theme::SURFACE_ACTIVE)).shadow_lg();
             if choices.is_empty() {
                 list = list.child(div().px_3().py_2().text_sm().text_color(rgb(theme::TEXT_MUTED)).child(tr("Create a new package by typing the name")));
             }
             for (i, choice) in choices.into_iter().enumerate() {
                 let text = match &choice {
                     PackageChoice::Existing(_, label) => label.clone(),
-                    PackageChoice::Create(name) => format!("Create \"{name}\""),
+                    PackageChoice::Create(name) => termian_native::ui_format!("Create \"{name}\"", "Создать «{name}»", name = name),
                 };
                 list = list.child(menu_row(format!("snippet-package-{i}"), &text, false, false).on_click(cx.listener(move |shell, _, _, cx| {
                     shell.choose_package(Some(choice.clone()));
                     cx.notify();
                 })));
             }
-            gpui::deferred(div().absolute().top_full().left_0().right_0().mt_1().child(list))
+            list
+        });
+        let package = super::dialog::dropdown(package, packages, cx, |shell, _| {
+            if let Some(editor) = &mut shell.snippet_editor {
+                editor.packages_open = false;
+            }
         });
 
         let script_on = on(Field::Script);
@@ -614,7 +620,7 @@ impl Shell {
             .rounded(px(18.))
             .bg(rgb(theme::SURFACE))
             .child(div().flex().items_center().gap_3().child(tile("snippets", theme::TILE_BLUE).size(px(36.)).rounded(px(12.))).child(label))
-            .child(div().relative().child(package).children(packages))
+            .child(package)
             .child(script);
 
         let menu = editor.menu_open.then(|| div().absolute().top(px(56.)).right(px(50.)).child(self.snippet_menu_rows(snippet.id, saved, cx)));
@@ -1079,7 +1085,7 @@ impl Shell {
 
     fn render_shell_history(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let panel = self.shell_history.as_ref()?;
-        let head = header("Shell History")
+        let head = header(tr("Shell history"))
             .child(dots("history-dots").on_click(cx.listener(|shell, _, _, cx| {
                 if let Some(panel) = &mut shell.shell_history {
                     panel.menu_open = !panel.menu_open;

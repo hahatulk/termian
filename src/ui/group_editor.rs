@@ -93,6 +93,7 @@ impl Shell {
         match text_input::edit("group-label", Some(&mut editor.group.label), &event.keystroke, Mode::Line, cx) {
             Key::Edited => self.save_group_draft(),
             Key::Enter => {}
+            Key::Escape if editor.parents_open => editor.parents_open = false,
             Key::Escape => self.group_editor = None,
             Key::Ignored => return,
         }
@@ -160,7 +161,7 @@ impl Shell {
             .id("group-parent")
             .surface_feedback(theme::INPUT)
             .child(super::hosts::colored_icon("group", 14.))
-            .child(div().flex_1().text_color(rgb(if parent.is_some() { theme::TEXT } else { theme::TEXT_MUTED })).child(parent.unwrap_or_else(|| "Parent Group".into())))
+            .child(div().flex_1().text_color(rgb(if parent.is_some() { theme::TEXT } else { theme::TEXT_MUTED })).child(parent.unwrap_or_else(|| tr("Parent Group").into())))
             .child(svg().path(icon("caret_down")).size(px(10.)).text_color(rgb(theme::TEXT_MUTED)))
             .on_click(cx.listener(|shell, _, _, cx| {
                 if let Some(editor) = &mut shell.group_editor {
@@ -179,16 +180,21 @@ impl Shell {
                     cx.notify();
                 }))
             };
-            let mut list = div().id("group-parent-list").max_h(px(220.)).overflow_y_scroll().p_1().rounded(px(12.)).bg(rgb(theme::INPUT)).shadow_lg().child(choice(None, tr("No group").into(), cx));
+            let mut list = div().id("group-parent-list").p_1().rounded(px(12.)).bg(rgb(theme::INPUT)).shadow_lg().child(choice(None, tr("No group").into(), cx));
             for choice_group in self.vault.parent_choices(group.id) {
                 list = list.child(choice(Some(choice_group.id), self.vault.group_path(choice_group.id), cx));
             }
-            gpui::deferred(div().absolute().top_full().left_0().right_0().mt_1().child(list))
+            list
+        });
+        let picker = super::dialog::dropdown(picker, parents, cx, |shell, _| {
+            if let Some(editor) = &mut shell.group_editor {
+                editor.parents_open = false;
+            }
         });
 
         let general = card(tr("General"))
             .child(div().flex().items_center().gap_3().child(tile("group", theme::TILE_BLUE).size(px(36.)).rounded(px(12.))).child(label))
-            .child(div().relative().child(picker).children(parents));
+            .child(picker);
 
         let menu = editor.menu_open.then(|| {
             let disabled = editor.is_new;

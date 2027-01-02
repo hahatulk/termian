@@ -172,8 +172,8 @@ async fn client(
         .add_encoding(VncEncoding::DesktopSizePseudo)
         .build()?
         .try_start()
-        .await?
-        .finish()?)
+        .await.context("VNC · RFB handshake")?
+        .finish().context("VNC · RFB session")?)
 }
 
 async fn type_text(vnc: &VncClient, text: &str) -> Result<()> {
@@ -203,11 +203,31 @@ pub async fn run(
     mut input: Receiver<Input>,
     out: Output,
 ) -> Result<()> {
+    let started = std::time::Instant::now();
+    let step = |status: &str, detail: &str| {
+        out.progress(status, format!("+{} ms  {detail}  {}", started.elapsed().as_millis(), crate::language::text(status)));
+    };
     let vnc = timeout(Duration::from_secs(30), async {
-        let mut stream = TcpStream::connect((p.host.as_str(), p.port)).await?;
+        let mut stream = if let Some((port, token)) = &p.vpn_relay {
+            step("Connecting to the server through VPN…", "TCP → VPN relay");
+            let mut stream = TcpStream::connect((std::net::Ipv4Addr::LOCALHOST, *port)).await.context("VNC · VPN relay")?;
+            stream.write_all(token.as_bytes()).await.context("VNC · VPN relay authentication")?;
+            stream
+        } else {
+            step("Opening a TCP connection to the server…", "TCP");
+            TcpStream::connect((p.host.as_str(), p.port)).await.with_context(|| format!("VNC · TCP :{}", p.port))?
+        };
         match p.vnc_transport {
-            VncTransport::Unencrypted => client(stream, password).await,
-            VncTransport::Tls => client(tls(stream, &p.host).await?, password).await,
+            VncTransport::Unencrypted => {
+                step("Starting the VNC session…", "RFB");
+                client(stream, password).await
+            }
+            VncTransport::Tls => {
+                step("Negotiating TLS…", "TLS");
+                let stream = tls(stream, &p.host).await?;
+                step("Starting the VNC session…", "TLS OK → RFB");
+                client(stream, password).await
+            }
             VncTransport::VeNCrypt => {
                 let auth = if !p.user.is_empty() {
                     X509Auth::Plain
@@ -216,8 +236,11 @@ pub async fn run(
                 } else {
                     X509Auth::None
                 };
-                negotiate(&mut stream, auth).await?;
+                step("Starting the VNC session…", "VeNCrypt");
+                negotiate(&mut stream, auth).await.context("VNC · VeNCrypt")?;
+                step("Negotiating TLS…", "VeNCrypt → TLS");
                 let mut stream = tls(stream, &p.host).await?;
+                step("Starting the VNC session…", "TLS OK → RFB");
                 if matches!(auth, X509Auth::Plain) {
                     stream.write_u32(p.user.len().try_into()?).await?;
                     stream.write_u32(password.len().try_into()?).await?;
@@ -228,8 +251,8 @@ pub async fn run(
             }
         }
     })
-    .await??;
-    out.status("Connected");
+    .await.context("VNC · timeout (30 s)")??;
+    out.connected(format!("+{} ms  RFB OK", started.elapsed().as_millis()));
     let mut image = ColorImage::new([1, 1], Color32::BLACK);
     let mut buttons = 0u8;
     let mut dirty = false;

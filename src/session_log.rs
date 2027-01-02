@@ -174,7 +174,7 @@ pub fn prune(dir: &Path, now: SystemTime, max_age: Duration) -> usize {
 /// `Nov 13, 2026`, the first line of a Logs row (local time).
 pub fn date_label(at: i64) -> String {
     use chrono::TimeZone;
-    chrono::Local.timestamp_opt(at, 0).single().map(|t| t.format("%b %d, %Y").to_string()).unwrap_or_default()
+    chrono::Local.timestamp_opt(at, 0).single().map(|t| t.format(crate::language::text("%b %d, %Y")).to_string()).unwrap_or_default()
 }
 
 pub fn clock_label(connected: i64) -> String {
@@ -186,10 +186,10 @@ pub fn clock_label(connected: i64) -> String {
 pub fn duration_label(connected: i64, disconnected: i64) -> String {
     let seconds = disconnected.saturating_sub(connected).max(0);
     match seconds {
-        0..=59 => format!("{seconds}s"),
-        60..=3599 => format!("{}m {}s", seconds / 60, seconds % 60),
-        3600..=86399 => format!("{}h {}m", seconds / 3600, seconds / 60 % 60),
-        _ => format!("{}d {}h", seconds / 86400, seconds / 3600 % 24),
+        0..=59 => ui_format!("{}s", "{} с", seconds),
+        60..=3599 => ui_format!("{}m {}s", "{} мин {} с", seconds / 60, seconds % 60),
+        3600..=86399 => ui_format!("{}h {}m", "{} ч {} мин", seconds / 3600, seconds / 60 % 60),
+        _ => ui_format!("{}d {}h", "{} д {} ч", seconds / 86400, seconds / 3600 % 24),
     }
 }
 
@@ -197,7 +197,7 @@ pub fn duration_label(connected: i64, disconnected: i64) -> String {
 pub fn log_tab_title(label: &str, connected: i64) -> String {
     use chrono::TimeZone;
     let time = chrono::Local.timestamp_opt(connected, 0).single().map(|t| t.format("%H:%M:%S").to_string()).unwrap_or_default();
-    format!("Log: {label}, {time} {}", date_label(connected))
+    ui_format!("Log: {label}, {time} {}", "Лог: {label}, {time} {}", date_label(connected), label = label, time = time)
 }
 
 /// `21:05 - 22:40`, with `(+1d)` when the session ran past midnight.
@@ -208,7 +208,7 @@ pub fn times_label(connected: i64, disconnected: i64) -> String {
     };
     let days = (end.date_naive() - start.date_naive()).num_days();
     let range = format!("{} - {}", start.format("%H:%M"), end.format("%H:%M"));
-    if days == 0 { range } else { format!("{range} (+{days}d)") }
+    if days == 0 { range } else { ui_format!("{range} (+{days}d)", "{range} (+{days} д)", range = range, days = days) }
 }
 
 pub fn device_name() -> String {
@@ -411,14 +411,20 @@ pub fn delete_all(history: &mut [crate::vault::HistoryEntry], dir: &Path) -> Cle
 /// Result line under the cleanup buttons; `remote` is the cloud's answer, if
 /// the cloud is configured.
 pub fn cleared_text(cleared: Cleared, remote: Option<Result<crate::cloud::LogsRemoved, String>>) -> String {
-    let cloud = match remote {
-        None => String::new(),
-        Some(Err(error)) => format!(" Облако: {error}"),
-        Some(Ok(crate::cloud::LogsRemoved::Unsupported)) => " Сервер не поддерживает удаление логов.".into(),
-        Some(Ok(crate::cloud::LogsRemoved::Removed(n))) => format!(" В облаке удалено логов: {n}."),
-    };
-    let partial = if cleared.failed == 0 { String::new() } else { format!(" Ошибок очистки на устройстве: {}.", cleared.failed) };
-    format!("Удалено записей: {}, лишних файлов: {}.{partial}{cloud}", cleared.entries, cleared.files)
+    let mut messages = vec![ui_format!(
+        "Deleted entries: {}, extra files: {}.", "Удалено записей: {}, лишних файлов: {}.", cleared.entries, cleared.files
+    )];
+    if cleared.failed > 0 {
+        messages.push(ui_format!("Local cleanup errors: {}.", "Ошибок очистки на устройстве: {}.", cleared.failed));
+    }
+    if let Some(result) = remote {
+        messages.push(match result {
+            Err(error) => ui_format!("Cloud: {error}", "Облако: {error}", error = error),
+            Ok(crate::cloud::LogsRemoved::Unsupported) => crate::language::text("The server does not support log deletion.").into(),
+            Ok(crate::cloud::LogsRemoved::Removed(n)) => ui_format!("Logs deleted from the cloud: {n}.", "В облаке удалено логов: {n}.", n = n),
+        });
+    }
+    messages.join(" ")
 }
 
 #[cfg(test)]
@@ -643,8 +649,8 @@ mod tests {
         assert_eq!(clear(&mut history, dir.path(), 0), Cleared { entries: 2, files: 2, failed: 0 });
         assert!(history.is_empty() && dir.path().join("notes.txt").exists());
         assert_eq!(period_start(Duration::ZERO, now), 0);
-        assert_eq!(cleared_text(Cleared { entries: 3, files: 1, failed: 0 }, None), "Удалено записей: 3, лишних файлов: 1.");
-        assert!(cleared_text(Cleared::default(), Some(Ok(crate::cloud::LogsRemoved::Removed(4)))).ends_with(" В облаке удалено логов: 4."));
-        assert!(cleared_text(Cleared::default(), Some(Ok(crate::cloud::LogsRemoved::Unsupported))).ends_with("не поддерживает удаление логов."));
+        assert_eq!(cleared_text(Cleared { entries: 3, files: 1, failed: 0 }, None), "Deleted entries: 3, extra files: 1.");
+        assert!(cleared_text(Cleared::default(), Some(Ok(crate::cloud::LogsRemoved::Removed(4)))).ends_with(" Logs deleted from the cloud: 4."));
+        assert!(cleared_text(Cleared::default(), Some(Ok(crate::cloud::LogsRemoved::Unsupported))).ends_with("does not support log deletion."));
     }
 }

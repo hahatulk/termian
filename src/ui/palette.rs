@@ -58,11 +58,12 @@ impl Shell {
         // A connection started from a New Tab takes its place, as in the legacy client.
         let launcher = matches!(self.tabs.active().kind, TabKind::Launcher).then(|| self.tabs.active().id);
         match item {
+            Item::Host { id, .. } if launcher.is_some() => return self.launch(vec![id], window, cx),
             Item::Host { id, .. } => self.connect_host(id, window, cx),
             Item::QuickConnect(text) => {
                 if let Some(target) = parse_destination(&text) {
                     let label = text.trim().trim_start_matches("ssh ").to_owned();
-                    self.open_ssh(label, None, target, window, cx);
+                    self.choose_quick_vpn(label, target, None, window, cx);
                 }
             }
             Item::LocalTerminal => self.open_local_terminal(window, cx),

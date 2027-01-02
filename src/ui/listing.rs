@@ -296,6 +296,7 @@ impl Shell {
             _ => 200.,
         };
         let mut panel = menu_panel("list-menu").w(px(width)).p_2().rounded(px(12.))
+            .max_h(window.viewport_size().height.min(px(360.))).overflow_y_scroll()
             .tab_group().track_focus(&self.list_menu_focus).on_key_down(cx.listener(Self::list_menu_key));
         match kind {
             MenuKind::View(key) => {
@@ -308,7 +309,6 @@ impl Shell {
                 }
             }
             MenuKind::Sort(key) => {
-                panel = panel.max_h(window.viewport_size().height).overflow_y_scroll();
                 let sort = self.listing(key).sort;
                 let extra = [SortOrder::Manual, SortOrder::Cpu, SortOrder::Ram, SortOrder::Disk, SortOrder::Address];
                 for (i, order) in SortOrder::ALL.into_iter().chain(extra.into_iter().filter(|_| key == "hosts")).enumerate() {
