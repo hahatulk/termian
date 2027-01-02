@@ -14,7 +14,7 @@ use termian_native::session::SshTarget;
 use termian_native::tabs::{TabId, TabKind};
 use termian_native::theme;
 use termian_native::vault::{Host, HostId, Vault};
-use termian_native::vpn::{self, Action, Profile, Status, Tunnel, Usage};
+use termian_native::vpn::{self, Action, Profile, ProxyKind, Status, Tunnel, Usage};
 use uuid::Uuid;
 use zeroize::Zeroizing;
 
@@ -81,6 +81,7 @@ enum PassphraseCheck {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Field {
     Name,
+    Server,
     Username,
     Password,
     Passphrase,
@@ -102,6 +103,8 @@ impl Editor {
     fn fields(&self) -> &'static [Field] {
         use Field::*;
         match &self.profile {
+            Profile::WireGuard { .. } => &[Name, Endpoint, Inside],
+            Profile::Proxy { .. } => &[Name, Server, Username, Password, Inside],
             Profile::OpenVpn { passphrase: Some(_), .. } => &[Name, Passphrase, Username, Password, Endpoint, Inside],
             _ => &[Name, Username, Password, Endpoint, Inside],
         }
@@ -113,8 +116,9 @@ impl Editor {
             (Field::Endpoint, _) => Some(&mut self.endpoint),
             (Field::Inside, _) => Some(&mut self.inside),
             (Field::Passphrase, Profile::OpenVpn { passphrase: Some(value), .. }) => Some(value),
-            (Field::Username, Profile::OpenVpn { username, .. }) => Some(username),
-            (Field::Password, Profile::OpenVpn { password, .. }) => Some(password),
+            (Field::Server, Profile::Proxy { server, .. }) => Some(server),
+            (Field::Username, Profile::OpenVpn { username, .. } | Profile::Proxy { username, .. }) => Some(username),
+            (Field::Password, Profile::OpenVpn { password, .. } | Profile::Proxy { password, .. }) => Some(password),
             _ => None,
         }
     }
@@ -130,7 +134,7 @@ fn hint(text: &str) -> Div {
 
 fn profile_name(profile: &Profile) -> String {
     let protocol = match profile {
-        Profile::OpenVpn { .. } => "OpenVPN",
+        Profile::OpenVpn { .. } | Profile::WireGuard { .. } | Profile::Proxy { .. } => profile.protocol(),
         Profile::L2tp { .. } => return tr("L2TP/IPsec requires a system VPN. Import an OpenVPN profile.").into(),
         Profile::Previous { .. } => return tr("Edit the tunnel to set up a Termian VPN.").into(),
     };
@@ -346,11 +350,12 @@ impl Shell {
         editor.importing = Some(ticket);
         editor.passphrase_check = None;
         editor.error = None;
+        let wireguard = matches!(editor.profile, Profile::WireGuard { .. });
         let selection = cx.prompt_for_paths(gpui::PathPromptOptions {
             files: true,
             directories: false,
             multiple: false,
-            prompt: Some(tr("Import .ovpn").into()),
+            prompt: Some(tr(if wireguard { "Import .conf" } else { "Import .ovpn" }).into()),
         });
         cx.spawn_in(w, async move |this, cx| {
             let path = selection.await.ok().and_then(Result::ok).flatten().and_then(|v| v.into_iter().next());
@@ -359,7 +364,8 @@ impl Shell {
                     cx.background_executor()
                         .spawn(async move {
                             let name = path.file_stem().and_then(|s| s.to_str()).unwrap_or_default().to_owned();
-                            vpn::import_ovpn(&path).map(|p| (name, p))
+                            let import = if wireguard { vpn::import_wireguard } else { vpn::import_ovpn };
+                            import(&path).map(|p| (name, p))
                         })
                         .await,
                 )
@@ -378,10 +384,10 @@ impl Shell {
                         if editor.name.trim().is_empty() {
                             editor.name = name;
                         }
-                        editor.focus = if matches!(profile, Profile::OpenVpn { passphrase: Some(_), .. }) {
-                            Field::Passphrase
-                        } else {
-                            Field::Username
+                        editor.focus = match profile {
+                            Profile::OpenVpn { passphrase: Some(_), .. } => Field::Passphrase,
+                            Profile::WireGuard { .. } => Field::Name,
+                            _ => Field::Username,
                         };
                         editor.profile = profile;
                         text_input::reset(cx);
@@ -444,6 +450,9 @@ impl Shell {
         } else {
             if editor.importing.is_some() {
                 return;
+            }
+            if let Profile::Proxy { server, .. } = &mut editor.profile {
+                *server = server.trim().to_owned();
             }
             Some(Tunnel {
                 id: editor.id,
@@ -512,21 +521,49 @@ impl Shell {
                     cx,
                 ))
             };
-        let mut body = div().flex().flex_col().gap_2().child(field(Field::Name, "Name", &editor.name));
-        let (username, password) = match &editor.profile {
+        let loading = editor.importing.is_some();
+        let proxies = [ProxyKind::Socks5, ProxyKind::Http, ProxyKind::Https].map(|proxy| Profile::Proxy {
+            proxy, server: String::new(), username: String::new(), password: String::new(),
+        });
+        let protocols = [blank(), Profile::WireGuard { wireguard: String::new() }].into_iter().chain(proxies);
+        let selector = div().flex().flex_wrap().gap_1().text_sm().children(protocols.map(|profile| {
+            let name = profile.protocol();
+            let active = editor.profile.protocol() == name;
+            let kind = if active { Kind::Accent } else { Kind::Regular };
+            dialog::button(name, name, kind, loading).when(!loading && !active, |d| {
+                d.on_click(cx.listener(move |sh, _, w, cx| {
+                    let Some(editor) = &mut sh.vpn.editor else { return };
+                    editor.profile = profile.clone();
+                    editor.focus = if matches!(editor.profile, Profile::Proxy { .. }) { Field::Server } else { Field::Name };
+                    editor.endpoint.clear();
+                    editor.inside.clear();
+                    editor.passphrase_check = None;
+                    editor.error = None;
+                    text_input::reset(cx);
+                    w.focus(&sh.vpn_focus);
+                    cx.notify();
+                }))
+            })
+        }));
+        let mut body = div().flex().flex_col().gap_2().child(selector).child(field(Field::Name, "Name", &editor.name));
+        let credentials = |username: &str, password: &str| {
+            div().flex().gap_2().child(field(Field::Username, "Username", username))
+                .child(field(Field::Password, "Password", password))
+        };
+        if let Profile::Proxy { server, username, password, .. } = &editor.profile {
+            return body.child(field(Field::Server, "Proxy address (host:port)", server))
+                .child(credentials(username, password))
+                .child(hint("Leave both fields empty if the proxy does not require authentication."))
+                .child(field(Field::Inside, "Proxy test destination (IP:port)", &editor.inside))
+                .child(hint("Proxies apply only to Termian. Select one for a host or connect it before opening a local terminal."));
+        }
+        let import = if matches!(editor.profile, Profile::WireGuard { .. }) { "Import .conf" } else { "Import .ovpn" };
+        body = body.child(div().flex().items_center().gap_2()
+            .child(dialog::button("vpn-import", tr(import), Kind::Regular, loading)
+                .when(!loading, |d| d.on_click(cx.listener(|sh, _, w, cx| sh.import_vpn(w, cx)))))
+            .child(div().flex_1().min_w_0().truncate().child(editor.profile.server().to_owned())));
+        match &editor.profile {
             Profile::OpenVpn { config, username, password, passphrase } => {
-                let loading = editor.importing.is_some();
-                body = body.child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap_2()
-                        .child(
-                            dialog::button("vpn-import", tr("Import .ovpn"), Kind::Regular, loading)
-                                .when(!loading, |d| d.on_click(cx.listener(|sh, _, w, cx| sh.import_vpn(w, cx)))),
-                        )
-                        .child(div().flex_1().min_w_0().truncate().child(editor.profile.server().to_owned())),
-                );
                 if let Some(value) = passphrase {
                     let checking = matches!(editor.passphrase_check, Some(PassphraseCheck::Running(_)));
                     let label = if checking { tr("Checking…") } else { tr("Check") };
@@ -557,15 +594,13 @@ impl Shell {
                 } else {
                     "Leave the username and password empty for certificate login."
                 }));
-                (username, password)
+                body = body.child(credentials(username, password));
             }
-            Profile::Previous { .. } | Profile::L2tp { .. } => return body,
-        };
-        body = body.child(div().flex().gap_2().child(field(Field::Username, "Username", username)).child(field(
-            Field::Password,
-            "Password",
-            password,
-        )));
+            Profile::WireGuard { .. } => {
+                body = body.child(hint("Choose a WireGuard .conf with one interface and one peer. Scripts are not supported."));
+            }
+            _ => return body,
+        }
         body.child(div().h(px(1.)).bg(rgb(theme::SURFACE_ACTIVE)).my_1())
             .child(field(Field::Endpoint, "Availability check: public IP or IP:port (optional)", &editor.endpoint))
             .child(field(Field::Inside, "Connection test: internal IP or IP:port (optional)", &editor.inside))
@@ -664,9 +699,12 @@ impl Shell {
 
     fn tunnel_card(&self, tunnel: Arc<Tunnel>, usage: Option<Usage>, cx: &mut Context<Self>) -> Div {
         let id = tunnel.id;
-        let busy = self.vpn.busy.contains(&id) || usage.is_none();
+        let busy = self.vpn.busy.contains(&id) || usage.as_ref().is_none_or(|u| u.status == Some(Status::Starting));
         let usage = usage.unwrap_or_default();
+        let proxy = matches!(tunnel.profile, Profile::Proxy { .. });
         let status = match usage.status {
+            Some(Status::Up) if proxy => tr("Connected"),
+            Some(Status::Up) if cfg!(target_os = "macos") && usage.manual => tr("System VPN connected."),
             Some(Status::Up) if usage.manual => tr("VPN connected manually."),
             Some(Status::Up) => tr("Connected"),
             Some(Status::Down) => tr("Disconnected"),
@@ -680,7 +718,7 @@ impl Shell {
         let disconnect = usage.manual || (usage.sessions == 0 && usage.owned);
         let name = tunnel.name.clone();
         let subtitle = profile_name(&tunnel.profile);
-        let supported = matches!(tunnel.profile, Profile::OpenVpn { .. });
+        let supported = tunnel.profile.supported();
         div()
             .p_4()
             .flex()
@@ -713,7 +751,7 @@ impl Shell {
                         .items_center()
                         .gap_3()
                         .flex_wrap()
-                        .child(hint(if busy { tr("Checking…") } else { status }))
+                        .child(hint(if busy && usage.status != Some(Status::Starting) { tr("Checking…") } else { status }))
                         .when(usage.sessions > 0, |d| d.child(format!("{}: {}", tr("Sessions"), usage.sessions)))
                         .when_some(usage.message, |d, result| {
                             let is_error = result.is_err();
@@ -741,7 +779,7 @@ impl Shell {
                         .child(if disconnect {
                             action(Action::Disconnect, "Disconnect", Kind::Regular)
                         } else {
-                            action(Action::Connect, "Connect VPN", Kind::Accent)
+                            action(Action::Connect, if proxy { "Connect" } else { "Connect VPN" }, Kind::Accent)
                         }),
                 )
             })
@@ -755,7 +793,12 @@ impl Shell {
             .flex_col()
             .gap_3()
             .child(div().text_xl().font_weight(FontWeight::SEMIBOLD).child(tr("VPN tunnels")))
-            .child(hint("For local commands, connect one VPN manually, then open a new terminal."))
+            .child(hint(if cfg!(target_os = "macos") {
+                "Connect VPN applies the profile's routes and DNS to all apps on this Mac. The first connection requires macOS approval."
+            } else {
+                "For local commands, connect one VPN manually, then open a new terminal."
+            }))
+            .child(hint("Proxies apply only to Termian. Select one for a host or connect it before opening a local terminal."))
             .child(hint("Sync includes VPN profiles, keys and passwords in the encrypted Personal Vault snapshot."));
         if let Some(error) = &self.vpn.error {
             body = body.child(hint(error));

@@ -3,7 +3,8 @@ use std::net::IpAddr;
 
 use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
-use tokio::net::TcpStream;
+use std::sync::Arc;
+use tokio_rustls::{rustls, TlsConnector};
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -19,7 +20,7 @@ impl SshRoute {
     }
 }
 
-pub(super) trait Transport: AsyncRead + AsyncWrite + Unpin + Send + 'static {}
+pub(crate) trait Transport: AsyncRead + AsyncWrite + Unpin + Send + 'static {}
 impl<T: AsyncRead + AsyncWrite + Unpin + Send + 'static> Transport for T {}
 
 pub(crate) fn endpoint(value: &str, default_port: u16) -> Option<(&str, u16)> {
@@ -88,55 +89,98 @@ fn rejected(reason: &'static str) -> io::Error {
     io::Error::other(reason)
 }
 
-pub(super) async fn proxy_connect(proxy: &str, host: &str, port: u16) -> io::Result<TcpStream> {
-    let mut stream = TcpStream::connect(proxy_address(proxy)?).await?;
-    negotiate_proxy(&mut stream, proxy, host, port).await?;
-    Ok(stream)
+#[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ProxyKind {
+    Socks5,
+    Http,
+    Https,
 }
 
-pub(super) fn proxy_address(proxy: &str) -> io::Result<(&str, u16)> {
-    let (scheme, address) = proxy
-        .split_once("://")
-        .ok_or_else(|| rejected("Use http://host:port or socks5://host:port for the SSH proxy."))?;
-    let default_port = match scheme {
-        "http" => 8080,
-        "socks5" => 1080,
-        _ => {
-            return Err(rejected(
-                "Use http://host:port or socks5://host:port for the SSH proxy.",
-            ))
+impl ProxyKind {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Socks5 => "SOCKS5",
+            Self::Http => "HTTP",
+            Self::Https => "HTTPS",
         }
-    };
-    endpoint(address, default_port).ok_or_else(|| rejected("Invalid SSH proxy address."))
+    }
 }
 
-pub(super) async fn negotiate_proxy(
-    stream: &mut (impl AsyncRead + AsyncWrite + Unpin),
-    proxy: &str,
+pub(super) fn proxy_address(proxy: &str) -> io::Result<(ProxyKind, &str, u16)> {
+    let invalid = || rejected("Use http://host:port, https://host:port or socks5://host:port for the SSH proxy.");
+    let (scheme, address) = proxy.split_once("://").ok_or_else(invalid)?;
+    let (kind, default_port) = match scheme {
+        "http" => (ProxyKind::Http, 8080),
+        "https" => (ProxyKind::Https, 443),
+        "socks5" => (ProxyKind::Socks5, 1080),
+        _ => return Err(invalid()),
+    };
+    let (host, port) = endpoint(address, default_port).ok_or_else(|| rejected("Invalid SSH proxy address."))?;
+    Ok((kind, host, port))
+}
+
+pub(crate) async fn negotiate_proxy(
+    socket: impl Transport,
+    proxy: ProxyKind,
     host: &str,
-    port: u16,
-) -> io::Result<()> {
-    if !valid_hostname(host) || port == 0 {
-        return Err(rejected("Invalid SSH destination."));
-    }
-    if proxy.starts_with("http://") {
-        http_connect(stream, host, port).await
+    credentials: Option<(&str, &str)>,
+    target: Option<(&str, u16)>,
+) -> io::Result<Box<dyn Transport>> {
+    let mut stream: Box<dyn Transport> = if proxy == ProxyKind::Https {
+        let config = rustls::ClientConfig::builder_with_provider(Arc::new(
+            rustls::crypto::ring::default_provider(),
+        ))
+        .with_safe_default_protocol_versions()
+        .map_err(io::Error::other)?
+        .with_root_certificates(rustls::RootCertStore::from_iter(
+            webpki_roots::TLS_SERVER_ROOTS.iter().cloned(),
+        ))
+        .with_no_client_auth();
+        let name = rustls::pki_types::ServerName::try_from(host.to_owned())
+            .map_err(|_| io::ErrorKind::InvalidInput)?;
+        Box::new(
+            TlsConnector::from(Arc::new(config))
+                .connect(name, socket)
+                .await?,
+        )
     } else {
-        socks_connect(stream, host, port).await
+        Box::new(socket)
+    };
+    if let Some((destination, port)) = target {
+        let host = destination.trim_matches(['[', ']']);
+        if !valid_hostname(host) || port == 0 {
+            return Err(io::ErrorKind::InvalidInput.into());
+        }
+        match proxy {
+            ProxyKind::Socks5 => socks_connect(&mut stream, host, port, credentials).await?,
+            ProxyKind::Http | ProxyKind::Https => {
+                http_connect(&mut stream, host, port, credentials).await?
+            }
+        }
+    } else if proxy == ProxyKind::Socks5 {
+        socks_auth(&mut stream, credentials).await?;
     }
+    Ok(stream)
 }
 
 async fn http_connect(
     stream: &mut (impl AsyncRead + AsyncWrite + Unpin),
     host: &str,
     port: u16,
+    credentials: Option<(&str, &str)>,
 ) -> io::Result<()> {
+    use base64::{engine::general_purpose::STANDARD, Engine};
+    use zeroize::Zeroizing;
     let destination = authority(host, port);
-    stream
-        .write_all(
-            format!("CONNECT {destination} HTTP/1.1\r\nHost: {destination}\r\n\r\n").as_bytes(),
-        )
-        .await?;
+    let mut request = Zeroizing::new(format!("CONNECT {destination} HTTP/1.1\r\nHost: {destination}\r\n"));
+    if let Some((username, password)) = credentials {
+        let pair = Zeroizing::new(format!("{username}:{password}"));
+        request.push_str("Proxy-Authorization: Basic ");
+        STANDARD.encode_string(pair.as_bytes(), &mut request);
+        request.push_str("\r\n");
+    }
+    request.push_str("\r\n");
+    stream.write_all(request.as_bytes()).await?;
     let mut headers = Vec::new();
     while headers.len() < 16384 {
         headers.push(stream.read_u8().await?);
@@ -149,25 +193,46 @@ async fn http_connect(
             {
                 return Ok(());
             }
-            return Err(rejected("HTTP proxy refused the SSH tunnel."));
+            return Err(rejected("HTTP proxy refused the CONNECT request."));
         }
     }
     Err(rejected("HTTP proxy response headers exceed 16 KiB."))
+}
+
+async fn socks_auth(
+    stream: &mut (impl AsyncRead + AsyncWrite + Unpin),
+    credentials: Option<(&str, &str)>,
+) -> io::Result<()> {
+    let method = if credentials.is_some() { 2 } else { 0 };
+    stream.write_all(&[5, 1, method]).await?;
+    let mut reply = [0; 2];
+    stream.read_exact(&mut reply).await?;
+    if reply != [5, method] {
+        return Err(rejected("SOCKS5 proxy rejected the authentication method."));
+    }
+    if let Some((username, password)) = credentials {
+        let mut auth = zeroize::Zeroizing::new(Vec::with_capacity(513));
+        auth.push(1);
+        for value in [username, password] {
+            auth.push(u8::try_from(value.len()).map_err(|_| rejected("SOCKS5 credentials are too long."))?);
+            auth.extend_from_slice(value.as_bytes());
+        }
+        stream.write_all(&auth).await?;
+        stream.read_exact(&mut reply).await?;
+        if reply != [1, 0] {
+            return Err(rejected("SOCKS5 authentication failed."));
+        }
+    }
+    Ok(())
 }
 
 async fn socks_connect(
     stream: &mut (impl AsyncRead + AsyncWrite + Unpin),
     host: &str,
     port: u16,
+    credentials: Option<(&str, &str)>,
 ) -> io::Result<()> {
-    stream.write_all(&[5, 1, 0]).await?;
-    let mut method = [0; 2];
-    stream.read_exact(&mut method).await?;
-    if method != [5, 0] {
-        return Err(rejected(
-            "SOCKS5 proxy did not accept unauthenticated connections.",
-        ));
-    }
+    socks_auth(stream, credentials).await?;
     let mut request = vec![5, 1, 0];
     match host.parse::<IpAddr>() {
         Ok(IpAddr::V4(ip)) => {
@@ -190,7 +255,7 @@ async fn socks_connect(
     let mut reply = [0; 4];
     stream.read_exact(&mut reply).await?;
     if reply[..3] != [5, 0, 0] {
-        return Err(rejected("SOCKS5 proxy refused the SSH tunnel."));
+        return Err(rejected("SOCKS5 proxy refused the CONNECT request."));
     }
     let len = match reply[3] {
         1 => 4,
@@ -207,11 +272,32 @@ mod tests {
     use super::*;
 
     #[tokio::test]
+    async fn proxy_credentials_are_sent_only_with_the_requested_method() {
+        let (mut client, mut proxy) = tokio::io::duplex(512);
+        let auth = Some(("user", "pass"));
+        proxy.write_all(b"\x05\x02\x01\x00").await.unwrap();
+        socks_auth(&mut client, auth).await.unwrap();
+        let mut bytes = [0; 14];
+        proxy.read_exact(&mut bytes).await.unwrap();
+        assert_eq!(&bytes, b"\x05\x01\x02\x01\x04user\x04pass");
+        proxy.write_all(b"\x05\x00").await.unwrap();
+        assert!(socks_auth(&mut client, auth).await.is_err());
+
+        let (mut client, mut proxy) = tokio::io::duplex(512);
+        proxy.write_all(b"HTTP/1.1 407 Proxy Authentication Required\r\n\r\n").await.unwrap();
+        assert!(http_connect(&mut client, "test.invalid", 22, auth).await.is_err());
+        drop(client);
+        let mut request = String::new();
+        proxy.read_to_string(&mut request).await.unwrap();
+        assert!(request.ends_with("\r\nProxy-Authorization: Basic dXNlcjpwYXNz\r\n\r\n"));
+    }
+
+    #[tokio::test]
     async fn http_connect_preserves_ssh_identification() {
         let (mut client, mut proxy) = tokio::io::duplex(128);
         let (connected, ()) = tokio::join!(
             async {
-                http_connect(&mut client, "::1", 2222).await.unwrap();
+                http_connect(&mut client, "::1", 2222, None).await.unwrap();
                 client.read_u8().await.unwrap()
             },
             async {
@@ -233,7 +319,7 @@ mod tests {
         let (mut client, mut proxy) = tokio::io::duplex(128);
         let (connected, ()) = tokio::join!(
             async {
-                socks_connect(&mut client, "test.invalid", 22)
+                socks_connect(&mut client, "test.invalid", 22, None)
                     .await
                     .unwrap();
                 client.read_u8().await.unwrap()

@@ -13,32 +13,34 @@ Termian is an SSH and SFTP client for macOS, Windows, Linux and Android. Save ho
 | Linux x86_64 | Install the RPM or make the AppImage executable and run it. |
 | Android 8 or later, ARM64 or x86_64 | Install the `.apk`. |
 
+On Windows, Termian downloads and verifies the update while your sessions stay open. Windows PowerShell replaces the EXE after Termian exits. Select **Restart to update** in **Settings > Version** to reopen Termian automatically, or quit normally to use the update next time.
+
 Linux needs a running Secret Service provider to open the Vault. If FUSE is unavailable, launch the AppImage with `--appimage-extract-and-run`.
 
 ## Connect to your first host
 
-1. Open **Servers** and select **New Host**. On Android, choose SSH, RDP or VNC above the address.
+1. Open **Servers** and select **New Host**. On Android, tap **+ > Host** in the Vault and choose SSH, RDP or VNC above the address.
 2. Enter the server address, username and password or SSH key. The desktop editor saves changes automatically. On Android, tap **Save**.
 3. In the desktop list, double-click the host or select it and click **SSH** in the details panel. In grid view, in narrow windows and on Android, select the host once. Before trusting a new host key, compare its fingerprint with the one from your server administrator.
 4. Run `pwd` to check the remote working directory.
 
-Use the path above the host cards to return to a parent group or **All hosts**. On Android, search by name, address or group. Tap the filter beside the search field to sort servers or switch views. Tap a group to open its subgroups or fold its server list. Long-press a group or server for actions.
+Use the path above the host cards to return to a parent group or **All hosts**. On Android, tap **Search** to find a host by name, address or group. Use the sort button to switch between grid and list views. Tap a group card to open it. In list view, tap a group without subgroups to fold its servers. Long-press a group or server for actions.
 
 On desktop, use `Tab` and `Shift+Tab` to move between controls. A thin outline shows which control has keyboard focus. Click in a text field to place the cursor. Hold `Shift` and click to extend the selection.
 
 On desktop, click the dot at the bottom right of a host icon to check reachability. Green means the host replied or its local SSH port accepted a connection. Red means the check failed. The flag at the bottom left comes from a local IP database. On Android, choose **Ping** from the host menu to resolve a hostname. A flag can appear even if the host blocks ping. Private addresses have no flag.
 
-To import named `Host` entries from an SSH config file, select **Import** in the desktop Servers toolbar or tap the arrow beside **New Host** on Android and choose **Import SSH config**. Review the imported settings before connecting. The importer rejects `Include`, `Match` and `ProxyCommand`.
+To import named `Host` entries from an SSH config file, select **Import** in the desktop Servers toolbar or tap **+ > Import SSH config** in the Android Vault. Review the imported settings before connecting. The importer rejects `Include`, `Match` and `ProxyCommand`.
 
 ### Organize hosts
 
-On desktop, click the bookmark on a card to add a favorite. **Favorites** and **Connected** can be combined with a group name or tags. Drag a host onto a folder to move it. Drop it on another host to set the order. Drag a folder onto another folder to nest it, or onto its handle to reorder it. Press Ctrl+Z within 12 seconds to undo a move, rename, tag change or deletion after closing the editor.
+On desktop, click the bookmark on a card to add a favorite. **Favorites** and **Connected** can be combined with a group name or tags. Drag a host onto a folder to move it. Drop it on another host to set the order. Drag a folder onto another folder to nest it. To change the order, drop it on the edit button at the right of the target folder. Press Ctrl+Z within 12 seconds to undo a move, rename, tag change or deletion after closing the editor.
 
-On Android, tap the bookmark on a server card. Use **Favorites** and **Connected** below the search field to filter the list. Tap **Collapse all** or **Expand all** to hide or show grouped servers. Open the filter menu to sort by address, CPU, RAM or disk. Long-press a server and choose **Move** to pick a group and position. For a group, open its editor and tap **Move**. Tap **Undo** beside the search field within 12 seconds to undo a move, rename, tag change or deletion.
+On Android, long-press a server and choose **Favorites** to add or remove a bookmark. Open the sort menu to filter by **Favorites** or **Connected**, or sort by address, CPU, RAM or disk. In list view, the same menu has **Collapse all** and **Expand all**. Long-press a server and choose **Move** to pick a group and position. For a group, open its editor and tap **Move**. Tap **Undo** above the list within 12 seconds to undo a move, rename, tag change or deletion.
 
-On desktop, enter an address in **New Host** or **Host Details**. Changes save as you type. Click **Save** to write the host to the Vault and close the editor without connecting. **Connect** starts a session. Drop-down lists open over the form and scroll independently.
+On desktop, enter an address in **New Host** or **Host Details**. Termian updates the list as you type and saves to disk after a 300 ms pause or when you close the editor. Click **Save** to write the host to the Vault and close the editor without connecting. **Connect** starts a session. Drop-down lists open over the form and scroll independently.
 
-Host Details lets you set the environment, hardware, icon and country. Select a saved **Jump Host** to use that server's SSH credentials. Enable **Resume via tmux** before connecting if the server has tmux and you want to return to a running task after a network interruption.
+Host Details lets you set the environment, hardware, icon and country. On desktop, use the back arrow next to **Environment Variables** or **Select Color Theme** to return to the host form. Select a saved **Jump Host** to use that server's SSH credentials. Enable **Resume via tmux** before connecting if the server has tmux and you want to return to a running task after a network interruption.
 
 Right-click a host to choose a protocol and port for one connection. Telnet and Raw TCP send unencrypted traffic. RDP and VNC open in tabs. Choose **Separate window** to combine multiple RDP sessions in a grid or record input.
 
@@ -60,33 +62,52 @@ Click **Full screen** at the right of the toolbar or press Ctrl+Alt+Enter. The t
 
 ### Use a VPN tunnel
 
-On macOS or Windows, open **VPN > New VPN tunnel**. Select **Import .ovpn** and choose a trusted, self-contained OpenVPN client file (UTF-8, up to 1 MiB) with `remote` and embedded certificates or a peer fingerprint. Use `dev tun` or a named TUN device such as `dev tunrw` or `dev tun0`. Termian rejects scripts, plugins and external certificate files. If the embedded private key is encrypted, enter its passphrase and click **Check** beside the field. Termian checks the passphrase locally without saving the profile or connecting to the VPN. Enter the VPN username and password separately if required. Name the tunnel and select **Save**.
+On macOS or Windows, open **VPN > New VPN tunnel**. Choose OpenVPN, WireGuard, SOCKS5, HTTP or HTTPS.
 
-Select the tunnel under **VPN** in the host editor or when connecting to a new SSH or SFTP address. Use the same VPN for a host and its SSH gateway.
+For **OpenVPN**, select **Import .ovpn** and choose a trusted, self-contained OpenVPN client file (UTF-8, up to 1 MiB) with `remote` and embedded certificates or a peer fingerprint. Use `dev tun` or a named TUN device such as `dev tunrw` or `dev tun0`. Termian rejects scripts, plugins and external certificate files. If the embedded private key is encrypted, enter its passphrase and click **Check** beside the field. Termian checks the passphrase locally without saving the profile or connecting to the VPN. Enter the VPN username and password separately if required. Name the tunnel and select **Save**.
+
+For **WireGuard**, select **Import .conf** and choose a UTF-8 client file up to 1 MiB. Termian accepts one `[Interface]` with `PrivateKey` and `Address` and one `[Peer]` with `PublicKey`, `Endpoint` and `AllowedIPs`. You can include one IPv4 and one IPv6 address, `DNS`, `MTU`, `ListenPort`, `PresharedKey` and `PersistentKeepalive`. Scripts and other directives are rejected. Only addresses in `AllowedIPs` can pass through the tunnel. Include your tunnel DNS servers in those networks.
+
+For **SOCKS5**, **HTTP** or **HTTPS**, enter the proxy address as `host:port` or `[IPv6]:port`. Fill in both username and password if required. SOCKS5 and HTTP send credentials without transport encryption. HTTPS verifies the proxy certificate before sending credentials. Enter a destination IP and port to try **Test connection**. **Check availability** checks the proxy itself. HTTP authentication takes place on the CONNECT request to the destination.
+
+Proxies carry TCP connections inside Termian. The proxy resolves destination hostnames. To use one in a local terminal, click **Connect**, then open a new tab and run a program that supports proxy settings. Other apps keep their system settings. Proxies do not carry ICMP ping. For an SSH-only proxy without credentials, you can also use the **SSH proxy** field with `socks5://`, `http://` or `https://`.
+
+Select the tunnel or proxy under **VPN** in the host editor or when connecting to a new SSH or SFTP address. Use the same VPN for a host and its SSH gateway.
 
 When you open a saved host with a VPN, choose **Via VPN** or **Connect directly**. Use **Connect directly** if you are already on the host's network. The choice applies to this session only. Press Esc to cancel. For a group of hosts, the choice applies to the hosts listed in the dialog. Host pings still use the saved tunnel.
 
 After you choose **Via VPN**, the RDP or VNC tab or window opens immediately. While OpenVPN connects, a live log shows the time of each step, from name resolution and the TLS handshake to tunnel setup. If OpenVPN fails, the log and error stay on screen. SSH and SFTP show the same steps in the login log. Telnet and Raw TCP show them in the terminal. The log excludes passwords, private keys and profile contents. Closing a tab or window while it waits for the VPN leaves other sessions on the same tunnel running.
 
-Termian runs OpenVPN inside the app. It needs no administrator privileges or system network adapter. System routes and DNS settings stay unchanged, even if the server requests a default route. Other apps and unassigned hosts use the normal network. For hostnames inside the tunnel, Termian uses DNS servers supplied through OpenVPN. If none are available, enter the host's IP address. If the tunnel fails, Termian closes the affected connections and never retries them directly.
+On macOS, **Connect VPN** uses the saved OpenVPN or WireGuard profile for all apps, including existing terminal tabs. If the app has no bundled VPN extension, macOS asks for administrator approval to install the Termian VPN helper on the first connection. Termian never receives the administrator password. The helper accepts the approved build for your macOS account. Reconnecting with that build needs no new approval. Updating or rebuilding Termian or switching accounts can require approval again. OpenVPN and WireGuard run in Termian. The helper receives network settings and IP packets.
 
-Sessions across Vaults share one connection per tunnel. Termian disconnects when the last session or test ends. **Connect VPN** keeps the tunnel open for assigned connections until you select **Disconnect** or quit Termian. Active sessions keep the tunnel open until they finish.
+If your build includes the signed Termian VPN extension, move Termian to Applications and approve the extension and VPN configuration in System Settings. Termian passes the profile to the extension when connecting. Neither mode reads the VPN password from Keychain. Vault authentication is separate.
 
-To use the VPN in a local terminal, connect one VPN manually and open a **new** terminal in Termian. The tab title shows the VPN name. Existing tabs keep their original network settings. On macOS, wait for the shell prompt, then use `ping HOST`, `ping -c 3 HOST` or `ssh HOST` in zsh, bash or fish. Programs that support the `socks5h` proxy environment variables, including `curl`, can use the tunnel too. Commands that bypass the shell aliases and ignore proxy settings use the normal network. This includes `/sbin/ping` on macOS.
+The profile and VPN server determine the routes and DNS settings. A split tunnel carries only the specified networks. A default route covers the corresponding IP family. To use the system routes for a host with a saved VPN, choose **Connect directly**. A WireGuard profile can run in only one mode at a time. Select **Disconnect** or quit Termian to stop the system VPN. Only one Termian system VPN can run at a time.
 
-**Check availability** pings the server or checks the public test address outside the tunnel. **Test connection** starts or reuses the tunnel and checks the internal test address through it if you supplied one. Enter an IP for ping or an IP and port for TCP. Enclose IPv6 addresses in brackets when specifying a port.
+To remove the helper, quit Termian and run these commands in Terminal:
+
+```bash
+sudo launchctl bootout system/app.termian.vpn-helper
+sudo rm -f /Library/LaunchDaemons/app.termian.vpn-helper.plist /Library/PrivilegedHelperTools/app.termian.vpn-helper
+```
+
+**Via VPN** and **Test connection** use a separate in-app tunnel without administrator approval. Sessions across Vaults share this tunnel. Termian uses the DNS servers supplied by OpenVPN or configured in the WireGuard profile for hostnames inside it. If none are available, enter the host's IP address. If the tunnel fails, Termian closes the affected connections and never retries them directly.
+
+On Windows, **Connect VPN** keeps the in-app tunnel open. To use it with programs that support `socks5h` proxy settings, open a new local terminal in Termian. **Disconnect** releases the tunnel after the last session or test ends.
+
+For OpenVPN and WireGuard, **Check availability** pings the server or checks the public test address over the system network. **Test connection** starts or reuses the tunnel and checks the internal test address through it if you supplied one. Enter an IP for ping or an IP and port for TCP. Enclose IPv6 addresses in brackets when specifying a port.
 
 Termian keeps saved L2TP/IPsec profiles but cannot start them without a system VPN. To replace one, edit the tunnel and import an OpenVPN profile.
 
-Termian encrypts VPN profiles in `vpn.bin` beside the main Vault. Sync includes the profiles, embedded keys, credentials and test addresses in the encrypted **Personal** snapshot. Other Vaults use the same tunnels by ID. Sync both computers to use the tunnels without importing the files again. If two devices change the same profile, compare the changes before replacing either snapshot. Android preserves the profiles during sync but cannot connect to hosts that require a desktop VPN.
+Termian encrypts VPN and proxy profiles in `vpn.bin` beside the main Vault. Sync includes the profiles, embedded keys, credentials and test addresses in the encrypted **Personal** snapshot. Other Vaults use the same tunnels by ID. Sync both computers to use the tunnels without importing the files again. If two devices change the same profile, compare the changes before replacing either snapshot. Android preserves the profiles during sync but cannot connect to hosts that require a desktop VPN.
 
 ### Use the terminal
 
 Right-click a tab to pin it. Drag a tab onto another tab to reorder it, or onto a terminal pane to split the workspace. Middle-click closes a tab. Select **Restore SSH** within three seconds to reopen a live SSH tab.
 
-On Android, long-press a tab to pin, move, rename or duplicate it. In **Workspace**, choose a second terminal and drag the divider to resize the panes. Use **Rotate split** to switch between rows and columns. **Output** shows traffic, zoom, snippets and command history. Enable shell integration at an empty prompt to copy recent output or record commands. Review the commands before replaying them. Tap a suggestion to complete a command without sending it.
+On Android phones, **Sessions** opens the session list, quick connections and local terminal. In a terminal, tap **+** for a new tab or long-press a tab to pin, move, rename or duplicate it. Tap the grid below the terminal for arrows, symbols and function keys. The three-dot menu opens terminal search. In **Workspace**, choose a second terminal and drag the divider to resize the panes. Use **Rotate split** to switch between rows and columns. **Output** shows traffic, zoom, snippets and command history. Enable shell integration at an empty prompt to copy recent output or record commands. Review the commands before replaying them. Tap a suggestion to complete a command without sending it.
 
-On desktop, select **Output** below the terminal to open the side panel, **Snippets** for saved scripts or **Commands** for shell history. The session header has controls for splitting the terminal, switching to full screen and opening the tab menu. Click the three dots at the top left to open the application menu.
+On desktop, select **Output** below the terminal to open the side panel, **Snippets** for saved scripts or **Commands** for shell history. The session header has controls for splitting the terminal, switching to full screen and opening the tab menu. Click the three dots at the top left for **File access…** (macOS only), **Settings…** and **Quit Termian**. Open Vaults and SFTP from the left sidebar.
 
 On desktop, click a command suggestion to complete the line, then press Enter to run it. Tab goes to the shell even when suggestions are visible.
 
@@ -125,7 +146,7 @@ For other protocols on desktop, open **New Tab > File Clients**. Install OpenSSH
    - **VPN** uses only the selected tunnel. If the tunnel is unavailable, sync stops.
 4. To pause sync for every Vault on this device, turn off **Enable server sync**. Turn it back on to reuse the saved credentials and hourly sync preference.
 
-On desktop, the Sync action appears when the server is configured and sync is enabled. Changing the mode in the **Sync** dialog saves the manual mode and checks for changes again. On an Android phone, tap **Sync** below the server list to set up a server, resume sync or check changes. To switch Vaults, select the current Vault name at the top of **Servers**.
+On desktop, the Sync action appears when the server is configured and sync is enabled. Changing the mode in the **Sync** dialog saves the manual mode and checks for changes again. On an Android phone, open the navigation menu and tap **Sync** to set up a server, resume sync or check changes. To switch Vaults, select the current Vault name at the top of **Servers**.
 
 ### Ask the AI assistant
 
@@ -137,7 +158,7 @@ On desktop, use **+** beside the message to attach files, add terminal output or
 
 Termian saves completed conversations in encrypted files on this device, including sent attachments and shared command output. After restarting, reconnect to the host and enable the assistant. Select **Continue chat** to open the most recent saved conversation. Select the chat title to switch chats or turn off **Autosave this chat**. On Android, choose **Saved chats** in this menu to search the history for this connection or delete a copy. **Clear chat** clears the open conversation. Saved copies stay on the device.
 
-On Android, open the menu at the top left and select **AI assistant**. Enable the assistant for this session and choose **API** to set the provider and model. You can ask a question without a connection. SFTP, RDP and VNC tabs have separate chats without shell access. Tap **+ > Local files** to select UTF-8 text files on your device. In SSH and SFTP, use **+ > Browse server files** to add files from the server. You can attach up to eight files per message, 1 MiB in total. Local attachments are read-only. You can review, apply and undo edits to server files.
+On Android, select **AI assistant** in the navigation menu or tap the assistant icon below the terminal. Enable the assistant for this session and choose **API** to set the provider and model. You can ask a question without a connection. SFTP, RDP and VNC tabs have separate chats without shell access. Tap **+ > Local files** to select UTF-8 text files on your device. In SSH and SFTP, use **+ > Browse server files** to add files from the server. You can attach up to eight files per message, 1 MiB in total. Local attachments are read-only. You can review, apply and undo edits to server files.
 
 For models that support **Effort**, select a level next to the model name or leave it on **Auto**. You can check the level before sending. The reply appears as it arrives. If the provider sends a reasoning summary, tap the timer to expand it. Termian keeps the summary out of saved chats and subsequent requests.
 
@@ -156,7 +177,7 @@ On desktop, **MCP** lets you copy the selected summary or share it for 15 minute
 ### Other tools
 
 - On desktop, open **Tunnels** to set up port forwarding over a matching open SSH or SFTP connection. The terminal panel can start Chrome or Edge with a temporary profile through SOCKS5. Remote Firefox needs Linux, Xpra HTML5 and SSH socket forwarding. Open **New Tab > Network Diagnostics** to check connectivity. You can split terminal tabs and record command macros. The terminal status bar has shortcuts to **Snippets** and **Shell history**.
-- On Android, **New Tab > Network Diagnostics** can resolve a hostname, ping a host or test a TCP port.
+- On Android, **Network Diagnostics** in **Sessions** or **New Tab** can resolve a hostname, ping a host or test a TCP port.
 - For RDP or VNC, choose the protocol in the host editor. Check an unfamiliar RDP certificate fingerprint with the administrator before accepting it.
 
 See the [project specification](spec.md) for protocol limits, storage formats and security settings.
@@ -209,7 +230,9 @@ cargo run --locked --bin termian-native
 
 The [CMake script](remote-desktop/freerdp.cmake) downloads FreeRDP, verifies the archive and installs the libraries under `target/freerdp`. Repeat the CMake step when the script changes or the libraries are missing.
 
-Cargo builds OpenVPN 3 Core, OpenSSL 3 and LZ4 from source through `openvpn-rust-bindings`. The desktop build needs a C++17 compiler and Perl.
+Cargo builds OpenVPN 3 Core, OpenSSL 3 and LZ4 from source through `openvpn-rust-bindings`. WireGuard uses `boringtun` 0.7.1. The desktop build needs a C++17 compiler and Perl.
+
+The macOS client embeds the VPN helper at build time. For a release with the optional system extension, build `termian-vpn` beside the client with `cargo build --release --locked --features macos-vpn-provider --bin termian-vpn`. The [packaging script](scripts/package-macos.sh) needs Developer ID signing and two Base64-encoded provisioning profiles: `APPLE_APP_PROVISION_PROFILE` for `app.termian.desktop` and `APPLE_VPN_PROVISION_PROFILE` for `app.termian.desktop.vpn`. Enable Network Extensions on both App IDs and System Extension installation on the app. Omit both variables to package the client with the helper only.
 
 ### Android
 

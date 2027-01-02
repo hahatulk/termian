@@ -88,6 +88,10 @@ fn main() {
         }
     }
     println!("cargo:rerun-if-changed=src/store/macos.swift");
+    println!("cargo:rerun-if-changed=src/vpn/system/Client.swift");
+    println!("cargo:rerun-if-changed=src/vpn/system/Helper.m");
+    println!("cargo:rerun-if-changed=src/vpn/system/Provider.swift");
+    println!("cargo:rerun-if-changed=src/vpn/system/Bridge.h");
     println!("cargo:rerun-if-env-changed=MACOSX_DEPLOYMENT_TARGET");
     match env::var("CARGO_CFG_TARGET_OS").as_deref() {
         Ok("windows") => {
@@ -121,27 +125,47 @@ fn main() {
     let version = env::var("MACOSX_DEPLOYMENT_TARGET").unwrap_or_else(|_| "11.0".into());
     let status = Command::new("xcrun")
         .args([
-            "--sdk",
-            "macosx",
-            "swiftc",
-            "-parse-as-library",
-            "-O",
-            "-emit-library",
-            "-static",
-            "-target",
-            &format!("{arch}-apple-macosx{version}"),
-            "-sdk",
-            &sdk,
-            "-module-name",
-            "TermianVault",
-            "src/store/macos.swift",
-            "-o",
+            "--sdk", "macosx", "clang", "-target", &format!("{arch}-apple-macosx{version}"),
+            "-Os", "-fobjc-arc", "-framework", "Foundation", "-framework", "Security",
+            "-framework", "SystemConfiguration", "src/vpn/system/Helper.m", "-o",
         ])
-        .arg(out.join("libtermian_vault.a"))
+        .arg(out.join("termian-vpn-helper"))
         .status()
-        .expect("run swiftc");
-    assert!(status.success(), "macOS vault helper failed to compile");
-
+        .expect("run clang");
+    assert!(status.success(), "Termian VPN helper failed to compile");
+    let compile = |module: &str, library: &str, sources: &[&str]| {
+        let status = Command::new(&swiftc)
+            .args([
+                "-parse-as-library",
+                "-O",
+                "-emit-library",
+                "-static",
+                "-target",
+                &format!("{arch}-apple-macosx{version}"),
+                "-sdk",
+                &sdk,
+                "-module-name",
+                module,
+            ])
+            .args(sources)
+            .arg("-o")
+            .arg(out.join(library))
+            .status()
+            .expect("run swiftc");
+        assert!(status.success(), "{module} failed to compile");
+    };
+    compile(
+        "TermianVault",
+        "libtermian_vault.a",
+        &["src/store/macos.swift", "src/vpn/system/Client.swift"],
+    );
+    if env::var_os("CARGO_FEATURE_MACOS_VPN_PROVIDER").is_some() {
+        compile(
+            "TermianVPN",
+            "libtermian_provider.a",
+            &["-import-objc-header", "src/vpn/system/Bridge.h", "src/vpn/system/Provider.swift"],
+        );
+    }
     println!("cargo:rustc-link-search=native={}", out.display());
     println!("cargo:rustc-link-search=native={sdk}/usr/lib/swift");
     println!(

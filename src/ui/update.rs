@@ -1,8 +1,3 @@
-//! Automatic updates (`termian_native::updater`) and the legacy
-//! `update-notice.js`: once an update is downloaded, verified and in place,
-//! a notice in the corner offers a restart. The user chooses when, so open SSH
-//! sessions are never cut off by an update.
-
 use termian_native::{language::text as tr, theme};
 use crate::ui::appearance::rgb;
 use gpui::{div, prelude::*, px, Context, Div, FontWeight, Stateful, Task};
@@ -20,14 +15,14 @@ pub struct UpdateState {
     checking: bool,
     timer: Option<Task<()>>,
     available: Option<Package>,
-    restart_error: Option<String>,
+    pub(super) restart_error: Option<String>,
 }
 
 impl Shell {
     pub(super) fn set_update_settings(&mut self, channel: Channel, schedule: Schedule, cx: &mut Context<Self>) {
         let previous = (self.vault.update_channel, self.vault.update_schedule);
         if self.update.checking || previous == (channel, schedule)
-            || (self.update.status.state == State::Installed && channel != previous.0) {
+            || (self.update.status.state == State::Ready && channel != previous.0) {
             return;
         }
         match self.vaults.update_settings(&mut self.vault, |vault| {
@@ -60,7 +55,7 @@ impl Shell {
 
     fn schedule_update_check(&mut self, delay: Duration, cx: &mut Context<Self>) {
         self.update.timer = None;
-        if self.update.checking || matches!(self.update.status.state, State::Installed | State::Disabled) {
+        if self.update.checking || matches!(self.update.status.state, State::Ready | State::Disabled) {
             return;
         }
         let Some(download) = self.vault.update_schedule.mode.automatic_download() else { return };
@@ -80,7 +75,7 @@ impl Shell {
     }
 
     fn begin_update_check(&mut self, download: bool, cx: &mut Context<Self>) {
-        if self.update.checking || matches!(self.update.status.state, State::Installed | State::Disabled) {
+        if self.update.checking || matches!(self.update.status.state, State::Ready | State::Disabled) {
             return;
         }
         let channel = self.vault.update_channel;
@@ -135,15 +130,15 @@ impl Shell {
                     cx.notify();
                 });
             }
-            let installed = task.await;
-            let _ = this.update(cx, |shell, cx| shell.finish_update(installed.map(|()| Some(version)), cx));
+            let ready = task.await;
+            let _ = this.update(cx, |shell, cx| shell.finish_update(ready.map(|()| Some(version)), cx));
         })
         .detach();
     }
 
     fn finish_update(&mut self, result: Result<Option<String>, String>, cx: &mut Context<Self>) {
         match result {
-            Ok(Some(version)) => self.update.status.set(State::Installed, Some(version), None),
+            Ok(Some(version)) => self.update.status.set(State::Ready, Some(version), None),
             Ok(None) => self.update.status.set(State::Idle, None, None),
             Err(error) => {
                 eprintln!("[Termian] Update failed: {error}");
@@ -171,14 +166,14 @@ impl Shell {
 
     pub fn render_update_notice(&mut self, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
         let status = &self.update.status;
-        let installed = status.state == State::Installed;
+        let ready = status.state == State::Ready;
         let version = status.version.as_ref()?;
-        if installed && self.update.dismissed
-            || !installed && (status.state != State::Available || self.update.dismissed_available.as_ref() == Some(version)) {
+        if ready && self.update.dismissed
+            || !ready && (status.state != State::Available || self.update.dismissed_available.as_ref() == Some(version)) {
             return None;
         }
-        let (title, text, action) = if installed {
-            (termian_native::ui_format!("Termian {version} is ready", "Termian {version} установлен", version = version), self.update.restart_error.clone()
+        let (title, text, action) = if ready {
+            (termian_native::ui_format!("Termian {version} is ready", "Termian {version} готов к установке", version = version), self.update.restart_error.clone()
                 .unwrap_or_else(|| tr("Новая версия запустится после перезапуска. Открытые SSH-сессии при перезапуске закроются.").into()), tr("Перезапустить"))
         } else {
             (termian_native::ui_format!("Termian {version} is available", "Доступен Termian {version}", version = version), tr("Скачать обновление можно в Settings → Version.").into(), tr("Скачать"))
@@ -209,7 +204,7 @@ impl Shell {
                         .justify_end()
                         .gap_2()
                         .child(notice_button("update-later", tr("Позже"), false).on_click(cx.listener(move |shell, _, _, cx| {
-                            if installed {
+                            if ready {
                                 shell.update.dismissed = true;
                             } else {
                                 shell.update.dismissed_available = shell.update.status.version.clone();
@@ -217,7 +212,7 @@ impl Shell {
                             cx.notify();
                         })))
                         .child(notice_button("update-action", action, true).on_click(cx.listener(move |shell, _, _, cx| {
-                            if installed { shell.restart_for_update(cx); }
+                            if ready { shell.restart_for_update(cx); }
                             else { shell.download_update(cx); }
                         }))),
                 ),

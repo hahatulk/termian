@@ -496,6 +496,29 @@ impl Vault {
         self.hosts.iter().filter(|h| group.is_none() || self.is_within(h.group, group)).collect()
     }
 
+    pub fn group_host_counts(&self) -> std::collections::HashMap<GroupId, usize> {
+        use std::collections::{HashMap, HashSet};
+        let parents: HashMap<_, _> = self.groups.iter().map(|g| (g.id, g.parent)).collect();
+        let mut direct = HashMap::new();
+        for group in self.hosts.iter().filter_map(|h| h.group) {
+            *direct.entry(group).or_insert(0usize) += 1;
+        }
+        let mut totals = HashMap::new();
+        let mut seen = HashSet::new();
+        for (group, count) in direct {
+            seen.clear();
+            let mut current = Some(group);
+            while let Some(id) = current {
+                if !seen.insert(id) {
+                    break;
+                }
+                *totals.entry(id).or_insert(0) += count;
+                current = parents.get(&id).copied().flatten();
+            }
+        }
+        totals
+    }
+
     /// Path from the root to `group`, inclusive.
     pub fn breadcrumbs(&self, group: Option<GroupId>) -> Vec<&Group> {
         let mut path = Vec::new();
@@ -1392,6 +1415,10 @@ pub(crate) mod tests {
         let v = vault();
         assert_eq!(labels(v.hosts_under(Some(1))), ["Office VPN", "Ugoloc Prod"]);
         assert_eq!(labels(v.hosts_under(Some(3))), ["Ugoloc Prod"]);
+        let counts = v.group_host_counts();
+        for group in &v.groups {
+            assert_eq!(counts.get(&group.id).copied().unwrap_or(0), v.hosts_under(Some(group.id)).len());
+        }
     }
 
     #[test]

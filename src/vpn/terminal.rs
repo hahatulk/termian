@@ -105,6 +105,9 @@ async fn destination(socket: &mut tokio::net::TcpStream, token: &str) -> io::Res
 pub(super) async fn serve(mut local: tokio::net::TcpStream, network: &Network, token: &str) -> io::Result<()> {
     let (socks, host, port) = timeout(Duration::from_secs(3), destination(&mut local, token)).await??;
     if port == 0 {
+        if network.is_proxy() {
+            return local.write_all(b"proxy").await;
+        }
         let (reply, address) = timeout(Duration::from_secs(10), network.probe(&host, 0, false)).await?;
         let result = match (reply, address) {
             (Reply::Echo(Some(ms)), Some(ip)) => format!("reply from {ip}: time={ms:.2} ms"),
@@ -188,7 +191,12 @@ pub fn command(mode: &str) -> io::Result<bool> {
         if result.starts_with("reply from ") {
             received = true;
         } else if result != "timeout" {
-            eprintln!("ping: {host}: {}", if result == "unresolved" { "unknown host" } else { "VPN disconnected" });
+            let message = match result.as_str() {
+                "unresolved" => "unknown host",
+                "proxy" => "TCP proxies do not support ICMP",
+                _ => "VPN disconnected",
+            };
+            eprintln!("ping: {host}: {message}");
             return Ok(false);
         }
         println!("icmp_seq={sequence} {result}");

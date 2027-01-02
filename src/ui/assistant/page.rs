@@ -528,7 +528,7 @@ impl Shell {
         }
         strip = strip.child(div().id(gpui::SharedString::from(format!("thinking-{id}")))
             .flex().items_center().gap_1().font_weight(FontWeight::SEMIBOLD).icon_feedback()
-            .child(gpui::svg().path(crate::ui::assets::icon(if p.expanded { "caret_down" } else { "arrow_right" }))
+            .child(gpui::svg().path(crate::ui::assets::icon(if p.expanded { "caret_down" } else { "sftp_chevron" }))
                 .size(px(12.)).text_color(rgb(theme::TEXT_MUTED)))
             .child(label)
             .on_click(cx.listener(move |shell, _, _, cx| {

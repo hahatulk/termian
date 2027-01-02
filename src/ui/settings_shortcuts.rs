@@ -10,6 +10,7 @@ use gpui::{div, prelude::*, px, AnyElement, Context, Div, FontWeight, Keystroke,
 use termian_native::shortcuts::{self, ShortcutSettings, ACTIONS};
 use termian_native::theme;
 
+use super::assets::glyph;
 use super::pointer::PointerFeedback;
 use super::text_input::{self, Mode};
 use super::settings::{action_button, Field, Menu, SettingsWindow, MUTED};
@@ -162,7 +163,9 @@ impl SettingsWindow {
                         d.child(div().text_size(px(13.)).text_color(rgb(MUTED)).child(format!("+  {suffix}")))
                     })
                     .when_some(conflict.filter(|_| editing), |d, other| {
-                        d.child(div().text_size(px(12.)).text_color(rgb(0xf0bc6b)).child(format!("⚠ {}", termian_native::ui_format!("This will disable the shortcut for \"{other}\"", "Сочетание для действия «{other}» будет отключено", other = tr(other)))))
+                        d.child(div().flex().items_center().gap_1().text_size(px(12.)).text_color(rgb(0xf0bc6b))
+                            .child(glyph("alert", 14., 0xf0bc6b))
+                            .child(termian_native::ui_format!("This will disable the shortcut for \"{other}\"", "Сочетание для действия «{other}» будет отключено", other = tr(other))))
                     }),
             )
             .child(div().text_size(px(13.)).text_color(rgb(MUTED)).child(description.to_owned()))
@@ -245,15 +248,16 @@ impl SettingsWindow {
                     .child(
                         div()
                             .flex()
+                            .items_center()
                             .gap(px(10.))
-                            .when(selected, |d| d.child(div().text_color(rgb(MUTED)).child("✓")))
+                            .when(selected, |d| d.child(glyph("check", 14., MUTED)))
                             .when(removable, |d| {
                                 d.child(
                                     div()
                                         .id(SharedString::from(format!("shortcut-scheme-remove-{choice}")))
                                         .rounded_sm().icon_feedback()
-                                        .text_color(rgb(theme::ERROR))
-                                        .child("✕")
+                                        .size(px(20.)).flex().items_center().justify_center()
+                                        .child(glyph("close", 12., theme::ERROR))
                                         .on_click(cx.listener(move |settings, _, _, cx| {
                                             cx.stop_propagation();
                                             settings.menu = None;

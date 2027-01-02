@@ -533,16 +533,19 @@ impl Shell {
             }
         };
         let back = (step != Step::Kind).then(|| {
-            div().id("wizard-back").flex().items_center().gap_1().rounded_sm().icon_feedback().text_sm().text_color(rgb(theme::TEXT_MUTED)).child("‹ Back").on_click(cx.listener(|shell, _, window, cx| {
-                if let Some(editor) = &mut shell.rules.editor {
-                    if let Some(step) = editor.wizard {
-                        editor.wizard = Some(wizard::back(editor.rule.kind, step));
-                        editor.host_query = None;
+            div().id("wizard-back").flex().items_center().gap_1().rounded_sm().icon_feedback().text_sm().text_color(rgb(theme::TEXT_MUTED))
+                .child(super::assets::glyph("arrow_left", 16., theme::TEXT_MUTED))
+                .child(tr("Back"))
+                .on_click(cx.listener(|shell, _, window, cx| {
+                    if let Some(editor) = &mut shell.rules.editor {
+                        if let Some(step) = editor.wizard {
+                            editor.wizard = Some(wizard::back(editor.rule.kind, step));
+                            editor.host_query = None;
+                        }
                     }
-                }
-                window.focus(&shell.editor_focus);
-                cx.notify();
-            }))
+                    window.focus(&shell.editor_focus);
+                    cx.notify();
+                }))
         });
         div()
             .flex()

@@ -11,7 +11,7 @@ use gpui::{
 use termian_native::terminal_settings::themes;
 use termian_native::theme;
 use termian_native::desktop_host::Desktop;
-use termian_native::vault::{EnvVar, Identity, IdentityKind, SshKey};
+use termian_native::vault::{EnvVar, IdentityKind, SshKey};
 
 use super::pointer::PointerFeedback;
 use super::assets::icon;
@@ -60,6 +60,24 @@ pub(super) fn choice(id: String, label: &str, value: Option<&str>, checked: bool
 pub(super) fn list(id: &str) -> Stateful<Div> {
     // Menus open over other rows: clicks must not reach them.
     div().id(SharedString::from(id.to_owned())).p_1().rounded(px(12.)).bg(rgb(theme::INPUT)).shadow_lg()
+}
+
+pub(super) fn choice_list(
+    id: &'static str,
+    count: usize,
+    height: f32,
+    cx: &Context<Shell>,
+    row: impl Fn(&Shell, usize, &mut Context<Shell>) -> Stateful<Div> + 'static,
+) -> Stateful<Div> {
+    let shell = cx.entity();
+    list(id).flex().flex_col().child(
+        gpui::uniform_list("editor-choices", count, move |range, _, cx| {
+            shell.update(cx, |shell, cx| range.map(|index| row(shell, index, cx)).collect())
+        })
+        .w_full()
+        .min_h_0()
+        .h(px(height * count.min(7) as f32)),
+    )
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -131,9 +149,10 @@ impl Shell {
             .on_click(cx.listener(move |shell, _, _, cx| shell.toggle_credentials_menu(menu, cx)))
     }
 
-    fn identity_choices<'a>(&self, identities: impl IntoIterator<Item = &'a Identity>, selected: Option<u64>, cx: &mut Context<Self>) -> Stateful<Div> {
-        let mut menu = list("credentials-identities");
-        for identity in identities {
+    fn identity_choices(&self, identities: impl Iterator<Item = usize>, selected: Option<u64>, cx: &mut Context<Self>) -> Stateful<Div> {
+        let indices: Vec<_> = identities.collect();
+        choice_list("credentials-identities", indices.len(), 44., cx, move |shell, index, cx| {
+            let identity = &shell.vault.identities[indices[index]];
             let id = identity.id;
             let account = match &identity.kind {
                 IdentityKind::Rdp { domain } if !domain.is_empty() && !identity.username.contains('\\') => {
@@ -143,68 +162,63 @@ impl Shell {
             };
             let detail = std::iter::once(account)
                 .chain(identity.password.as_ref().map(|_| "••••••".to_owned()))
-                .chain(identity.key.and_then(|k| self.vault.key(k)).map(|k| k.label.clone()))
+                .chain(identity.key.and_then(|k| shell.vault.key(k)).map(|k| k.label.clone()))
                 .filter(|s| !s.is_empty())
                 .collect::<Vec<_>>()
                 .join(", ");
-            menu = menu.child(
-                menu_row(format!("credentials-identity-{id}"), "", false, false)
-                    .h(px(44.))
-                    .gap_2()
-                    .child(super::hosts::colored_icon("identity", 14.))
-                    .child(div().flex_1().min_w_0().flex().flex_col()
-                        .child(div().truncate().child(identity.label.clone()))
-                        .child(div().truncate().text_xs().text_color(rgb(theme::TEXT_MUTED)).child(detail)))
-                    .children((selected == Some(id)).then(credential_check))
-                    .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
-                    .on_click(cx.listener(move |shell, _, _, cx| {
-                        let Some(editor) = &mut shell.host_editor else { return };
-                        editor.credentials_menu = None;
-                        if editor.host.identity != Some(id) {
-                            editor.host.identity = Some(id);
-                            editor.desktop.message.clear();
-                            if selected.is_none() {
-                                editor.host.username = None;
-                                editor.field = Field::Label;
-                            }
-                            shell.autosave();
+            menu_row(format!("credentials-identity-{id}"), "", false, false)
+                .h(px(44.))
+                .gap_2()
+                .child(super::hosts::colored_icon("identity", 14.))
+                .child(div().flex_1().min_w_0().flex().flex_col()
+                    .child(div().truncate().child(identity.label.clone()))
+                    .child(div().truncate().text_xs().text_color(rgb(theme::TEXT_MUTED)).child(detail)))
+                .children((selected == Some(id)).then(credential_check))
+                .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
+                .on_click(cx.listener(move |shell, _, _, cx| {
+                    let Some(editor) = &mut shell.host_editor else { return };
+                    editor.credentials_menu = None;
+                    if editor.host.identity != Some(id) {
+                        editor.host.identity = Some(id);
+                        editor.desktop.message.clear();
+                        if selected.is_none() {
+                            editor.host.username = None;
+                            editor.field = Field::Label;
                         }
-                        cx.notify();
-                    })),
-            );
-        }
-        menu
+                        shell.autosave();
+                    }
+                    cx.notify();
+                }))
+        })
     }
 
     fn key_choices(&self, selected: Option<u64>, certificates_only: bool, cx: &mut Context<Self>) -> Stateful<Div> {
-        let mut menu = list("credentials-keys");
-        let mut keys = self.vault.keys.iter().filter(|key| !certificates_only || key.certificate.is_some()).peekable();
-        if keys.peek().is_none() {
+        let indices: Vec<_> = self.vault.keys.iter().enumerate()
+            .filter_map(|(i, key)| (!certificates_only || key.certificate.is_some()).then_some(i)).collect();
+        if indices.is_empty() {
             let message = if certificates_only { tr("No saved certificates") } else { tr("No saved keys") };
-            return menu.child(menu_row("credentials-keys-empty".into(), message, false, true));
+            return list("credentials-keys").child(menu_row("credentials-keys-empty".into(), message, false, true));
         }
-        for key in keys {
+        choice_list("credentials-keys", indices.len(), 32., cx, move |shell, index, cx| {
+            let key = &shell.vault.keys[indices[index]];
             let id = key.id;
             let usable = key.private_key.is_some();
             let detail = if usable { key_type(key) } else { tr("Unavailable").to_owned() };
-            menu = menu.child(
-                menu_row(format!("credentials-key-{id}"), "", false, !usable)
-                    .gap_2()
-                    .child(div().flex_1().min_w_0().truncate().child(key.label.clone()))
-                    .child(div().max_w(px(120.)).truncate().text_color(rgb(theme::TEXT_MUTED)).child(detail))
-                    .children((selected == Some(id)).then(credential_check))
-                    .when(usable, |d| d.on_click(cx.listener(move |shell, _, _, cx| {
-                        let Some(editor) = &mut shell.host_editor else { return };
-                        editor.credentials_menu = None;
-                        if editor.host.key != Some(id) {
-                            editor.host.key = Some(id);
-                            shell.autosave();
-                        }
-                        cx.notify();
-                    }))),
-            );
-        }
-        menu
+            menu_row(format!("credentials-key-{id}"), "", false, !usable)
+                .gap_2()
+                .child(div().flex_1().min_w_0().truncate().child(key.label.clone()))
+                .child(div().max_w(px(120.)).truncate().text_color(rgb(theme::TEXT_MUTED)).child(detail))
+                .children((selected == Some(id)).then(credential_check))
+                .when(usable, |d| d.on_click(cx.listener(move |shell, _, _, cx| {
+                    let Some(editor) = &mut shell.host_editor else { return };
+                    editor.credentials_menu = None;
+                    if editor.host.key != Some(id) {
+                        editor.host.key = Some(id);
+                        shell.autosave();
+                    }
+                    cx.notify();
+                })))
+        })
     }
 
     /// Legacy «Credentials»: Username (saved identities are suggested while it
@@ -213,7 +227,7 @@ impl Shell {
         let Some(editor) = &self.host_editor else { return Vec::new() };
         let host = &editor.host;
         let open = editor.credentials_menu;
-        let identities = self.vault.identities.iter().filter(|identity| identity.matches_host(host));
+        let identities = self.vault.identities.iter().enumerate().filter(|(_, identity)| identity.matches_host(host));
         if let Some(identity) = self.vault.host_identity(host) {
             let mode = CredentialsMenu::Identities;
             let value = self.credential_value("credentials-identity-field", "identity", identity.label.clone(), Some(identity.subtitle().to_owned()), mode, cx);
@@ -227,7 +241,7 @@ impl Shell {
                 cx.notify();
             }));
             let anchor = field_box(open == Some(mode)).px_0().gap_0().child(value).child(clear);
-            let menu = (open == Some(mode)).then(|| self.identity_choices(identities, Some(identity.id), cx));
+            let menu = (open == Some(mode)).then(|| self.identity_choices(identities.map(|(i, _)| i), Some(identity.id), cx));
             return vec![credentials_picker(anchor, menu, cx)];
         }
 
@@ -235,9 +249,9 @@ impl Shell {
         let suggestions = if open.is_none() && editor.picker.is_none() && !editor.suggestions_hidden && editor.field == Field::Username && self.editor_focus.is_focused(window) {
             let typed = username.to_lowercase();
             let mut matches = identities
-                .filter(|i| typed.is_empty() || i.label.to_lowercase().contains(&typed) || i.username.to_lowercase().contains(&typed))
+                .filter(|(_, i)| typed.is_empty() || i.label.to_lowercase().contains(&typed) || i.username.to_lowercase().contains(&typed))
                 .peekable();
-            matches.peek().is_some().then(|| self.identity_choices(matches, None, cx))
+            matches.peek().is_some().then(|| self.identity_choices(matches.map(|(i, _)| i), None, cx))
         } else {
             None
         };
@@ -374,7 +388,7 @@ impl Shell {
 
         for (field, label, placeholder, value) in [
             (Field::JumpHosts, tr("Jump hosts"), "[user@]host[:port], ...", settings.route.jumps.as_str()),
-            (Field::SshProxy, tr("SSH proxy"), "http://host:port / socks5://host:port", settings.route.proxy.as_str()),
+            (Field::SshProxy, tr("SSH proxy"), "http://, https://, socks5://", settings.route.proxy.as_str()),
             (Field::IdentityFile, tr("Identity files"), tr("Absolute paths, separated by semicolons"), editor.identity_files.as_str()),
         ] {
             rows.push(div().flex().flex_col().gap_1()
@@ -468,15 +482,7 @@ impl Shell {
 
     /// A panel that takes the form's place: its own header with a back arrow.
     pub(super) fn render_host_panel(&self, panel: Panel, window: &Window, cx: &mut Context<Self>) -> Div {
-        let back = div()
-            .id("editor-panel-back")
-            .size(px(28.))
-            .flex()
-            .items_center()
-            .justify_center()
-            .rounded(px(12.))
-            .hover(super::pointer::hover)
-            .child(svg().path(icon("arrow_left")).size(px(14.)).text_color(rgb(theme::TEXT)))
+        let back = super::dialog::back_button("editor-panel-back")
             .on_click(cx.listener(|shell, _, _, cx| {
                 if let Some(editor) = &mut shell.host_editor {
                     editor.panel = None;
@@ -513,7 +519,7 @@ impl Shell {
                 .justify_center()
                 .rounded(px(12.))
                 .hover(super::pointer::hover)
-                .child(svg().path(icon("close")).size(px(10.)).text_color(rgb(theme::TEXT_MUTED)))
+                .child(svg().path(icon("close")).size(px(12.)).text_color(rgb(theme::TEXT_MUTED)))
                 .on_click(cx.listener(move |shell, _, _, cx| {
                     if let Some(editor) = &mut shell.host_editor {
                         if i < editor.host.settings.env.len() {
@@ -543,7 +549,7 @@ impl Shell {
                 .items_center()
                 .gap_2()
                 .text_color(rgb(theme::TEXT))
-                .child(svg().path(icon("plus")).size(px(12.)).text_color(rgb(theme::TEXT)))
+                .child(svg().path(icon("plus")).size(px(15.)).text_color(rgb(theme::TEXT)))
                 .child(tr("Add variable"))
                 .on_click(cx.listener(|shell, _, window, cx| {
                     if let Some(editor) = &mut shell.host_editor {

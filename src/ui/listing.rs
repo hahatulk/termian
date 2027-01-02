@@ -94,14 +94,18 @@ impl Shell {
 
     /// Cards laid out as the section's view: as many columns as fit (legacy
     /// cards are at least about 220 px wide), or one.
-    pub(crate) fn cards(&self, key: &str) -> Div {
+    pub(crate) fn card_columns(&self, key: &str) -> u16 {
         const GAP: f32 = 12.;
         let (min_card, max_columns) = if key == "hosts" { (264., 4) } else { (220., 8) };
-        let columns = match self.listing(key).view {
+        match self.listing(key).view {
             ViewMode::Grid => (((self.cards_width.get() + GAP) / (min_card + GAP)).floor() as u16).clamp(1, max_columns),
             ViewMode::List => 1,
-        };
-        div().grid().grid_cols(columns).gap(px(if columns == 1 { 3. } else { GAP }))
+        }
+    }
+
+    pub(crate) fn cards(&self, key: &str) -> Div {
+        let columns = self.card_columns(key);
+        div().grid().grid_cols(columns).gap(px(if columns == 1 { 3. } else { 12. }))
     }
 
     /// Items in the section's order, without those the search leaves out.

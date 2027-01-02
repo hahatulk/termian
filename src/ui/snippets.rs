@@ -207,7 +207,7 @@ impl Shell {
                     cx.notify();
                 }));
             body = body.child(
-                breadcrumb_row().pt_3().child(crumb).child(div().text_color(rgb(theme::TEXT_MUTED)).child("›")).child(div().text_color(rgb(theme::TEXT)).child(package.label.clone())),
+                breadcrumb_row().pt_3().child(crumb).child(super::assets::glyph("sftp_chevron", 11., theme::TEXT_MUTED)).child(div().text_color(rgb(theme::TEXT)).child(package.label.clone())),
             );
         } else if !vault.packages.is_empty() {
             body = body.child(section_title(tr("Packages"))).child(self.cards("snippets").children(self.listed("snippets", &vault.packages, |p| p.label.as_str(), |p| p.id).into_iter().map(|p| self.render_package_card(p, cx))));
@@ -674,16 +674,7 @@ impl Shell {
 
     fn render_target_picker(&self, editor: &SnippetEditor, focused: bool, cx: &mut Context<Self>) -> Div {
         let adding = editor.route == Route::AddTargets;
-        let back = div()
-            .id("targets-back")
-            .surface_feedback(theme::SURFACE)
-            .size(px(28.))
-            .flex()
-            .items_center()
-            .justify_center()
-            .rounded(px(12.))
-            .bg(rgb(theme::SURFACE_ACTIVE))
-            .child(svg().path(icon("arrow_left")).size(px(12.)).text_color(rgb(theme::TEXT)))
+        let back = dialog::back_button("targets-back")
             .on_click(cx.listener(move |shell, _, _, cx| {
                 if let Some(editor) = &mut shell.snippet_editor {
                     if adding {
@@ -728,7 +719,7 @@ impl Shell {
                 );
                 for g in self.vault.breadcrumbs(Some(group)) {
                     let target = g.id;
-                    crumbs = crumbs.child(div().text_color(rgb(theme::TEXT_MUTED)).child("›")).child(
+                    crumbs = crumbs.child(super::assets::glyph("sftp_chevron", 11., theme::TEXT_MUTED)).child(
                         div().id(SharedString::from(format!("targets-crumb-{target}"))).rounded_sm().icon_feedback().text_color(rgb(if target == group { theme::TEXT } else { theme::ACCENT })).child(g.label.clone()).on_click(cx.listener(move |shell, _, _, cx| {
                             if let Some(editor) = &mut shell.snippet_editor {
                                 editor.picker_group = Some(target);

@@ -17,7 +17,7 @@ icons!(
     "arrow_down", "chat_compose", "chat_settings", "chat_effort", "chat_chevron", "chat_close", "chat_edit", "chat_attach", "chat_run", "chat_prompt",
     "brand", "assistant", "copy", "paste", "arrow_up", "stop", "gear", "servers", "open_folder", "tunnel", "history", "code", "key", "hosts", "keychain", "port_forwarding", "snippets", "known_hosts", "logs", "group", "debian", "ubuntu", "ping",
     "linux", "terminal", "rdp", "vnc", "audio", "serial", "new_host", "search", "grid", "tag", "sync", "download", "upload",
-    "close", "plus", "sftp", "identity", "file", "folder", "link", "arrow_left", "arrow_right", "local", "connect",
+    "close", "plus", "minus", "sftp", "identity", "file", "folder", "link", "arrow_left", "arrow_right", "local", "connect",
     "rename", "trash", "archive", "extract", "sftp_arrow", "sftp_chevron", "sftp_eye_off",
     "check", "alert", "edit", "dots", "pf_local", "pf_remote", "pf_dynamic", "bookmark", "bookmark_filled", "snippets_package", "side_panel", "theme", "spinner_arc", "person", "cloud_sync", "cloud_upload", "cloud_download", "workspace", "broadcast", "expand", "collapse", "calendar", "list", "sorting", "vaults", "caret_down", "agent", "backspace", "charset", "env", "collapse_right", "navigate", "new_tab", "users", "privacy_lock", "privacy_open",
 );
@@ -52,6 +52,11 @@ impl AssetSource for Assets {
 
 pub fn icon(name: &str) -> SharedString {
     format!("icons/{name}.svg").into()
+}
+
+pub(super) fn glyph(name: &str, size: f32, color: u32) -> gpui::Svg {
+    use gpui::prelude::*;
+    gpui::svg().path(icon(name)).size(gpui::px(size)).flex_none().text_color(super::appearance::rgb(color))
 }
 
 #[cfg(windows)]

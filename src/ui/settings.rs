@@ -18,7 +18,7 @@ use super::pointer::PointerFeedback;
 use super::text_input::{self, Mode};
 use crate::Shell;
 
-gpui::actions!(termian, [OpenSettings, OpenVaults, OpenSftp, OpenFileAccess, Quit]);
+gpui::actions!(termian, [OpenSettings, OpenFileAccess, Quit]);
 
 pub use termian_native::settings_menu::Tab;
 use termian_native::settings_menu::AppItem;
@@ -188,16 +188,6 @@ pub fn install_actions(main: crate::MainWindow, cx: &mut App) {
             let _ = main.update(cx, |shell, _, cx| shell.open_settings(None, cx));
         });
     });
-    cx.on_action(move |_: &OpenVaults, cx| {
-        cx.defer(move |cx| {
-            let _ = main.update(cx, |shell, window, cx| shell.show_pinned(0, window, cx));
-        });
-    });
-    cx.on_action(move |_: &OpenSftp, cx| {
-        cx.defer(move |cx| {
-            let _ = main.update(cx, |shell, window, cx| shell.show_pinned(1, window, cx));
-        });
-    });
     let file_access = std::rc::Rc::new(std::cell::RefCell::new(None));
     cx.on_action(move |_: &OpenFileAccess, cx| {
         let file_access = file_access.clone();
@@ -250,20 +240,12 @@ impl Shell {
 
     pub fn render_app_menu(&self, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
         let at = self.app_menu.as_ref()?.at;
-        let mut menu = AppItem::COMMON.to_vec();
-        if cfg!(target_os = "macos") {
-            menu.insert(menu.len() - 1, AppItem::FileAccess);
-        }
-        let items = menu.into_iter().map(|item| {
-            let action: Box<dyn gpui::Action> = match item {
-                AppItem::Settings => Box::new(OpenSettings),
-                AppItem::Vaults => Box::new(OpenVaults),
-                AppItem::Sftp => Box::new(OpenSftp),
-                AppItem::FileAccess => Box::new(OpenFileAccess),
-                AppItem::Quit => Box::new(Quit),
-            };
-            (tr(item.title()), action)
-        });
+        let items: Vec<(AppItem, Box<dyn gpui::Action>)> = vec![
+            #[cfg(target_os = "macos")]
+            (AppItem::FileAccess, Box::new(OpenFileAccess)),
+            (AppItem::Settings, Box::new(OpenSettings)),
+            (AppItem::Quit, Box::new(Quit)),
+        ];
         let panel = super::host_editor::menu_panel("app-menu")
             .tab_group()
             .track_focus(&self.app_menu_focus)
@@ -282,8 +264,8 @@ impl Shell {
                     _ => {}
                 }
             }))
-            .children(items.into_iter().enumerate().map(|(i, (label, action))| {
-                super::host_editor::menu_row(format!("app-menu-{i}"), label, false, false)
+            .children(items.into_iter().enumerate().map(|(i, (item, action))| {
+                super::host_editor::menu_row(format!("app-menu-{i}"), tr(item.title()), false, false)
                     .on_click(cx.listener(move |shell, _, window, cx| {
                         shell.close_app_menu(window, cx);
                         window.dispatch_action(action.boxed_clone(), cx);
@@ -297,17 +279,6 @@ impl Shell {
                     .child(super::motion::popover(panel, "app-menu-enter")))
                 .into_any_element(),
         )
-    }
-}
-
-impl Shell {
-    fn show_pinned(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
-        if self.privacy_locked() { return; }
-        let id = self.tabs.all()[index].id;
-        self.tabs.activate(id);
-        window.activate_window();
-        window.focus(&self.root_focus);
-        cx.notify();
     }
 }
 
@@ -690,9 +661,8 @@ impl SettingsWindow {
                         .items_center()
                         .justify_center()
                         .rounded(px(6.))
-                        .text_color(rgb(ERROR_TONE))
                         .menu_feedback(true)
-                        .child("✕")
+                        .child(super::assets::glyph("close", 13., ERROR_TONE))
                         .on_click(cx.listener(move |settings, _, _, cx| {
                             if settings.editing.as_ref().is_some_and(|(e, _)| *e == Field::App(forget_ext.clone())) {
                                 settings.editing = None;
@@ -847,7 +817,7 @@ impl SettingsWindow {
         let status = shell.update.status.clone();
         let selected_channel = shell.vault.update_channel;
         let schedule = shell.vault.update_schedule;
-        let settings_error = shell.update.settings_error.clone();
+        let settings_error = shell.update.settings_error.clone().or_else(|| shell.update.restart_error.clone());
         let text = status.text(|ms| {
             use chrono::TimeZone;
             chrono::Local.timestamp_millis_opt(ms as i64).single().map(|t| t.format("%d.%m.%Y, %H:%M:%S").to_string()).unwrap_or_default()
@@ -889,14 +859,14 @@ impl SettingsWindow {
             (Channel::PreRelease, "settings-update-pre-release", tr("Pre-release")),
         ].map(|(channel, id, label)| {
             let selected = selected_channel == channel;
-            let disabled = busy || status.state == State::Installed || selected;
+            let disabled = busy || status.state == State::Ready || selected;
             action_button(id, label, selected, disabled)
                 .when(selected, |d| d.opacity(1.))
                 .when(!disabled, |d| d.on_click(cx.listener(move |settings, _, _, cx| {
                     settings.shell.update(cx, |shell, cx| shell.set_update_settings(channel, shell.vault.update_schedule, cx));
                 })))
         });
-        let button = if status.state == State::Installed {
+        let button = if status.state == State::Ready {
             action_button("settings-update-restart", tr("Перезапустить и обновить"), true, false)
                 .on_click(cx.listener(|settings, _, _, cx| settings.shell.update(cx, |shell, cx| shell.restart_for_update(cx))))
         } else {

@@ -3,7 +3,7 @@ use crate::session::route::valid_hostname;
 use std::{io::Read, path::Path};
 use zeroize::{Zeroize, Zeroizing};
 
-const MAX_CONFIG: usize = 1024 * 1024;
+pub(super) const MAX_CONFIG: usize = 1024 * 1024;
 
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(untagged, deny_unknown_fields)]
@@ -14,6 +14,15 @@ pub enum Profile {
         password: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         passphrase: Option<String>,
+    },
+    WireGuard {
+        wireguard: String,
+    },
+    Proxy {
+        proxy: super::ProxyKind,
+        server: String,
+        username: String,
+        password: String,
     },
     L2tp {
         server: String,
@@ -36,6 +45,11 @@ impl Drop for Profile {
             Self::OpenVpn { config, username, password, passphrase } => {
                 passphrase.zeroize();
                 config.zeroize();
+                username.zeroize();
+                password.zeroize();
+            }
+            Self::WireGuard { wireguard } => wireguard.zeroize(),
+            Self::Proxy { username, password, .. } => {
                 username.zeroize();
                 password.zeroize();
             }
@@ -293,14 +307,25 @@ fn parse(source: &str) -> Result<Parsed, String> {
     Ok(output)
 }
 
-pub fn import_ovpn(path: &Path) -> Result<Profile, String> {
-    if !path.extension().is_some_and(|s| s.eq_ignore_ascii_case("ovpn")) || !path.is_file() {
+fn read_config(path: &Path, extension: &str, invalid: fn() -> String) -> Result<Zeroizing<String>, String> {
+    if !path.extension().is_some_and(|s| s.eq_ignore_ascii_case(extension)) || !path.is_file() {
         return Err(invalid());
     }
     let mut source = Zeroizing::new(String::new());
     std::fs::File::open(path)
         .and_then(|f| f.take(MAX_CONFIG as u64 + 1).read_to_string(&mut source))
         .map_err(|_| invalid())?;
+    Ok(source)
+}
+
+pub fn import_wireguard(path: &Path) -> Result<Profile, String> {
+    let mut source = read_config(path, "conf", super::wireguard::invalid)?;
+    super::wireguard::Config::parse(&source)?;
+    Ok(Profile::WireGuard { wireguard: std::mem::take(&mut *source) })
+}
+
+pub fn import_ovpn(path: &Path) -> Result<Profile, String> {
+    let source = read_config(path, "ovpn", invalid)?;
     let mut parsed = parse(&source)?;
     let (username, password) = parsed.inline.unwrap_or_default();
     Ok(Profile::OpenVpn {
@@ -312,9 +337,32 @@ pub fn import_ovpn(path: &Path) -> Result<Profile, String> {
 }
 
 impl Profile {
+    pub fn protocol(&self) -> &'static str {
+        match self {
+            Self::WireGuard { .. } => "WireGuard",
+            Self::OpenVpn { .. } => "OpenVPN",
+            Self::Proxy { proxy, .. } => proxy.name(),
+            _ => "VPN",
+        }
+    }
+
+    pub fn supported(&self) -> bool {
+        matches!(self, Self::OpenVpn { .. } | Self::WireGuard { .. } | Self::Proxy { .. })
+    }
+
+    pub(super) fn validate(&self) -> Result<(), String> {
+        match self {
+            Self::WireGuard { wireguard } => super::wireguard::Config::parse(wireguard).map(|_| ()),
+            Self::Proxy { .. } => super::proxy::validate(self),
+            Self::OpenVpn { .. } => self.input().map(|_| ()),
+            _ => Err(super::missing()),
+        }
+    }
+
     pub fn server(&self) -> &str {
         match self {
-            Self::L2tp { server, .. } => server,
+            Self::WireGuard { wireguard } => super::wireguard::endpoint(wireguard),
+            Self::Proxy { server, .. } | Self::L2tp { server, .. } => server,
             Self::OpenVpn { config, .. } => {
                 let mut inline = false;
                 for line in config.lines() {
@@ -337,6 +385,10 @@ impl Profile {
 
     pub(super) fn same(&self, other: &Self) -> bool {
         match (self, other) {
+            (Self::WireGuard { wireguard }, Self::WireGuard { wireguard: b }) => wireguard == b,
+            (Self::Proxy { proxy, server, username, .. }, Self::Proxy { proxy: p, server: b, username: u, .. }) => {
+                proxy == p && server.eq_ignore_ascii_case(b) && username == u
+            }
             (Self::L2tp { server, username, .. }, Self::L2tp { server: b, username: u, .. }) => {
                 server.eq_ignore_ascii_case(b) && username == u
             }
@@ -350,7 +402,6 @@ impl Profile {
     pub(super) fn input(&self) -> Result<(Zeroizing<String>, bool), String> {
         let valid = |v: &str| !v.is_empty() && v.len() <= 240 && !v.chars().any(char::is_control);
         match self {
-            Self::Previous { .. } => Err(super::missing()),
             Self::OpenVpn { config, username, password, passphrase } => {
                 let mut parsed = parse(config)?;
                 if parsed.inline.is_some() || parsed.encrypted_key != passphrase.is_some() {
@@ -369,7 +420,7 @@ impl Profile {
                 }
                 Ok((parsed.config, parsed.allow_cbc))
             }
-            Self::L2tp { .. } => Err(super::missing()),
+            _ => Err(super::missing()),
         }
     }
 }
@@ -379,6 +430,33 @@ mod tests {
     use super::*;
 
     const CLIENT: &str = "client\ndev tun\nremote vpn.invalid 1194 udp\n<ca>\nsample\n</ca>\n";
+
+    #[test]
+    fn wireguard_import_checks_routes_keys_and_sections() {
+        use base64::{engine::general_purpose::STANDARD, Engine};
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("client.conf");
+        let text = format!(
+            "[Interface]\nPrivateKey = {}\nAddress = 192.0.2.2/32, 2001:db8::2/128\nDNS = 192.0.2.53\n\
+             [Peer]\nPublicKey = {}\nEndpoint = [2001:db8::1]:51820 # peer\nAllowedIPs = 192.0.2.0/24, ::/0\n",
+            STANDARD.encode(rand10::random::<[u8; 32]>()),
+            STANDARD.encode(rand10::random::<[u8; 32]>()),
+        );
+        std::fs::write(&path, &text).unwrap();
+        let profile = import_wireguard(&path).unwrap();
+        assert_eq!(profile.server(), "[2001:db8::1]:51820");
+        let saved = serde_json::to_vec(&profile).unwrap();
+        assert!(serde_json::from_slice::<Profile>(&saved).unwrap() == profile);
+        for invalid in [
+            text.replace("/24", "/33"),
+            text.replace("PrivateKey = ", "PrivateKey = !"),
+            text.replace("[Peer]", "PostUp = false\n[Peer]"),
+            format!("{text}[Peer]\n"),
+        ] {
+            std::fs::write(&path, invalid).unwrap();
+            assert!(import_wireguard(&path).is_err());
+        }
+    }
 
     #[test]
     fn import_keeps_inline_identity_and_separates_login_from_config() {

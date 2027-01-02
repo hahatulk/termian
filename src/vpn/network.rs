@@ -1,6 +1,8 @@
 use crate::ping::Reply;
 use futures::{Sink, Stream};
-use openvpn_rust_bindings::{Engine, TunSettings};
+use super::engine::PacketEngine;
+use crate::session::route::Transport;
+use openvpn_rust_bindings::TunSettings;
 use std::io;
 use std::net::{IpAddr, SocketAddr};
 use std::pin::Pin;
@@ -18,7 +20,7 @@ pub(super) static RUNTIME: LazyLock<tokio::runtime::Runtime> =
 
 struct Device {
     caps: DeviceCapabilities,
-    engine: Weak<Engine>,
+    engine: Weak<PacketEngine>,
     packets: mpsc::Receiver<Vec<u8>>,
 }
 
@@ -60,12 +62,17 @@ struct Link {
 
 pub(super) struct Network {
     links: Vec<Link>,
+    proxy: Option<super::Profile>,
     dns: Vec<SocketAddr>,
     closed: watch::Sender<bool>,
 }
 
 impl Network {
-    pub fn new(settings: TunSettings, engine: Weak<Engine>) -> Option<Self> {
+    pub fn proxy(profile: super::Profile) -> Self {
+        Self { links: Vec::new(), proxy: Some(profile), dns: Vec::new(), closed: watch::channel(false).0 }
+    }
+
+    pub fn new(settings: TunSettings, engine: Weak<PacketEngine>) -> Option<Self> {
         let _entered = RUNTIME.enter();
         let mut links = Vec::new();
         let addresses = [settings.addr4.map(|(ip, _)| IpAddr::V4(ip)), settings.addr6.map(|(ip, _)| IpAddr::V6(ip))];
@@ -84,7 +91,11 @@ impl Network {
         if links.is_empty() {
             return None;
         }
-        Some(Self { links, dns: settings.dns, closed: watch::channel(false).0 })
+        Some(Self { links, proxy: None, dns: settings.dns, closed: watch::channel(false).0 })
+    }
+
+    pub fn is_proxy(&self) -> bool {
+        self.proxy.is_some()
     }
 
     pub fn close(&self) {
@@ -180,9 +191,13 @@ impl Network {
         let mut stream = tokio::select! {
             _ = closed.changed()=> return Err(io::ErrorKind::NotConnected.into()),
             result = async {
+                if let Some(proxy) = &self.proxy {
+                    return super::proxy::connect(proxy, host, port).await;
+                }
                 let ip = self.resolve(host).await?;
                 resolved(ip);
-                self.link(ip)?.net.tcp_connect((ip,port).into()).await
+                let stream = self.link(ip)?.net.tcp_connect((ip,port).into()).await?;
+                Ok(Box::new(stream) as Box<dyn Transport>)
             }=>result?,
         };
         let (client, mut peer) = tokio::io::duplex(128 * 1024);
@@ -202,6 +217,17 @@ impl Network {
     pub async fn probe(&self, host: &str, port: u16, tcp_only: bool) -> (Reply, Option<IpAddr>) {
         if *self.closed.borrow() {
             return (Reply::Unavailable, None);
+        }
+        if let Some(proxy) = &self.proxy {
+            if port == 0 {
+                return (Reply::Unavailable, None);
+            }
+            let start = Instant::now();
+            let reply = match super::proxy::connect(proxy, host, port).await {
+                Ok(_) => Reply::SshPort(start.elapsed().as_secs_f64() * 1000.),
+                Err(_) => Reply::NoReply,
+            };
+            return (reply, host.parse().ok());
         }
         let Ok(ip) = self.resolve(host).await else { return (Reply::Unresolved, None) };
         let Ok(link) = self.link(ip) else { return (Reply::Unavailable, None) };

@@ -89,13 +89,19 @@ fn paragraph(text: impl Into<SharedString>) -> Div {
     div().text_color(rgb(theme::TEXT)).child(text.into())
 }
 
-/// A log line with the legacy marker: ⚙️ for `debug1:` lines, 👤 otherwise.
-fn log_line(line: &str) -> Div {
-    if line.starts_with("VPN  ") {
+fn log_line(line: &str, error: bool) -> Div {
+    let (marker, color) = if error {
+        ("alert", theme::ERROR)
+    } else if line.starts_with("VPN  ") {
         return div().child(line.to_owned());
-    }
-    let marker = if line.starts_with("debug1:") { "⚙️" } else { "👤" };
-    div().child(format!("{marker} {line}"))
+    } else if line.starts_with("debug1:") {
+        ("gear", theme::TEXT_MUTED)
+    } else {
+        ("person", theme::TEXT_MUTED)
+    };
+    div().flex().gap_2()
+        .child(super::assets::glyph(marker, 14., color).mt(px(3.)))
+        .child(div().flex_1().min_w_0().child(line.to_owned()))
 }
 
 /// Text field for passwords and other typed answers.
@@ -247,8 +253,8 @@ pub fn render<V: 'static>(
             .flex()
             .flex_col()
             .gap_1()
-            .children(state.logs.iter().map(|line| log_line(line)))
-            .children(extra.map(|error| div().child(format!("😨 {error}"))))
+            .children(state.logs.iter().map(|line| log_line(line, false)))
+            .children(extra.map(|error| log_line(error, true)))
     };
     let close_button = |id: &str| button(id, tr("Close"), false, true).on_click(cx.listener(move |view, _, window, cx| close(view, window, cx)));
     let start_over = || button("login-retry", tr("Start over"), true, true).on_click(cx.listener(move |view, _, window, cx| retry(view, window, cx)));

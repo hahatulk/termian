@@ -8,12 +8,19 @@ use std::sync::{
 use std::time::{Duration, Instant};
 use uuid::Uuid;
 
+#[cfg(target_os = "macos")]
+mod system;
+#[cfg(all(target_os = "macos", feature = "macos-vpn-provider"))]
+pub use engine::{configure, PacketEngine};
 mod engine;
 mod network;
 mod profile;
+mod proxy;
+mod wireguard;
 pub mod terminal;
 pub use engine::check_passphrase;
-pub use profile::{import_ovpn, Profile};
+pub use profile::{import_ovpn, import_wireguard, Profile};
+pub use crate::session::route::ProxyKind;
 
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Tunnel {
@@ -216,8 +223,11 @@ fn validate<'a>(tunnel: &Tunnel, others: impl Iterator<Item = &'a Tunnel>) -> Re
             probe_address(value)?;
         }
     }
-    if matches!(tunnel.profile, Profile::OpenVpn { .. }) {
-        tunnel.profile.input()?;
+    if tunnel.profile.supported() {
+        tunnel.profile.validate()?;
+    }
+    if matches!(tunnel.profile, Profile::Proxy { .. }) && !tunnel.inside.is_empty() && probe_address(&tunnel.inside)?.port() == 0 {
+        return Err(tr("Enter an IP and port to test the proxy.").into());
     }
     Ok(())
 }
@@ -230,13 +240,18 @@ pub fn tunnels() -> Result<Vec<(Arc<Tunnel>, Option<Usage>)>, String> {
         .iter()
         .map(|slot| {
             let usage = slot.state.try_lock().ok().map(|s| s.usage.clone());
+            #[cfg(target_os = "macos")]
+            let usage = usage.map(|mut usage| {
+                system::usage(slot, &mut usage);
+                usage
+            });
             (slot.tunnel.clone(), usage)
         })
         .collect())
 }
 
 pub fn save(id: Uuid, replacement: Option<Tunnel>) -> Result<(), String> {
-    if replacement.as_ref().is_some_and(|t| t.id != id || !matches!(t.profile, Profile::OpenVpn { .. })) {
+    if replacement.as_ref().is_some_and(|t| t.id != id || !t.profile.supported()) {
         return Err(missing());
     }
     let catalog = catalog()?;
@@ -285,12 +300,16 @@ fn probe(value: &str) -> Result<(), String> {
 
 impl Slot {
     fn new(tunnel: Tunnel) -> Arc<Self> {
+        let driver: Box<dyn Driver> = match tunnel.profile {
+            Profile::Proxy { .. } => Box::new(proxy::Client::default()),
+            _ => Box::new(engine::Client::default()),
+        };
         Arc::new(Self {
             tunnel: Arc::new(tunnel),
             state: Mutex::default(),
             progress: tokio::sync::broadcast::channel(64).0,
             waiting: AtomicUsize::new(0),
-            driver: Box::new(engine::Client::default()),
+            driver,
         })
     }
 
@@ -334,6 +353,10 @@ impl Slot {
     }
 
     fn ensure(&self, state: &mut State, requested: Instant, observed: bool) -> Result<(), String> {
+        #[cfg(target_os = "macos")]
+        if system::uses_wireguard(self) {
+            return Err(tr("WireGuard is active on this Mac. Choose Connect directly to use the system tunnel.").into());
+        }
         if let Some((at, error)) = &state.failed {
             if requested <= *at {
                 return Err(error.clone());
@@ -427,7 +450,13 @@ impl Slot {
                 self.status(&mut state)?;
                 if self.tunnel.endpoint.is_empty() {
                     use crate::ping::{check, Reply};
-                    match check(self.tunnel.profile.server(), 0).0 {
+                    if matches!(self.tunnel.profile, Profile::Proxy { .. }) {
+                        proxy::check(&self.tunnel.profile)?;
+                        return Ok(tr("VPN endpoint reachable."));
+                    }
+                    let server = self.tunnel.profile.server();
+                    let host = crate::session::route::endpoint(server, 0).map_or(server, |(host, _)| host);
+                    match check(host, 0).0 {
                         Reply::Echo(_) => {}
                         Reply::Unresolved => return Err(tr("Could not resolve host").into()),
                         _ => return Err(tr("No ping reply from the VPN server. Try a TCP test address.").into()),
@@ -438,6 +467,9 @@ impl Slot {
                 Ok(tr("VPN endpoint reachable."))
             }
             Action::Test => {
+                if matches!(self.tunnel.profile, Profile::Proxy { .. }) && self.tunnel.inside.is_empty() {
+                    return Err(tr("Enter an IP and port to test the proxy.").into());
+                }
                 self.connect(&mut state, requested, false)?;
                 let test = if self.tunnel.inside.is_empty() {
                     Ok(())
@@ -459,9 +491,12 @@ impl Slot {
                 Ok(tr("VPN connection test passed."))
             }
             Action::Connect => {
+                if matches!(self.tunnel.profile, Profile::Proxy { .. }) {
+                    proxy::check(&self.tunnel.profile)?;
+                }
                 self.connect(&mut state, requested, false)?;
                 state.usage.manual = true;
-                Ok(tr("VPN connected manually."))
+                Ok(tr(if matches!(self.tunnel.profile, Profile::Proxy { .. }) { "Connected" } else { "VPN connected manually." }))
             }
             Action::Disconnect => {
                 state.usage.manual = false;
@@ -589,7 +624,7 @@ impl Lease {
                         return;
                     }
                     let started = Instant::now();
-                    let mut stage = String::from("VPN DNS");
+                    let mut stage = String::from(if network.is_proxy() { "Proxy CONNECT" } else { "VPN DNS" });
                     *progress.lock().unwrap() = stage.clone();
                     let connect = network.connect_traced(&host, port, |ip| {
                         let family = if ip.is_ipv4() { "IPv4" } else { "IPv6" };
@@ -665,8 +700,8 @@ pub(crate) fn sync_proxy(id: Uuid) -> Result<(ureq::Proxy, Lease), String> {
 }
 
 pub async fn acquire_logged(id: Uuid, mut log: impl FnMut(ConnectionStep)) -> Result<Lease, String> {
-    log(log_line("OpenVPN", tr("Connecting to VPN…")));
     let slot = find(id)?;
+    log(log_line(slot.tunnel.profile.protocol(), tr("Connecting to VPN…")));
     let mut updates = slot.progress.subscribe();
     let mut task = network::RUNTIME.spawn_blocking(move || {
         let result = slot.acquire(true);
@@ -693,6 +728,9 @@ pub async fn acquire_logged(id: Uuid, mut log: impl FnMut(ConnectionStep)) -> Re
 }
 
 pub fn run(id: Uuid, action: Action) -> Result<(), String> {
+    #[cfg(target_os = "macos")]
+    let result = system::run(find(id)?, action);
+    #[cfg(not(target_os = "macos"))]
     let result = find(id)?.action(action);
     CHANGED.send_replace(());
     result
@@ -700,6 +738,8 @@ pub fn run(id: Uuid, action: Action) -> Result<(), String> {
 
 pub fn shutdown() {
     CLOSING.store(true, Ordering::Release);
+    #[cfg(target_os = "macos")]
+    system::shutdown();
     if let Ok(catalog) = catalog() {
         let slots = catalog.slots.lock().unwrap().clone();
         for slot in slots {

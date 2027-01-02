@@ -623,24 +623,20 @@ impl TerminalView {
         }
         let mut labels = div().flex().items_center().gap_1().px_1().flex_none();
         for (index, title) in ["Name", "File Type", "Size"].into_iter().enumerate() {
-            let mark = if t.sort != index {
-                ""
-            } else if t.reverse {
-                " ▾"
-            } else {
-                " ▴"
-            };
             labels = labels.child(
                 div()
                     .id(title)
-                    .truncate()
+                    .flex().items_center().gap_1().min_w_0()
                     .text_xs()
                     .text_color(rgb(chrome.muted))
                     .icon_feedback()
                     .when(index == 0, |d| d.flex_1())
                     .when(index == 1, |d| d.w(px(56.)))
-                    .when(index == 2, |d| d.w(px(64.)).text_right())
-                    .child(format!("{}{mark}", tr(title)))
+                    .when(index == 2, |d| d.w(px(64.)).justify_end())
+                    .child(div().min_w_0().truncate().child(tr(title)))
+                    .when(t.sort == index, |d| d.child(
+                        crate::ui::assets::glyph(if t.reverse { "arrow_down" } else { "arrow_up" }, 12., chrome.muted)
+                    ))
                     .on_click(cx.listener(move |v, _, _, cx| {
                         let t = &mut v.explorer.tools;
                         t.reverse = t.sort == index && !t.reverse;

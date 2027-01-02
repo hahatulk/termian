@@ -83,8 +83,7 @@ pub enum State {
     Checking,
     Available,
     Downloading,
-    /// Verified and in place; starts on the next launch.
-    Installed,
+    Ready,
     Error,
 }
 
@@ -101,7 +100,7 @@ pub struct Status {
 
 impl Status {
     pub fn set(&mut self, state: State, version: Option<String>, error: Option<String>) {
-        let checked_at = if matches!(state, State::Idle | State::Available | State::Error | State::Installed) { Some(unix_ms()) } else { self.checked_at };
+        let checked_at = if matches!(state, State::Idle | State::Available | State::Error | State::Ready) { Some(unix_ms()) } else { self.checked_at };
         *self = Status { state, version, error, downloaded: None, total: None, checked_at };
     }
 }
@@ -127,8 +126,8 @@ impl Status {
                 Some(percent) => ui_format!("Download {version}: {percent}% ({} of {} MB)", "Загрузка {version}: {percent}% ({} из {} МБ)", mb(self.downloaded.unwrap_or(0)), mb(self.total.unwrap_or(0)), version = version, percent = percent),
                 None => ui_format!("Download {version}: {} MB", "Загрузка {version}: {} МБ", mb(self.downloaded.unwrap_or(0)), version = version),
             },
-            State::Installed => ui_format!("{version} is ready to install on restart. Restarting closes open SSH sessions.", "{version} загружена и будет установлена при перезапуске. Открытые SSH-сессии при перезапуске закроются.", version = version),
-            State::Error => ui_format!("Could not check for or download an update.{checked}", "Не удалось проверить или загрузить обновление.{checked}", checked = checked),
+            State::Ready => ui_format!("{version} is ready to install on restart. Restarting closes open SSH sessions.", "{version} загружена и будет установлена при перезапуске. Открытые SSH-сессии при перезапуске закроются.", version = version),
+            State::Error => format!("{}{checked}", tr("Update failed.")),
             State::Idle if self.checked_at.is_some() => ui_format!("No newer version in this channel.{checked}", "В выбранном канале нет более новой версии.{checked}", checked = checked),
             State::Idle => tr("Обновления ещё не проверялись.").into(),
         }
@@ -382,14 +381,15 @@ fn download_chunks(
     Ok(())
 }
 
-/// Put verified `bytes` in place of the running app.
 pub fn install(bytes: &[u8]) -> Result<(), String> {
     let exe = std::env::current_exe().map_err(|error| error.to_string())?;
     if cfg!(target_os = "macos") {
         let bundle = bundle_path(&exe).ok_or("Обновление ставится только в собранный .app")?;
         install_bundle(&bundle, bytes).map_err(|error| format!("Установка обновления: {error}"))
     } else if cfg!(windows) {
-        replace_exe(&exe, bytes).map_err(|error| format!("Установка обновления: {error}"))
+        let update = stage_exe(&exe, bytes).map_err(install_error)?;
+        *PENDING_EXE.lock().unwrap() = Some(update);
+        Ok(())
     } else {
         Err("Автоматические обновления не поддерживаются на этой платформе".into())
     }
@@ -459,32 +459,77 @@ fn with_suffix(path: &Path, suffix: &str) -> PathBuf {
     name.into()
 }
 
-pub fn replace_exe(exe: &Path, bytes: &[u8]) -> std::io::Result<()> {
-    use std::{fs, io};
+fn retry_windows_lock<T>(mut operation: impl FnMut() -> std::io::Result<T>) -> std::io::Result<T> {
+    for delay_ms in [50, 100, 200, 400, 800, 1000, 1000, 1000, 1000] {
+        match operation() {
+            Err(error) if matches!(error.raw_os_error(), Some(32 | 33)) => std::thread::sleep(Duration::from_millis(delay_ms)),
+            result => return result,
+        }
+    }
+    operation()
+}
+
+struct PendingExe {
+    stage: tempfile::TempDir,
+    sha256: String,
+}
+
+static PENDING_EXE: std::sync::Mutex<Option<PendingExe>> = std::sync::Mutex::new(None);
+
+fn stage_exe(exe: &Path, bytes: &[u8]) -> std::io::Result<PendingExe> {
+    use sha2::{Digest, Sha256};
+    use std::fs;
+    use std::io::{self, Write};
     if bytes.len() < 1_000_000 || !bytes.starts_with(b"MZ") {
         return Err(io::Error::new(io::ErrorKind::InvalidData, "update is not a Windows executable"));
     }
     let parent = exe.parent().ok_or_else(|| io::Error::other("executable has no parent directory"))?;
-    let stage = tempfile::Builder::new().prefix(".termian-update-").tempdir_in(parent)?;
-    let new = stage.path().join("new.exe");
-    let old = stage.path().join("previous.exe");
-    let mut file = fs::OpenOptions::new().create_new(true).write(true).open(&new)?;
-    std::io::Write::write_all(&mut file, bytes)?;
-    file.sync_all()?;
-    drop(file);
-    fs::rename(exe, &old)?;
-    if let Err(error) = fs::rename(&new, exe) {
-        if let Err(rollback) = fs::rename(&old, exe) {
-            let _ = stage.keep();
-            return Err(io::Error::other(format!("{error}; restore {}: {rollback}", old.display())));
-        }
-        return Err(error);
+    let stage = retry_windows_lock(|| {
+        let stage = tempfile::Builder::new().prefix(".termian-update-").tempdir_in(parent)?;
+        let new = stage.path().join("new.exe");
+        let mut file = fs::OpenOptions::new().create_new(true).write(true).open(&new)?;
+        file.write_all(bytes)?;
+        file.sync_all()?;
+        Ok(stage)
+    })?;
+    Ok(PendingExe { stage, sha256: format!("{:x}", Sha256::digest(bytes)) })
+}
+
+fn install_error(error: std::io::Error) -> String {
+    ui_format!("Could not install the update: {error}", "Не удалось установить обновление: {error}", error = error)
+}
+
+pub fn apply_pending_exe(restart: bool) -> Result<(), String> {
+    let mut pending = PENDING_EXE.lock().unwrap();
+    let Some(update) = pending.as_ref() else {
+        return if restart { Err(tr("Update failed.").into()) } else { Ok(()) };
+    };
+    let system = std::env::var_os("SystemRoot").ok_or_else(|| tr("Update failed.").to_owned())?;
+    let powershell = PathBuf::from(system).join(r"System32\WindowsPowerShell\v1.0\powershell.exe");
+    let mut command = std::process::Command::new(powershell);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x08000000;
+        command.creation_flags(CREATE_NO_WINDOW);
     }
+    command.args(["-NoLogo", "-NoProfile", "-NonInteractive", "-Command", include_str!("update-windows.ps1")])
+        .env("TERMIAN_UPDATE_PID", std::process::id().to_string())
+        .env("TERMIAN_UPDATE_EXE", std::env::current_exe().map_err(install_error)?)
+        .env("TERMIAN_UPDATE_STAGE", update.stage.path())
+        .env("TERMIAN_UPDATE_SHA256", &update.sha256)
+        .env("TERMIAN_UPDATE_RESTART", if restart { "1" } else { "0" })
+        .env("TERMIAN_UPDATE_FAILED", tr("Update failed."))
+        .env("TERMIAN_UPDATE_BUSY", tr("Another process is using a file needed for the update. Close other copies of Termian and try again."))
+        .spawn().map_err(install_error)?;
+    let _ = pending.take().unwrap().stage.keep();
     Ok(())
 }
 
-/// Start the installed version: the bundle through LaunchServices, the EXE directly.
 pub fn relaunch() -> Result<(), String> {
+    if cfg!(windows) {
+        return apply_pending_exe(true);
+    }
     let exe = std::env::current_exe().map_err(|error| error.to_string())?;
     let mut command = match bundle_path(&exe).filter(|_| cfg!(target_os = "macos")) {
         Some(bundle) => {
@@ -636,19 +681,33 @@ mod tests {
     }
 
     #[test]
-    fn exe_is_replaced_in_place_and_garbage_is_rejected() {
+    fn windows_update_retries_only_file_locks() {
+        let mut errors = [32, 33, 5].into_iter();
+        let result = retry_windows_lock(|| match errors.next() {
+            Some(code) => Err(std::io::Error::from_raw_os_error(code)),
+            None => Ok(()),
+        });
+        assert_eq!(result.unwrap_err().raw_os_error(), Some(5));
+    }
+
+    #[test]
+    fn windows_update_leaves_running_exe_untouched_until_exit() {
         let dir = tempfile::tempdir().unwrap();
         let exe = dir.path().join("termian.exe");
         std::fs::write(&exe, b"old").unwrap();
-        assert!(replace_exe(&exe, b"not an exe").is_err());
+        assert!(stage_exe(&exe, b"not an exe").is_err());
         assert_eq!(std::fs::read(&exe).unwrap(), b"old");
         assert!(!with_suffix(&exe, ".new").exists());
         let mut next = b"MZ".to_vec();
         next.resize(1_000_001, 0);
         std::fs::write(with_suffix(&exe, ".old"), b"user backup").unwrap();
         std::fs::write(with_suffix(&exe, ".new"), b"user file").unwrap();
-        replace_exe(&exe, &next).unwrap();
-        assert_eq!(std::fs::read(&exe).unwrap(), next);
+        let update = stage_exe(&exe, &next).unwrap();
+        let staged = update.stage.path().join("new.exe");
+        assert_eq!(std::fs::read(&exe).unwrap(), b"old");
+        assert_eq!(std::fs::read(&staged).unwrap(), next);
+        drop(update);
+        assert!(!staged.exists());
         assert_eq!(std::fs::read(with_suffix(&exe, ".old")).unwrap(), b"user backup");
         assert_eq!(std::fs::read(with_suffix(&exe, ".new")).unwrap(), b"user file");
     }
@@ -666,7 +725,9 @@ mod tests {
         assert_eq!(status.text(time), "Download Termian 1.3.0: 3.0 MB");
         status = Status { state: State::Idle, checked_at: Some(1), ..Status::default() };
         assert_eq!(status.text(time), "No newer version in this channel. Checked: 13.11.2026, 10:00.");
-        status.state = State::Installed;
+        status.state = State::Error;
+        assert_eq!(status.text(time), "Update failed. Checked: 13.11.2026, 10:00.");
+        status.state = State::Ready;
         assert!(status.text(time).starts_with("New version is ready"));
         assert!(Status { state: State::Disabled, ..Status::default() }.text(time).contains("TERMIAN_DISABLE_UPDATES"));
     }

@@ -118,6 +118,11 @@ jobs:
         run: cargo test --locked --release --target '${{ matrix.target }}'
       - name: Build client
         run: cargo build --locked --release --target '${{ matrix.target }}' --bin termian-native
+      - name: Test and build macOS VPN extension
+        if: matrix.platform == 'mac-arm64'
+        run: |
+          cargo test --locked --release --target '${{ matrix.target }}' --features macos-vpn-provider --bin termian-vpn
+          cargo build --locked --release --target '${{ matrix.target }}' --features macos-vpn-provider --bin termian-vpn
       - name: Package Windows EXE and installer
         if: matrix.platform == 'win-x64'
         shell: pwsh
@@ -141,6 +146,8 @@ jobs:
           APPLE_CERTIFICATE_PASSWORD: ${{ github.event_name != 'pull_request' && secrets.APPLE_CERTIFICATE_PASSWORD || '' }}
           APPLE_ID: ${{ github.event_name != 'pull_request' && secrets.APPLE_ID || '' }}
           APPLE_PASSWORD: ${{ github.event_name != 'pull_request' && secrets.APPLE_PASSWORD || '' }}
+          APPLE_APP_PROVISION_PROFILE: ${{ github.event_name != 'pull_request' && secrets.APPLE_APP_PROVISION_PROFILE || '' }}
+          APPLE_VPN_PROVISION_PROFILE: ${{ github.event_name != 'pull_request' && secrets.APPLE_VPN_PROVISION_PROFILE || '' }}
           APPLE_TEAM_ID: ${{ github.event_name != 'pull_request' && secrets.APPLE_TEAM_ID || '' }}
         run: |
           set -euo pipefail

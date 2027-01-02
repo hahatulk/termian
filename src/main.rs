@@ -80,6 +80,8 @@ pub struct Shell {
     vault_error: Option<String>,
     log_read_pending: bool,
     host_editor: Option<ui::host_editor::HostEditor>,
+    host_save: Option<gpui::Task<()>>,
+    host_rows: gpui::ListState,
     host_menu: Option<ui::host_editor::HostMenu>,
     host_pings: ui::ping::HostPings,
     countries: termian_native::country::Countries,
@@ -347,6 +349,8 @@ impl Shell {
             editor_motion: ui::motion::Tween::at(0.),
             editor_reveal: 0.,
             host_editor: None,
+            host_save: None,
+            host_rows: gpui::ListState::new(0, gpui::ListAlignment::Top, px(100.)),
             host_menu: None,
             host_pings: Default::default(),
             countries,
@@ -945,6 +949,10 @@ fn main() {
     }
     Application::new().with_assets(Assets).run(|cx: &mut App| {
         cx.on_app_quit(|_| {
+            #[cfg(windows)]
+            if let Err(error) = termian_native::updater::apply_pending_exe(false) {
+                eprintln!("[Termian] {error}");
+            }
             termian_native::vpn::shutdown();
             async {}
         }).detach();
@@ -1027,7 +1035,9 @@ impl Render for VaultStartup {
 fn init_main(shell: &gpui::Entity<Shell>, window: &mut Window, cx: &mut App) {
     let focus = shell.update(cx, |shell, cx| {
         shell.main_window = window.window_handle().downcast().map(MainWindow);
+        cx.on_release(|shell, _| shell.flush_host_save()).detach();
         cx.on_app_quit(|shell, _| {
+            shell.flush_host_save();
             shell.sftp.actions.edits.discard_all();
             async {}
         }).detach();

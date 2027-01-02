@@ -31,8 +31,10 @@ final class MobileFiles {
     final LinearLayout view;
     private final LinearLayout remote;
     private LinearLayout rows;
-    private TextView activity, path;
-    private View backFolder, forwardFolder;
+    private TextView activity, selectionCount;
+    private LinearLayout connectionBar, selectionBar, crumbs, folderActions;
+    private String path="/";
+    private View backFolder, forwardFolder, fileActions, selectionActions;
     private String export, exportName;
     private boolean ready, documentBusy, showHidden;
     private boolean chooseAppAfterSave, attached, follow;
@@ -92,13 +94,13 @@ final class MobileFiles {
     private void direct(JSONArray names,String root) {
         ArrayList<MobileFiles> targets=new ArrayList<>();
         for(MobileFiles other:peers.values()) if(other!=this && other.ready) targets.add(other);
-        String[] labels=targets.stream().map(f -> f.title+" · "+f.path.getText()).toArray(String[]::new);
+        String[] labels=targets.stream().map(f -> f.title+" · "+f.path).toArray(String[]::new);
         new AlertDialog.Builder(app).setTitle(text("Direct SSH copy")).setItems(labels,(d,w) -> {
             MobileFiles to=targets.get(w);
-            String dest=to.path.getText().toString();
+            String dest=to.path;
             confirm("Direct SSH copy",text("The source server needs SSH key access to the destination and must trust its host key.")+
                 "\n"+title+" → "+labels[w]+"\n"+names,() -> {
-                activity.setText(text("Direct SSH copy"));
+                showActivity(text("Direct SSH copy"));
                 run("filesDirect","tab",to.tab,"folderPath",root,"destination",dest,"names",names);
             });
         }).show();
@@ -222,21 +224,32 @@ final class MobileFiles {
             header.setBackgroundColor(TermianStyle.SIDEBAR);
             int flag=host.optInt("flag",-1);
             if(flag>=0) header.addView(app.style.flag(flag),new LinearLayout.LayoutParams(app.dp(20),app.dp(15)));
-            TextView name=app.label(host.optString("label"),16,TermianStyle.TEXT);
-            name.setMaxLines(1);
+            TextView name=app.label(host.optString("label"),15,TermianStyle.GREEN);
+            name.setSingleLine(true);
+            name.setEllipsize(android.text.TextUtils.TruncateAt.END);
             name.setOnClickListener(v -> tabs());
             header.addView(name,new LinearLayout.LayoutParams(0,-2,1));
             header.addView(app.style.iconAction("plus",text("SFTP tabs"),this::tabs));
             header.addView(app.style.iconAction("upload",text("Upload"),() -> new AlertDialog.Builder(app).setTitle(text("Upload"))
                 .setItems(new String[]{text("File"),text("Folder")},(d,w)->pick(w==1)).show()));
             header.addView(app.style.iconAction("close",text("Disconnect"),this::close));
+            connectionBar=header;
             remote.addView(header,new LinearLayout.LayoutParams(-1,app.dp(48)));
-            activity=app.label(text("Connecting…"),14,TermianStyle.MUTED);
+            selectionBar=new LinearLayout(app);
+            selectionBar.setGravity(android.view.Gravity.CENTER_VERTICAL);
+            selectionBar.setBackgroundColor(TermianStyle.BAR);
+            selectionBar.addView(app.style.iconAction("close",text("Clear selection"),this::clearSelection));
+            selectionCount=app.label("",15,TermianStyle.TEXT);
+            selectionBar.addView(selectionCount,new LinearLayout.LayoutParams(0,-2,1));
+            selectionActions=app.style.iconAction("dots",text("File actions"),() -> fileMenu(null));
+            selectionBar.addView(selectionActions);
+            selectionBar.setVisibility(View.GONE);
+            remote.addView(selectionBar,new LinearLayout.LayoutParams(-1,app.dp(48)));
+            activity=app.label(text("Connecting…"),13,TermianStyle.MUTED);
+            activity.setMaxLines(2);
+            activity.setEllipsize(android.text.TextUtils.TruncateAt.END);
             remote.addView(activity);
-            path=app.label("/",13,TermianStyle.TEXT);
-            path.setBackground(app.style.shape(TermianStyle.INPUT,12));
-            path.setMaxLines(2);
-            path.setOnClickListener(v -> goToFolder());
+            path="/";
             remote.setOnDragListener((v,event) -> {
                 switch (event.getAction()) {
                     case android.view.DragEvent.ACTION_DRAG_STARTED:
@@ -252,12 +265,10 @@ final class MobileFiles {
                     default: return true;
                 }
             });
-            LinearLayout.LayoutParams pathSlot=new LinearLayout.LayoutParams(-1,-2);
-            pathSlot.setMargins(app.dp(12),0,app.dp(12),app.dp(4));
-            remote.addView(path,pathSlot);
             LinearLayout actions=new LinearLayout(app);
+            folderActions=actions;
             actions.setGravity(android.view.Gravity.CENTER_VERTICAL);
-            actions.setPadding(app.dp(6),0,app.dp(6),0);
+            actions.setPadding(app.dp(4),0,app.dp(4),0);
             backFolder=app.style.iconAction("sftp_arrow",text("Back folder"),() -> run("filesBack"));
             forwardFolder=app.style.iconAction("sftp_arrow",text("Forward folder"),() -> run("filesForward"));
             forwardFolder.setRotation(180);
@@ -267,16 +278,22 @@ final class MobileFiles {
             actions.addView(forwardFolder);
             actions.addView(app.style.iconAction("arrow_up",text("Up one level"),() -> run("filesUp")));
             actions.addView(new View(app),new LinearLayout.LayoutParams(0,1,1));
-            actions.addView(app.style.tool("chat_refresh",text("Refresh"),TermianStyle.INPUT,() -> run("filesRefresh")),
-                new LinearLayout.LayoutParams(-2,app.dp(38)));
-            View more=app.style.iconAction("dots",text("File actions"),() -> fileMenu(null));
-            actions.addView(more);
+            actions.addView(app.style.iconAction("chat_refresh",text("Refresh"),() -> run("filesRefresh")));
+            fileActions=app.style.iconAction("dots",text("File actions"),() -> fileMenu(null));
+            actions.addView(fileActions);
             remote.addView(actions);
             ScrollView scroll=new ScrollView(app);
             rows=app.column();
-            rows.setPadding(app.dp(12),app.dp(8),app.dp(12),app.dp(8));
             scroll.addView(rows);
             remote.addView(scroll,new LinearLayout.LayoutParams(-1,0,1));
+            android.widget.HorizontalScrollView location=new android.widget.HorizontalScrollView(app);
+            location.setBackgroundColor(TermianStyle.BAR);
+            location.setHorizontalScrollBarEnabled(false);
+            crumbs=new LinearLayout(app);
+            crumbs.setGravity(android.view.Gravity.CENTER_VERTICAL);
+            crumbs.setPadding(app.dp(8),0,app.dp(8),0);
+            location.addView(crumbs,new android.widget.FrameLayout.LayoutParams(-2,-1));
+            remote.addView(location,new LinearLayout.LayoutParams(-1,app.dp(48)));
             app.useFiles(this);
         });
     }
@@ -313,6 +330,11 @@ final class MobileFiles {
         return true;
     }
 
+    private void showActivity(String message) {
+        activity.setText(message);
+        activity.setVisibility(View.VISIBLE);
+    }
+
     private void run(String operation,Object... values) {
         if (!ready) { app.toast(text("Connect to an SFTP host first.")); return; }
         if (documentBusy) { app.toast(text("Finish the current file operation first.")); return; }
@@ -322,7 +344,7 @@ final class MobileFiles {
 
     private void folderDialog(JSONObject file) {
         LinearLayout form=app.column();
-        String folder=path.getText().toString();
+        String folder=path;
         EditText text=app.field(form,text("Name"),file==null?"":file.optString("name"),InputType.TYPE_CLASS_TEXT);
         new AlertDialog.Builder(app).setTitle(file==null?text("New folder"):text("Rename")).setView(form)
             .setNegativeButton(text("Cancel"),null).setPositiveButton(text("Save"),(d,w) -> {
@@ -350,6 +372,13 @@ final class MobileFiles {
         arrange(app.wide() && !app.filesDocked());
     }
 
+    boolean back() {
+        if(closePreview()) return true;
+        if(!polling || selected.isEmpty()) return false;
+        clearSelection();
+        return true;
+    }
+
     boolean closePreview() {
         if (reader == null) return false;
         reader = null;
@@ -365,7 +394,7 @@ final class MobileFiles {
     }
 
     private void goToFolder() {
-        prompt("Go to folder",path.getText().toString(),p -> run("filesPath","path",p));
+        prompt("Go to folder",path,p -> run("filesPath","path",p));
     }
 
     private void confirm(String title,String message,Runnable accept) {
@@ -375,7 +404,7 @@ final class MobileFiles {
 
     private void permissions(JSONArray names,String initial) {
         LinearLayout form=app.column();
-        String folder=path.getText().toString();
+        String folder=path;
         EditText mode=app.field(form,text("Octal mode"),initial,InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
         String[] groups={"Owner","Group","Others"};
         String[] labels={"Read","Write","Execute"};
@@ -426,7 +455,7 @@ final class MobileFiles {
         boolean folder=one && item.optBoolean("folder");
         boolean link=one && item.optBoolean("link");
         String name=one?item.optString("name"):"";
-        String root=path.getText().toString();
+        String root=path;
         java.util.ArrayList<String> options=new java.util.ArrayList<>();
         if(one && !link) options.add("Create symbolic link");
         if(one && link) options.add("Link target");
@@ -450,9 +479,11 @@ final class MobileFiles {
         options.add("Cancel transfer");
         String[] labels=options.stream().map(MainActivity::text).toArray(String[]::new);
         if(attached && follow) labels[options.indexOf("Follow terminal directory")]=text("Stop following terminal directory");
-        new AlertDialog.Builder(app).setTitle(one?name:text("File actions")).setItems(labels,(d,w) -> {
-            if(!root.contentEquals(path.getText())) { app.toast(text("Folder changed.")); return; }
-            String cmd=options.get(w);
+        android.widget.PopupMenu popup=new android.widget.PopupMenu(app,selected.isEmpty()?fileActions:selectionActions);
+        for(int i=0;i<labels.length;i++) popup.getMenu().add(0,i,i,labels[i]);
+        popup.setOnMenuItemClickListener(choice -> {
+            if(!root.equals(path)) { app.toast(text("Folder changed.")); return true; }
+            String cmd=options.get(choice.getItemId());
             switch(cmd) {
                 case "Open": if(folder) run("filesFolder","name",name); else preview(name); break;
                 case "Edit": case "Edit in another app": edit(name,cmd.equals("Edit in another app")); break;
@@ -507,7 +538,9 @@ final class MobileFiles {
                 case "Cancel transfer": run("filesControl","retry",false); break;
                 default: setHidden(!showHidden);
             }
-        }).show();
+            return true;
+        });
+        popup.show();
     }
 
     private void setFollow(boolean enabled) {
@@ -524,9 +557,44 @@ final class MobileFiles {
         clearSelection();
     }
 
+    private void location(String folder) {
+        path=folder;
+        crumbs.removeAllViews();
+        crumbs.addView(app.style.iconAction("folder",text("Go to folder"),this::goToFolder));
+        if(folder.startsWith("/")) addCrumb("/","/");
+        int start=0;
+        for(String part:folder.split("/")) {
+            int end=start+part.length();
+            if(!part.isEmpty()) addCrumb(part,folder.substring(0,end));
+            start=end+1;
+        }
+        android.widget.HorizontalScrollView location=(android.widget.HorizontalScrollView)crumbs.getParent();
+        location.post(() -> location.fullScroll(View.FOCUS_RIGHT));
+    }
+
+    private void addCrumb(String name,String target) {
+        boolean last=target.equals(path);
+        TextView label=app.style.text(name,13,last?TermianStyle.TEXT:TermianStyle.MUTED,500);
+        label.setGravity(android.view.Gravity.CENTER);
+        label.setPadding(app.dp(9),0,app.dp(9),0);
+        label.setOnClickListener(v -> {
+            if(last) goToFolder();
+            else run("filesPath","path",target);
+        });
+        app.style.action(label,0);
+        crumbs.addView(label,new LinearLayout.LayoutParams(-2,-1));
+        if(!last) crumbs.addView(app.style.icon("sftp_chevron",TermianStyle.MUTED),
+            new LinearLayout.LayoutParams(app.dp(11),app.dp(11)));
+    }
+
     private void drawRows() {
         JSONObject listing=current;
-        path.setText(listing.optString("path"));
+        String folder=listing.optString("path");
+        if(crumbs.getChildCount()==0 || !folder.equals(path)) location(folder);
+        connectionBar.setVisibility(selected.isEmpty()?View.VISIBLE:View.GONE);
+        folderActions.setVisibility(connectionBar.getVisibility());
+        selectionBar.setVisibility(selected.isEmpty()?View.GONE:View.VISIBLE);
+        selectionCount.setText(text("Selection")+": "+selected.size());
         navEnabled(backFolder,listing.optBoolean("canBack"));
         navEnabled(forwardFolder,listing.optBoolean("canForward"));
         rows.removeAllViews();
@@ -540,25 +608,26 @@ final class MobileFiles {
                 if(!selected.add(name)) selected.remove(name);
                 drawRows();
             };
-            View card=app.style.fileCard(dir ? "folder" : link ? "link" : "file", name, dir ? text("Folder") : f.optString("size"),
-                () -> {
-                    if (!selected.isEmpty()) toggle.run();
-                    else if (dir) run("filesFolder", "name", name);
-                    else if (link) fileMenu(f);
-                    else preview(name);
-                }, () -> fileMenu(f), f.optBoolean("hidden"));
-            card.setOnLongClickListener(v -> { toggle.run(); return true; });
-            if(selected.contains(name)) {
-                app.style.action(card,TermianStyle.ACTIVE,10);
-                card.setSelected(true);
+            View card=app.style.fileRow(f,selected.contains(name),() -> {
+                if (!selected.isEmpty()) toggle.run();
+                else if (dir) run("filesFolder","name",name);
+                else if (link) fileMenu(f);
+                else preview(name);
+            },toggle);
+            if(j>0) {
+                View line=new View(app);
+                line.setBackgroundColor(TermianStyle.INPUT);
+                LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(-1,1);
+                lp.leftMargin=app.dp(58);
+                rows.addView(line,lp);
             }
-            add(rows,card);
+            rows.addView(card);
         }
         if (entries.length()==0) rows.addView(app.label(text("Folder is empty"),15,TermianStyle.MUTED));
     }
 
     private void edit(String name,boolean otherApp) {
-        editFolder=path.getText().toString();
+        editFolder=path;
         if(error(app.call("filesEdit","name",name,"path",editFolder))) return;
         editName=name;
         external=otherApp;
@@ -685,9 +754,9 @@ final class MobileFiles {
                     } else documentBusy=false;
                     app.toast(e.optString("value"));
                     break;
-                case "connected": ready=true;activity.setText(text("Connected"));break;
+                case "connected": ready=true;activity.setVisibility(View.GONE);break;
                 case "listing": listing(e); break;
-                case "progress": activity.setText(e.optString("value"));break;
+                case "progress": showActivity(e.optString("value"));break;
                 case "retry": new AlertDialog.Builder(app).setTitle(text("Transfer stopped")).setMessage(e.optString("value"))
                     .setNegativeButton(text("Cancel"),(d,w) -> run("filesControl","retry",false))
                     .setPositiveButton(text("Retry"),(d,w) -> run("filesControl","retry",true))
@@ -696,10 +765,10 @@ final class MobileFiles {
                 case "preview": if (reader != null) reader.receive(e); break;
                 case "closed":
                     ready=false;
-                    activity.setText(e.optString("value"));
+                    showActivity(e.optString("value"));
                     if (reader != null) reader.disconnected(e.optString("value"));
                     break;
-                case "error": case "transferDone": activity.setText(text(e.optString("value")));break;
+                case "error": case "transferDone": showActivity(text(e.optString("value")));break;
                 default: app.handle(e,"filesAnswer",""); break;
             }
         }
@@ -769,7 +838,7 @@ final class MobileFiles {
                 app.runOnUiThread(() -> {
                     app.call("filesRelease");
                     documentBusy=false;
-                    activity.setText(error==null?text("Download saved"):error);
+                    showActivity(error==null?text("Download saved"):error);
                     if (error==null && !tree && open && !app.isFinishing() && !app.privacyLocked())
                         openSaved(document,name);
                 });
@@ -778,7 +847,7 @@ final class MobileFiles {
     }
 
     private void importItem(Uri document,boolean tree,android.view.DragAndDropPermissions grant) {
-            String folder=path.getText().toString();
+            String folder=path;
             JSONObject target=app.call("filesTemp","tree",tree);
             if(error(target)){documentBusy=false;if(grant!=null)grant.release();return;}
             String staged=target.optString("path");
@@ -794,7 +863,7 @@ final class MobileFiles {
                             OutputStream out=new FileOutputStream(staged)) { DocumentTree.copy(in,out); }
                     }
                 } catch(Exception e) {
-                    app.runOnUiThread(() -> {documentBusy=false; activity.setText(text("Could not read the selected item."));});
+                    app.runOnUiThread(() -> {documentBusy=false; showActivity(text("Could not read the selected item."));});
                     return;
                 } finally { if(grant!=null) grant.release(); }
                 String label=name;

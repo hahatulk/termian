@@ -7,11 +7,12 @@ use termian_native::language::text as tr;
 use std::borrow::Cow;
 
 use crate::ui::appearance::rgb;
-use gpui::{div, prelude::*, px, rgba, svg, AnyElement, App, Bounds, Context, Div, Element, ElementId, FontWeight, GlobalElementId, InspectorElementId, LayoutId, Pixels, SharedString, Stateful, Window};
+use gpui::{div, prelude::*, px, rgba, AnyElement, App, Bounds, Context, Div, Element, ElementId, FontWeight, GlobalElementId, InspectorElementId, LayoutId, Pixels, SharedString, Stateful, Window};
 use termian_native::terminal_settings::{self as ts, TerminalSettings, EMULATION_TYPES, FONT_FAMILIES, HIGHLIGHT_GROUPS, MAX_FONT_SIZE, MIN_FONT_SIZE};
 use termian_native::theme;
 
 use super::settings::{body_text, section, Field, Menu, SettingsWindow, MUTED};
+use super::assets::glyph;
 use super::pointer::PointerFeedback;
 use super::text_input::{self, Mode};
 use crate::Shell;
@@ -190,7 +191,7 @@ pub(super) fn picker(id: &str, value: &str, open: bool) -> Stateful<Div> {
 
 /// The legacy drop-down arrow: a caret that turns up while the menu is open.
 pub(super) fn arrow(open: bool) -> impl IntoElement {
-    let caret = svg().path(super::assets::icon("caret_down")).w(px(11.)).h(px(7.)).text_color(rgb(theme::TEXT));
+    let caret = glyph("caret_down", 11., theme::TEXT);
     if open { caret.with_transformation(gpui::Transformation::rotate(gpui::percentage(0.5))) } else { caret }
 }
 
@@ -217,8 +218,9 @@ pub(super) fn menu_item(id: SharedString, text: &str, selected: bool) -> Statefu
         .text_size(px(14.))
         .text_color(rgb(theme::TEXT))
         .icon_feedback()
+        .items_center()
         .child(div().flex_1().child(text.to_owned()))
-        .when(selected, |d| d.child(div().text_color(rgb(MUTED)).child("✓")))
+        .when(selected, |d| d.child(glyph("check", 14., MUTED)))
 }
 
 impl SettingsWindow {
@@ -453,7 +455,7 @@ impl SettingsWindow {
             menu_list(&mut font, "term-font-list", items, cx);
         }
         let size = t.font_size;
-        let step = |id: &str, text: &str, disabled: bool| {
+        let step = |id: &str, name: &str, disabled: bool| {
             div()
                 .id(SharedString::from(id.to_owned()))
                 .size(px(36.))
@@ -462,12 +464,9 @@ impl SettingsWindow {
                 .justify_center()
                 .rounded(px(6.))
                 .bg(rgb(theme::DIALOG_ROW))
-                .text_size(px(16.))
-                .font_weight(FontWeight::BOLD)
-                .text_color(rgb(theme::TEXT))
                 .when(disabled, |d| d.opacity(0.4))
                 .when(!disabled, |d| d.surface_feedback(theme::DIALOG_ROW))
-                .child(text.to_owned())
+                .child(glyph(name, 16., theme::TEXT))
         };
         font.push(
             div()
@@ -480,14 +479,14 @@ impl SettingsWindow {
                     div()
                         .flex()
                         .gap(px(5.))
-                        .child(step("term-size-down", "−", size <= MIN_FONT_SIZE).when(size > MIN_FONT_SIZE, |d| {
+                        .child(step("term-size-down", "minus", size <= MIN_FONT_SIZE).when(size > MIN_FONT_SIZE, |d| {
                             d.on_click(cx.listener(move |settings, _, _, cx| {
                                 settings.editing = None;
                                 settings.change(cx, move |t| t.set_font_size(size - 1));
                             }))
                         }))
                         .child(self.text_field(Field::FontSize, "term-size", size.to_string(), None, Some(51.), cx))
-                        .child(step("term-size-up", "+", size >= MAX_FONT_SIZE).when(size < MAX_FONT_SIZE, |d| {
+                        .child(step("term-size-up", "plus", size >= MAX_FONT_SIZE).when(size < MAX_FONT_SIZE, |d| {
                             d.on_click(cx.listener(move |settings, _, _, cx| {
                                 settings.editing = None;
                                 settings.change(cx, move |t| t.set_font_size(size + 1));
@@ -590,8 +589,9 @@ impl SettingsWindow {
                         .py(px(10.))
                         .flex()
                         .justify_between()
+                        .items_center()
                         .child(heading(tr("Detect OS Script")))
-                        .child(div().text_color(rgb(MUTED)).child(if self.script_open { "▼" } else { "▶" }))
+                        .child(glyph(if self.script_open { "caret_down" } else { "sftp_chevron" }, 12., MUTED))
                         .on_click(cx.listener(|settings, _, _, cx| {
                             settings.script_open = !settings.script_open;
                             cx.notify();
@@ -643,8 +643,8 @@ impl SettingsWindow {
                                     .id(SharedString::from(format!("term-shell-remove-{index}")))
                                     .rounded_sm().icon_feedback()
                                     .ml(px(8.))
-                                    .text_color(rgb(theme::ERROR))
-                                    .child("✕")
+                                    .size(px(20.)).flex().items_center().justify_center()
+                                    .child(glyph("close", 12., theme::ERROR))
                                     .on_click(cx.listener(move |settings, _, _, cx| {
                                         cx.stop_propagation();
                                         let removed = removed.clone();

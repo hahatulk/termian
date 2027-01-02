@@ -9,13 +9,13 @@ use zeroize::{Zeroize, Zeroizing};
 pub(super) struct Client(Mutex<Option<Session>>);
 
 struct Session {
-    core: Arc<Engine>,
+    core: Arc<PacketEngine>,
     events: Arc<Events>,
 }
 
 struct Events {
     progress: Progress,
-    core: OnceLock<Weak<Engine>>,
+    core: OnceLock<Weak<PacketEngine>>,
     state: Mutex<State>,
 }
 
@@ -124,7 +124,7 @@ impl EngineEvents for Events {
         state.close();
         state.network = network.map(Arc::new);
         if state.network.is_none() {
-            state.error = Some("OpenVPN could not set up the private tunnel.");
+            state.error = Some("Could not establish the VPN connection.");
         }
     }
 
@@ -198,50 +198,87 @@ fn unlock_key(input: &mut String, passphrase: &str) -> Result<(), String> {
     Ok(())
 }
 
+pub enum PacketEngine {
+    OpenVpn(Engine),
+    WireGuard(super::wireguard::Session),
+}
+
+impl PacketEngine {
+    pub fn send_packet(&self, packet: &[u8]) -> bool {
+        match self {
+            Self::OpenVpn(core) => core.send_packet(packet),
+            Self::WireGuard(core) => core.send_packet(packet),
+        }
+    }
+
+    pub fn connect(&self) -> Result<(), &'static str> {
+        match self {
+            Self::OpenVpn(core) => core.connect().map_err(|e| error(&e.status, &e.message)),
+            Self::WireGuard(core) => core.connect(),
+        }
+    }
+
+    pub fn stop(&self) {
+        match self {
+            Self::OpenVpn(core) => core.stop(),
+            Self::WireGuard(core) => core.stop(),
+        }
+    }
+}
+
+pub fn configure(profile: &Profile, events: Arc<dyn EngineEvents>) -> Result<(Arc<PacketEngine>, &'static str), String> {
+    if let Profile::WireGuard { wireguard } = profile {
+        let session = super::wireguard::Session::new(wireguard, events)?;
+        return Ok((Arc::new(PacketEngine::WireGuard(session)), "UDP"));
+    }
+    let Profile::OpenVpn { username, password, passphrase, .. } = profile else { return Err(super::missing()) };
+    let (mut input, allow_non_preferred_ciphers) = profile.input()?;
+    if let Some(passphrase) = passphrase {
+        unlock_key(&mut input, passphrase)?;
+    }
+    let core = Engine::new(events).map_err(|_| tr("Termian could not start OpenVPN."))?;
+    let mut config = EngineConfig {
+        allow_non_preferred_ciphers,
+        profile: std::mem::take(&mut *input),
+        conn_timeout_secs: 45,
+        gui_version: "Termian".into(),
+        ..Default::default()
+    };
+    let eval = core.eval(&config);
+    config.profile.zeroize();
+    let eval = eval.map_err(|e| tr(error(&e.status, &e.message)))?;
+    let transport = match eval.remote_proto.to_ascii_lowercase().as_str() {
+        "udp" | "udp4" | "udp6" => "UDP",
+        "tcp" | "tcp4" | "tcp6" | "tcp-client" | "tcp4-client" | "tcp6-client" => "TCP",
+        _ => "OpenVPN",
+    };
+    if eval.external_pki {
+        return Err(tr("OpenVPN rejected the settings in the .ovpn file.").into());
+    }
+    if !eval.autologin || !username.is_empty() {
+        core.provide_credentials(&Credentials {
+            username: username.clone(),
+            password: Zeroizing::new(password.clone()),
+            ..Default::default()
+        })
+        .map_err(|_| tr("Check the VPN username and password."))?;
+    }
+    Ok((Arc::new(PacketEngine::OpenVpn(core)), transport))
+}
+
 impl Session {
     fn start(profile: &Profile, progress: Progress) -> Result<Self, String> {
-        let Profile::OpenVpn { username, password, passphrase, .. } = profile else { return Err(super::missing()) };
         let events = Arc::new(Events { progress, core: OnceLock::new(), state: Mutex::default() });
-        events.report("OpenVPN 3", tr("Checking the VPN profile…"));
-        let (mut input, allow_non_preferred_ciphers) = profile.input()?;
-        if let Some(passphrase) = passphrase {
-            unlock_key(&mut input, passphrase)?;
-        }
-        let core = Arc::new(Engine::new(events.clone()).map_err(|_| tr("Termian could not start OpenVPN."))?);
+        events.report(profile.protocol(), tr("Checking the VPN profile…"));
+        let (core, transport) = configure(profile, events.clone())?;
         events.core.set(Arc::downgrade(&core)).unwrap();
-        let mut config = EngineConfig {
-            allow_non_preferred_ciphers,
-            profile: std::mem::take(&mut *input),
-            conn_timeout_secs: 45,
-            gui_version: "Termian".into(),
-            ..Default::default()
-        };
-        let eval = core.eval(&config);
-        config.profile.zeroize();
-        let eval = eval.map_err(|e| tr(error(&e.status, &e.message)))?;
-        let transport = match eval.remote_proto.to_ascii_lowercase().as_str() {
-            "udp" | "udp4" | "udp6" => "UDP",
-            "tcp" | "tcp4" | "tcp6" | "tcp-client" | "tcp4-client" | "tcp6-client" => "TCP",
-            _ => "OpenVPN",
-        };
         events.report(transport, tr("Opening the VPN connection…"));
-        if eval.external_pki {
-            return Err(tr("OpenVPN rejected the settings in the .ovpn file.").into());
-        }
-        if !eval.autologin || !username.is_empty() {
-            core.provide_credentials(&Credentials {
-                username: username.clone(),
-                password: Zeroizing::new(password.clone()),
-                ..Default::default()
-            })
-            .map_err(|_| tr("Check the VPN username and password."))?;
-        }
         let session = Self { core: core.clone(), events: events.clone() };
         std::thread::spawn(move || {
             let result = core.connect();
             let mut state = events.state.lock().unwrap();
             if let Err(e) = result {
-                state.error.get_or_insert(error(&e.status, &e.message));
+                state.error.get_or_insert(e);
             }
             state.close();
             state.ended = true;
@@ -259,7 +296,7 @@ impl Drop for Session {
 
 impl Driver for Client {
     fn status(&self, profile: &Profile) -> Result<Status, String> {
-        if !matches!(profile, Profile::OpenVpn { .. }) {
+        if !matches!(profile, Profile::OpenVpn { .. } | Profile::WireGuard { .. }) {
             return Err(super::missing());
         }
         let mut guard = self.0.lock().unwrap();

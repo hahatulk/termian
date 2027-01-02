@@ -220,13 +220,14 @@ impl TerminalView {
             .flex()
             .flex_col()
             .gap_1()
-            .child(div().id("local-up").truncate().cursor_pointer().child(format!("↑ {}", dir.display())).on_click(cx.listener(
-                move |v, _, _, cx| {
+            .child(div().id("local-up").flex().items_center().gap_1().icon_feedback()
+                .child(crate::ui::assets::glyph("arrow_up", 15., self.chrome().muted))
+                .child(div().flex_1().min_w_0().truncate().child(dir.display().to_string()))
+                .on_click(cx.listener(move |v, _, _, cx| {
                     if let Some(p) = &parent {
                         v.dock_local(p.clone(), cx)
                     }
-                },
-            )))
+                })))
             .child(div().id("local-files").flex_1().min_h_0().overflow_y_scroll().children(self.local_entries.iter().enumerate().map(
                 |(i, e)| {
                     let path = dir.join(&e.name);
@@ -255,7 +256,7 @@ impl TerminalView {
         let button = |id, image, label| button(id, image, label, chrome.text);
         let path = self.explorer.path.as_deref();
         let up = path.and_then(files::parent).map(|path| {
-            button("ssh-explorer-up", "sftp_arrow", "Up one level").on_click(
+            button("ssh-explorer-up", "arrow_up", "Up one level").on_click(
                 cx.listener(move |view, _, _, cx| view.explorer_navigate(Some(path.clone()), cx)),
             )
         });

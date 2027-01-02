@@ -10,7 +10,7 @@ use gpui::{
     SharedString, Stateful, Window,
 };
 use termian_native::theme;
-use termian_native::vault::{GroupId, Host, HostId};
+use termian_native::vault::{Host, HostId};
 
 use super::assets::icon;
 use super::desktop_settings::{DesktopField, SessionSettings};
@@ -229,6 +229,8 @@ impl Shell {
     pub fn save_vault(&mut self) {
         if let Err(error) = self.store.save(&self.vault) {
             self.vault_error = Some(termian_native::ui_format!("Could not save changes: {error}", "Не удалось сохранить изменения: {error}", error = error));
+        } else {
+            self.host_save = None;
         }
     }
 
@@ -240,11 +242,11 @@ impl Shell {
         }
     }
 
-    fn save_draft(&mut self) -> Result<(), String> {
-        let Some(editor) = &mut self.host_editor else { return Ok(()) };
+    fn update_draft(&mut self) -> bool {
+        let Some(editor) = &mut self.host_editor else { return false };
         editor.host.port = editor.port.parse().ok();
         if editor.host.address.trim().is_empty() && editor.is_new {
-            return Ok(());
+            return false;
         }
         editor.is_new = false;
         let host = editor.host.clone();
@@ -254,7 +256,21 @@ impl Shell {
         } else {
             self.tree_undo.change(&mut self.vault, node, true, |v| v.save_host(host));
         }
-        self.store.save(&self.vault).map_err(|error| tr("Could not save the host: {error}").replace("{error}", &error))
+        true
+    }
+
+    fn save_draft(&mut self) -> Result<(), String> {
+        if self.update_draft() {
+            self.store.save(&self.vault).map_err(|error| tr("Could not save the host: {error}").replace("{error}", &error))?;
+            self.host_save = None;
+        }
+        Ok(())
+    }
+
+    pub(crate) fn flush_host_save(&mut self) {
+        if self.host_save.take().is_some() {
+            self.save_vault();
+        }
     }
 
     fn save_from_editor(&mut self, cx: &mut Context<Self>) {
@@ -288,6 +304,7 @@ impl Shell {
     }
 
     fn close_editor(&mut self, cx: &mut Context<Self>) {
+        self.flush_host_save();
         // A new host with something typed but no address is not saved:
         // legacy asks before throwing it away.
         if let Some(editor) = &mut self.host_editor {
@@ -304,6 +321,7 @@ impl Shell {
     }
 
     fn connect_from_editor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.flush_host_save();
         let Some(editor) = &self.host_editor else { return };
         if editor.is_new || editor.host.address.trim().is_empty() {
             return;
@@ -522,8 +540,16 @@ impl Shell {
                     }
                     _ => true,
                 };
-                if changed {
-                    self.autosave();
+                if changed && self.update_draft() {
+                    self.host_save = Some(cx.spawn(async move |this, cx| {
+                        cx.background_executor().timer(std::time::Duration::from_millis(300)).await;
+                        let _ = this.update(cx, |shell, cx| {
+                            shell.flush_host_save();
+                            if shell.vault_error.is_some() {
+                                cx.notify();
+                            }
+                        });
+                    }));
                 }
             }
             Key::Enter => match editor.field {
@@ -710,15 +736,27 @@ impl Shell {
             let gateway=h.settings.gateway.and_then(|id|self.vault.host(id)).map(|h|h.display_label()).unwrap_or(if c.gateway_missing{tr("Missing gateway")}else{tr("None")});
             let jump = dialog::button("saved-jump", &format!("{}: {gateway}", tr("Jump Host")), Kind::Regular, false).w_full().overflow_hidden();
             let jump = self.with_picker(Picker::Gateway, jump, |cx| {
-                let choices=std::iter::once((None,tr("None").to_owned())).chain(self.vault.hosts.iter()
-                    .filter(|g|g.id!=h.id && g.settings.desktop.is_none() && g.settings.gateway.is_none() && !g.settings.card.gateway_missing && g.settings.route.jumps.trim().is_empty())
-                    .map(|g|(Some(g.id),format!("{} · {}",g.display_label(),g.destination()))));
-                super::host_settings::list("saved-jump-list").children(choices.map(|(id,label)|{
-                    menu_row(format!("jump-{id:?}"),&label,false,false).on_click(cx.listener(move|sh,_,_,cx|{
-                        if let Some(e)=&mut sh.host_editor{e.host.settings.gateway=id;e.host.settings.card.gateway_missing=false;e.picker=None}
-                        sh.autosave();cx.notify()
+                let choices: Vec<_> = self.vault.hosts.iter().enumerate()
+                    .filter(|(_, g)| g.id != h.id && g.settings.desktop.is_none() && g.settings.gateway.is_none()
+                        && !g.settings.card.gateway_missing && g.settings.route.jumps.trim().is_empty())
+                    .map(|(i, _)| i).collect();
+                super::host_settings::choice_list("saved-jump-list", choices.len() + 1, 32., cx, move |shell, index, cx| {
+                    let (id, label) = if index == 0 {
+                        (None, tr("None").to_owned())
+                    } else {
+                        let g = &shell.vault.hosts[choices[index - 1]];
+                        (Some(g.id), format!("{} · {}", g.display_label(), g.destination()))
+                    };
+                    menu_row(format!("jump-{id:?}"), &label, false, false).on_click(cx.listener(move |sh, _, _, cx| {
+                        if let Some(editor) = &mut sh.host_editor {
+                            editor.host.settings.gateway = id;
+                            editor.host.settings.card.gateway_missing = false;
+                            editor.picker = None;
+                        }
+                        sh.autosave();
+                        cx.notify();
                     }))
-                }))
+                })
             }, cx);
             panel=panel.child(div().flex().gap_2()
                 .child(jump.flex_1().min_w_0())
@@ -728,41 +766,8 @@ impl Shell {
         }
         panel
     }
-    pub fn render_host_editor(&self, window: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let editor = self.host_editor.as_ref()?;
+    fn host_fields(&self, editor: &HostEditor, window: &Window, cx: &mut Context<Self>) -> Stateful<Div> {
         let host = &editor.host;
-        let title = if editor.created_here { tr("New Host") } else { tr("Host Details") };
-        let header = div()
-            .h(px(64.))
-            .flex_none()
-            .px(px(15.))
-            .flex()
-            .items_center()
-            .gap_2()
-            .child(self.host_tile_sized(host, 38., 20.))
-            .child(div().flex_1().min_w_0().flex().flex_col().child(div().text_lg().font_weight(FontWeight::SEMIBOLD).text_color(rgb(theme::TEXT)).child(title)).child(div().truncate().text_sm().text_color(rgb(theme::TEXT_MUTED)).child(self.vaults.selected_name().to_owned())))
-            .when(!editor.is_new, |d| {
-                d.child(svg().path(icon("check")).size(px(12.)).text_color(rgb(theme::TEXT)))
-            })
-            .child(
-                div()
-                    .id("editor-dots")
-                    .size(px(28.))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .rounded(px(12.))
-                    .hover(super::pointer::hover)
-                    .child(svg().path(icon("dots")).w(px(16.)).h(px(4.)).text_color(rgb(theme::TEXT)))
-                    .on_click(cx.listener(|shell, _, _, cx| {
-                        if let Some(editor) = &mut shell.host_editor {
-                            editor.menu_open = !editor.menu_open;
-                        }
-                        cx.notify();
-                    })),
-            )
-            .child(dialog::close_button("editor-close").on_click(cx.listener(|shell, _, _, cx| shell.close_editor(cx))));
-
         let protocol = host.settings.desktop.as_ref().map_or("SSH", Desktop::name);
         let protocols = div().flex().gap(px(3.)).children(["SSH", "RDP", "VNC"].map(|name| {
                 let active = protocol == name;
@@ -814,7 +819,13 @@ impl Shell {
             )
             .child(svg().path(icon("caret_down")).size(px(10.)).text_color(rgb(theme::TEXT_MUTED)));
         let group_picker = self.with_picker(Picker::Group, group_picker, |cx| {
-            let choice = |id: Option<GroupId>, label: String, cx: &mut Context<Self>| {
+            super::host_settings::choice_list("editor-group-list", self.vault.groups.len() + 1, 32., cx, |shell, index, cx| {
+                let id = index.checked_sub(1).map(|i| shell.vault.groups[i].id);
+                let label = if id.is_some() {
+                    shell.vault.breadcrumbs(id).iter().map(|g| g.label.as_str()).collect::<Vec<_>>().join(" / ")
+                } else {
+                    tr("No group").into()
+                };
                 menu_row(format!("editor-group-{id:?}"), &label, false, false).on_click(cx.listener(move |shell, _, _, cx| {
                     if let Some(editor) = &mut shell.host_editor {
                         editor.host.group = id;
@@ -823,14 +834,7 @@ impl Shell {
                     shell.autosave();
                     cx.notify();
                 }))
-            };
-            let mut list = super::host_settings::list("editor-group-list").child(choice(None, tr("No group").into(), cx));
-            for group in &self.vault.groups {
-                // Nested groups read as a path: work / Cenix.
-                let path = self.vault.breadcrumbs(Some(group.id)).iter().map(|g| g.label.as_str()).collect::<Vec<_>>().join(" / ");
-                list = list.child(choice(Some(group.id), path, cx));
-            }
-            list
+            })
         }, cx);
 
         let tags_focused = editor.field == Field::Tags && self.editor_focus.is_focused(window);
@@ -953,6 +957,56 @@ impl Shell {
                 .children(self.render_ssh_settings(window, cx))
         };
 
+        div()
+            .id("editor-body")
+            .flex_1()
+            .overflow_y_scroll()
+            .px_3()
+            .py_2()
+            .flex()
+            .flex_col()
+            .gap_3()
+            .child(general.flex_none())
+            .child(self.card_options(editor, window, cx))
+            .child(connection.flex_none())
+    }
+
+    pub fn render_host_editor(&self, window: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let editor = self.host_editor.as_ref()?;
+        let host = &editor.host;
+        let title = if editor.created_here { tr("New Host") } else { tr("Host Details") };
+        let header = div()
+            .h(px(64.))
+            .flex_none()
+            .px(px(15.))
+            .flex()
+            .items_center()
+            .gap_2()
+            .child(self.host_tile_sized(host, 38., 20.))
+            .child(div().flex_1().min_w_0().flex().flex_col().child(div().text_lg().font_weight(FontWeight::SEMIBOLD).text_color(rgb(theme::TEXT)).child(title)).child(div().truncate().text_sm().text_color(rgb(theme::TEXT_MUTED)).child(self.vaults.selected_name().to_owned())))
+            .child(
+                div()
+                    .id("editor-dots")
+                    .size(px(28.))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded(px(12.))
+                    .hover(super::pointer::hover)
+                    .child(svg().path(icon("dots")).w(px(16.)).h(px(4.)).text_color(rgb(theme::TEXT)))
+                    .on_click(cx.listener(|shell, _, _, cx| {
+                        if let Some(editor) = &mut shell.host_editor {
+                            editor.menu_open = !editor.menu_open;
+                        }
+                        cx.notify();
+                    })),
+            )
+            .child(dialog::close_button("editor-close").on_click(cx.listener(|shell, _, _, cx| shell.close_editor(cx))));
+
+        let body = match editor.panel {
+            Some(panel) => self.render_host_panel(panel, window, cx).into_any_element(),
+            None => self.host_fields(editor, window, cx).into_any_element(),
+        };
         let can_connect = !editor.is_new && !host.address.trim().is_empty();
         let footer = div().flex_none().p(px(14.))
             .when(!editor.desktop.message.is_empty(), |d| d.child(div().id("desktop-message").max_h(px(100.)).overflow_y_scroll()
@@ -1041,24 +1095,7 @@ impl Shell {
                 .border_color(rgb(theme::HOVER))
                 .shadow_lg()
                 .child(header)
-                .map(|d| match editor.panel {
-                    // A sub-panel takes the form's place, as the legacy nested sliders do.
-                    Some(panel) => d.child(div().flex_1().min_h_0().child(self.render_host_panel(panel, window, cx))),
-                    None => d.child(
-                        div()
-                            .id("editor-body")
-                            .flex_1()
-                            .overflow_y_scroll()
-                            .px_3()
-                            .py_2()
-                            .flex()
-                            .flex_col()
-                            .gap_3()
-                            .child(general.flex_none())
-                            .child(self.card_options(editor, window, cx))
-                            .child(connection.flex_none()),
-                    ),
-                })
+                .child(div().flex_1().min_h_0().flex().flex_col().child(body))
                 .child(footer)
                 .children(menu),
         )

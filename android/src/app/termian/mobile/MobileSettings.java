@@ -45,6 +45,8 @@ final class MobileSettings {
         return true;
     }
 
+    boolean atRoot() { return active.isEmpty(); }
+
     String title() {
         if (!app.wide()) for (int i = 0; i < routes.length(); i++) {
             JSONObject route = routes.optJSONObject(i);
@@ -60,7 +62,8 @@ final class MobileSettings {
         if (!wide && section.isEmpty()) return navigation(section);
 
         LinearLayout page = app.column();
-        page.setPadding(app.dp(14), app.dp(14), app.dp(14), app.dp(18));
+        int padding=app.dp(wide?24:16);
+        page.setPadding(padding,padding,padding,app.dp(18));
         page.setFocusableInTouchMode(true);
         switch (section) {
             case "account": account(page); break;
@@ -83,18 +86,27 @@ final class MobileSettings {
 
     private View navigation(String selected) {
         LinearLayout entries = app.column();
-        entries.setPadding(app.dp(8), app.dp(8), app.dp(8), app.dp(8));
+        boolean wide=app.wide();
+        int inset=app.dp(wide?10:16);
+        entries.setPadding(inset,inset,inset,inset);
         for (int i = 0; i < routes.length(); i++) {
             JSONObject route = routes.optJSONObject(i);
             String id = route.optString("id");
-            entries.addView(app.style.section(icon(id), text(route.optString("title")), id.equals(selected), () -> {
+            LinearLayout row=app.style.section(icon(id), text(route.optString("title")), id.equals(selected), () -> {
                 active = id;
                 app.renderSettings();
-            }), new LinearLayout.LayoutParams(-1, app.dp(48)));
+            });
+            LinearLayout.LayoutParams slot=new LinearLayout.LayoutParams(-1,app.dp(wide?48:56));
+            if(!wide) {
+                row.addView(app.style.icon("sftp_chevron",TermianStyle.MUTED),new LinearLayout.LayoutParams(app.dp(14),app.dp(14)));
+                app.style.action(row,TermianStyle.SURFACE,16);
+                slot.bottomMargin=app.dp(10);
+            }
+            entries.addView(row,slot);
         }
         ScrollView scroll = app.scroll(entries);
         scroll.setFillViewport(true);
-        scroll.setBackgroundColor(TermianStyle.SIDEBAR);
+        if(wide) scroll.setBackgroundColor(TermianStyle.SIDEBAR);
         return scroll;
     }
 

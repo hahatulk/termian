@@ -1040,7 +1040,7 @@ impl Shell {
             .children(COLUMNS.map(|(column, label, width)| {
                 // Legacy: a caret beside the sorted column, pointing down when descending.
                 let marker = (panel.sort == column).then(|| {
-                    let caret = svg().path(icon("caret_down")).w(px(9.)).h(px(6.)).text_color(rgb(theme::TEXT));
+                    let caret = svg().path(icon("caret_down")).size(px(10.)).text_color(rgb(theme::TEXT));
                     if panel.descending { caret } else { caret.with_transformation(gpui::Transformation::rotate(gpui::percentage(0.5))) }
                 });
                 div()
@@ -1196,7 +1196,8 @@ impl Shell {
         let last = all.len().saturating_sub(1);
         let mut out = Vec::new();
         if skip > 0 {
-            out.push(div().id(SharedString::from(format!("crumb-more-{}", side.key()))).px_1().text_color(rgb(theme::TEXT)).child("…"));
+            out.push(div().id(SharedString::from(format!("crumb-more-{}", side.key()))).px_1()
+                .child(svg().path(icon("dots")).w(px(14.)).h(px(4.)).text_color(rgb(theme::TEXT_MUTED))));
         }
         for (i, (label, target)) in all.into_iter().enumerate().skip(skip) {
             if i > skip || skip > 0 {

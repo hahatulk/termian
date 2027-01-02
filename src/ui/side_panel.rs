@@ -59,7 +59,7 @@ fn matches(snippet: &Snippet, needle: &str) -> bool {
     needle.is_empty() || snippet.display_label().to_lowercase().contains(needle) || snippet.script.to_lowercase().contains(needle)
 }
 
-fn panel_button(id: &str, label: &str, chrome: theme::Chrome, disabled: bool) -> gpui::Stateful<Div> {
+fn panel_control(id: &str, chrome: theme::Chrome, disabled: bool) -> gpui::Stateful<Div> {
     div().id(SharedString::from(id.to_owned()))
         .min_h(px(30.)).min_w_0().px_2().py_1()
         .flex().items_center().justify_center().text_center()
@@ -67,7 +67,15 @@ fn panel_button(id: &str, label: &str, chrome: theme::Chrome, disabled: bool) ->
         .text_size(px(12.)).line_height(px(17.)).font_weight(FontWeight::MEDIUM)
         .when(!disabled, |d| d.surface_feedback(chrome.input))
         .when(disabled, |d| d.opacity(0.5))
-        .child(label.to_owned())
+}
+
+fn panel_button(id: &str, label: &str, chrome: theme::Chrome, disabled: bool) -> gpui::Stateful<Div> {
+    panel_control(id, chrome, disabled).child(label.to_owned())
+}
+
+fn panel_step(id: &str, name: &str, chrome: theme::Chrome, disabled: bool) -> gpui::Stateful<Div> {
+    panel_control(id, chrome, disabled).size(px(30.)).flex_none().px_0()
+        .child(super::assets::glyph(name, 15., chrome.text))
 }
 
 fn panel_group(chrome: theme::Chrome) -> Div {
@@ -775,9 +783,9 @@ impl Shell {
             .child(div().flex().gap_1().children(copy)));
 
         let height = self.vault.terminal.line_height;
-        let step = |id: &str, label: &str, delta: i32| {
+        let step = |id: &str, name: &str, delta: i32| {
             let value = (height as i32 + delta).clamp(100, 220) as u16;
-            panel_button(id, label, chrome, value == height).size(px(30.)).flex_none().px_0().text_size(px(16.))
+            panel_step(id, name, chrome, value == height)
                 .when(value != height, |d| d.on_click(cx.listener(move |shell, _, _, cx| {
                     shell.update_terminal(|settings| settings.line_height = value, cx);
                 })))
@@ -786,9 +794,9 @@ impl Shell {
         body = body.child(panel_group(chrome)
             .child(div().flex().items_center().gap_1()
                 .child(div().flex_1().min_w_0().child(tr("Line height")))
-                .child(step("lh--", "−", -5))
+                .child(step("lh--", "minus", -5))
                 .child(div().w(px(46.)).text_center().child(format!("{height}%")))
-                .child(step("lh-+", "+", 5)))
+                .child(step("lh-+", "plus", 5)))
             .child(div().h(px(1.)).bg(rgb(chrome.divider)))
             .child(div().id("panel-autocomplete").flex().min_h(px(30.)).items_center().gap_2()
                 .mx(px(-4.)).px_1().rounded(px(8.)).icon_feedback()
@@ -923,10 +931,6 @@ impl Shell {
         let chrome = self.panel_colors(cx);
         let settings = &self.vault.terminal;
         let size = settings.font_size;
-        let step = |id: &str, text: &str, disabled: bool| {
-            panel_button(id, text, chrome, disabled)
-                .size(px(30.)).flex_none().px_0().text_size(px(16.))
-        };
         let font_header = div().id("panel-font-header").h(px(32.)).px_1()
             .flex().items_center().gap_2().rounded(px(9.)).icon_feedback()
             .child(panel_label("Font"))
@@ -980,9 +984,9 @@ impl Shell {
                 .flex()
                 .items_center()
                 .child(div().flex_1().text_color(rgb(theme::TEXT_MUTED)).child(tr("Text Size")))
-                .child(step("panel-size-down", "−", size <= MIN_FONT_SIZE).when(size > MIN_FONT_SIZE, |d| d.on_click(cx.listener(move |shell, _, _, cx| shell.update_terminal(|t| t.set_font_size(size - 1), cx)))))
+                .child(panel_step("panel-size-down", "minus", chrome, size <= MIN_FONT_SIZE).when(size > MIN_FONT_SIZE, |d| d.on_click(cx.listener(move |shell, _, _, cx| shell.update_terminal(|t| t.set_font_size(size - 1), cx)))))
                 .child(div().w(px(46.)).text_center().child(size.to_string()))
-                .child(step("panel-size-up", "+", size >= MAX_FONT_SIZE).when(size < MAX_FONT_SIZE, |d| d.on_click(cx.listener(move |shell, _, _, cx| shell.update_terminal(|t| t.set_font_size(size + 1), cx)))));
+                .child(panel_step("panel-size-up", "plus", chrome, size >= MAX_FONT_SIZE).when(size < MAX_FONT_SIZE, |d| d.on_click(cx.listener(move |shell, _, _, cx| shell.update_terminal(|t| t.set_font_size(size + 1), cx)))));
             div().flex().flex_col().gap(px(10.)).child(picker).child(text_size)
         });
         let current = settings.theme().name.clone();

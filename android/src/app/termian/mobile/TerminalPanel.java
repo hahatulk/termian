@@ -16,7 +16,6 @@ final class TerminalPanel {
     private final MainActivity app;
     private final String id;
     private JSONObject data;
-    private AlertDialog dialog;
 
     TerminalPanel(MainActivity app,String id) {
         this.app=app;
@@ -73,11 +72,11 @@ final class TerminalPanel {
         form.setPadding(app.dp(12),app.dp(10),app.dp(12),app.dp(12));
         form.addView(app.label("TX   "+data.optLong("sent")+" B     RX   "+data.optLong("received")+" B",14,TermianStyle.TEXT));
         LinearLayout controls=new LinearLayout(app);
-        controls.addView(app.button("−",() -> app.zoom(-1)));
-        controls.addView(app.button("100%",() -> app.zoom(0)));
-        controls.addView(app.button("+",() -> app.zoom(1)));
-        controls.addView(app.button(text("Full screen"),() -> { dialog.dismiss(); app.terminalFullscreen(); }));
+        controls.addView(app.button("−",() -> app.zoom(-1)),new LinearLayout.LayoutParams(0,-2,1));
+        controls.addView(app.button("100%",() -> app.zoom(0)),new LinearLayout.LayoutParams(0,-2,1));
+        controls.addView(app.button("+",() -> app.zoom(1)),new LinearLayout.LayoutParams(0,-2,1));
         form.addView(controls);
+        form.addView(app.button(text("Full screen"),() -> { app.showOutput(null); app.terminalFullscreen(); }));
         form.addView(app.button(text("Snippets"),this::snippets));
         form.addView(app.button(text("Commands"),this::history));
         JSONArray slots=data.optJSONArray("quick");
@@ -104,7 +103,7 @@ final class TerminalPanel {
             if(!data.optBoolean("integration")) form.addView(app.button(text("Enable shell integration"),() ->
                 new AlertDialog.Builder(app).setMessage(text("Return to an empty shell prompt before enabling command tracking."))
                     .setNegativeButton(text("Cancel"),null).setPositiveButton(text("Enable shell integration"),(d,w) -> {
-                        call("integrate"); dialog.dismiss();
+                        call("integrate"); app.showOutput(null);
                     }).show()));
             else {
                 if(data.optInt("outputs")>0) {
@@ -117,17 +116,24 @@ final class TerminalPanel {
                     form.addView(counts);
                 }
                 boolean recording=data.optBoolean("recording"), replaying=data.optBoolean("replaying");
-                if(replaying) form.addView(app.button(text("Stop input replay"),() -> {call("cancel");dialog.dismiss();}));
+                if(replaying) form.addView(app.button(text("Stop input replay"),() -> {call("cancel");app.showOutput(null);}));
                 else {
                     form.addView(app.button(text(recording?"Stop recording":"Record commands"),() -> {
-                        call(recording?"stop":"record");dialog.dismiss();
+                        call(recording?"stop":"record");app.showOutput(null);
                     }));
                     if(!recording) form.addView(app.button(text("Replay commands"),this::replay));
                 }
             }
         }
-        dialog=new AlertDialog.Builder(app).setTitle(text("Output")).setView(app.scroll(form))
-            .setNegativeButton(text("Close"),null).show();
+        LinearLayout panel=app.column();
+        panel.setBackgroundColor(TermianStyle.SIDEBAR);
+        LinearLayout heading=new LinearLayout(app);
+        heading.setGravity(android.view.Gravity.CENTER_VERTICAL);
+        heading.addView(app.label(text("Output"),16,TermianStyle.TEXT),new LinearLayout.LayoutParams(0,-2,1));
+        heading.addView(app.style.iconAction("close",text("Close"),() -> app.showOutput(null)));
+        panel.addView(heading);
+        panel.addView(app.scroll(form),new LinearLayout.LayoutParams(-1,0,1));
+        app.showOutput(panel);
     }
 
     private void replay() {
@@ -137,11 +143,11 @@ final class TerminalPanel {
         for(int i=0;i<commands.length();i++) preview.append(commands.optString(i)).append('\n');
         new AlertDialog.Builder(app).setTitle(text("Replay commands")).setMessage(preview)
             .setNegativeButton(text("Cancel"),null).setPositiveButton(text("Run"),(d,w) -> {
-                call("play","commands",commands);dialog.dismiss();
+                call("play","commands",commands);app.showOutput(null);
             }).show();
     }
 
-    private void reload() { dialog.dismiss(); show(); }
+    private void reload() { show(); }
 
     private void assign(int slot) {
         JSONArray snippets=data.optJSONArray("snippets");
@@ -156,7 +162,7 @@ final class TerminalPanel {
     private void runSnippet(JSONObject snippet) {
         new AlertDialog.Builder(app).setTitle(text("Run snippet?")).setMessage(snippet.optString("script"))
             .setNegativeButton(text("Cancel"),null).setPositiveButton(text("Run"),(d,i) -> {
-                dialog.dismiss();app.runSnippet(snippet);
+                app.showOutput(null);app.runSnippet(snippet);
             }).show();
     }
 
@@ -172,7 +178,7 @@ final class TerminalPanel {
         String[] labels=new String[commands.length()];
         for(int i=0;i<labels.length;i++) labels[i]=commands.optString(i);
         new AlertDialog.Builder(app).setTitle(text("Commands")).setItems(labels,(d,i) -> {
-            dialog.dismiss();
+            app.showOutput(null);
             app.pasteText(labels[i]);
         }).show();
     }

@@ -11,10 +11,10 @@ import android.widget.LinearLayout;
 import android.widget.TextView;
 
 final class TermianStyle {
-    private static final int[] DARK = {0xff1c2127,0xff171b20,0xff232930,0xff324559,0xff2b333d,
-        0xffd9dfe6,0xffb2bdca,0xffadc5dc,0xff29342d,0xffedb0af};
-    private static final int[] LIGHT = {0xffe6edf5,0xfff4f6fa,0xffffffff,0xffc1e1ea,0xffdbe5f1,
-        0xff182634,0xff43556a,0xff265d89,0xffd3f0e2,0xff9b2325};
+    private static final int[] DARK = {0xff171a2c,0xff141728,0xff202337,0xff193b39,0xff292d44,
+        0xfff0f2f7,0xffadb2c5,0xff52d5a5,0xff164438,0xffffa69f};
+    private static final int[] LIGHT = {0xfff8f9fc,0xffecf0f1,0xffffffff,0xffc4e1fa,0xffdfe6eb,
+        0xff151929,0xff586373,0xff135c94,0xffd4ede8,0xffa52535};
     static int BAR, BG, SIDEBAR, SURFACE, ACTIVE, INPUT, TEXT, MUTED, GREEN, ON_ACCENT, GREEN_TEXT,
         CONNECTING, CONNECTING_TEXT, ERROR;
     static int TILE;
@@ -170,14 +170,14 @@ final class TermianStyle {
     View destination(String name, String title, boolean selected, Runnable click) {
         LinearLayout column=context.column();
         column.setGravity(Gravity.CENTER);
-        ImageView symbol=icon(name,selected ? GREEN : MUTED);
+        ImageView symbol=icon(name,selected && !light ? GREEN : TEXT);
         symbol.setPadding(0,context.dp(6),0,context.dp(6));
         if(selected) symbol.setBackground(shape(ACTIVE,16));
         column.addView(symbol,new LinearLayout.LayoutParams(context.dp(64),context.dp(32)));
-        TextView label=text(title,11,selected ? TEXT : MUTED,500);
+        TextView label=text(title,12,TEXT,selected ? 800 : 500);
         label.setMaxLines(1);
         label.setEllipsize(android.text.TextUtils.TruncateAt.END);
-        label.setPadding(0,context.dp(3),0,0);
+        label.setPadding(0,context.dp(5),0,0);
         label.setGravity(Gravity.CENTER);
         column.addView(label,new LinearLayout.LayoutParams(-1,-2));
         column.setSelected(selected);
@@ -214,36 +214,30 @@ final class TermianStyle {
         label.setPadding(context.dp(8),0,0,0);
         row.addView(label);
         row.setOnClickListener(v -> click.run());
-        action(row,background,24);
+        action(row,background,12);
         return row;
     }
 
-    View section(String name, String title, boolean selected, Runnable click) {
-        android.widget.FrameLayout frame = new android.widget.FrameLayout(context);
+    LinearLayout section(String name, String title, boolean selected, Runnable click) {
+        return section(name,title,selected,click,-1);
+    }
+
+    LinearLayout section(String name, String title, boolean selected, Runnable click, int count) {
         LinearLayout row=new LinearLayout(context);
         row.setGravity(Gravity.CENTER_VERTICAL);
         row.setPadding(context.dp(12),0,context.dp(12),0);
         row.setMinimumHeight(context.dp(48));
-        row.addView(icon(name,selected ? GREEN : glyphColor(name)),new LinearLayout.LayoutParams(context.dp(18),context.dp(18)));
-        TextView label=text(title,14,TEXT,selected ? 500 : 400);
+        row.addView(icon(name,TEXT),new LinearLayout.LayoutParams(context.dp(20),context.dp(20)));
+        TextView label=text(title,14,TEXT,selected ? 700 : 500);
         label.setSingleLine(true);
-        label.setPadding(context.dp(10),0,0,0);
+        label.setPadding(context.dp(12),0,context.dp(4),0);
         label.setEllipsize(android.text.TextUtils.TruncateAt.END);
         row.addView(label,new LinearLayout.LayoutParams(0,-2,1));
-        frame.addView(row,new android.widget.FrameLayout.LayoutParams(-1,-1));
-        if (selected) {
-            View marker=new View(context);
-            marker.setBackground(shape(GREEN,2));
-            android.widget.FrameLayout.LayoutParams lp = new android.widget.FrameLayout.LayoutParams(
-                context.dp(3),context.dp(22),Gravity.LEFT|Gravity.CENTER_VERTICAL);
-            frame.addView(marker,lp);
-        }
-        frame.setContentDescription(title);
-        row.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
-        frame.setSelected(selected);
-        frame.setOnClickListener(v -> click.run());
-        action(frame,selected ? ACTIVE : SIDEBAR,12);
-        return frame;
+        if(count>=0) row.addView(text(Integer.toString(count),12,MUTED,500));
+        row.setSelected(selected);
+        row.setOnClickListener(v -> click.run());
+        action(row,selected ? INPUT : 0,10);
+        return row;
     }
 
     static int tint(int color, int amount) {
@@ -257,16 +251,48 @@ final class TermianStyle {
         return card(icon,tileColor,title,detail,select,menu,false);
     }
 
-    View fileCard(String icon, String title, String detail, Runnable select, Runnable menu, boolean hidden) {
-        return card(icon,TILE,title,detail,select,menu,false,hidden,-1,false);
+    View fileRow(org.json.JSONObject entry,boolean selected,Runnable select,Runnable hold) {
+        boolean hidden=entry.optBoolean("hidden");
+        String icon=entry.optBoolean("link")?"link":entry.optBoolean("folder")?"folder":"file";
+        LinearLayout row=new LinearLayout(context);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        row.setMinimumHeight(context.dp(compact?48:54));
+        row.setPadding(context.dp(16),context.dp(5),context.dp(16),context.dp(5));
+        ImageView symbol=icon(selected?"check":icon,selected?ON_ACCENT:MUTED);
+        int padding=context.dp(selected?7:5);
+        symbol.setPadding(padding,padding,padding,padding);
+        if(selected) symbol.setBackground(shape(GREEN,12));
+        row.addView(symbol,new LinearLayout.LayoutParams(context.dp(32),context.dp(32)));
+        LinearLayout data=context.column();
+        data.setPadding(context.dp(10),0,0,0);
+        TextView name=text(entry.optString("name"),14,hidden?MUTED:TEXT,500);
+        name.setSingleLine(true);
+        name.setEllipsize(android.text.TextUtils.TruncateAt.MIDDLE);
+        data.addView(name);
+        LinearLayout details=new LinearLayout(context);
+        String mode=entry.isNull("mode")?"":entry.optString("mode");
+        String size=entry.optBoolean("folder")?MainActivity.text("Folder"):entry.optString("size");
+        TextView attributes=text((mode.isEmpty()?"":mode+"   ")+size,11,MUTED,400);
+        attributes.setSingleLine(true);
+        attributes.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        details.addView(attributes,new LinearLayout.LayoutParams(0,-2,1));
+        details.addView(text(entry.optString("modified"),11,MUTED,400));
+        data.addView(details);
+        row.addView(data,new LinearLayout.LayoutParams(0,-2,1));
+        if(hidden) row.addView(icon("sftp_eye_off",MUTED),new LinearLayout.LayoutParams(context.dp(16),context.dp(16)));
+        row.setSelected(selected);
+        row.setOnClickListener(v -> select.run());
+        row.setOnLongClickListener(v -> {hold.run();return true;});
+        action(row,selected?ACTIVE:0,0);
+        return row;
     }
 
     View card(String icon, int tileColor, String title, String detail, Runnable select, Runnable menu, boolean marked) {
-        return card(icon,tileColor,title,detail,select,menu,marked,false,-1,false);
+        return card(icon,tileColor,title,detail,select,menu,marked,icon.equals("group"),-1,false);
     }
 
     LinearLayout connection(org.json.JSONObject host, String icon, String title, String detail, Runnable select, Runnable menu, boolean marked) {
-        LinearLayout row=card(icon,tileColor(icon),title,detail,select,menu,marked,false,host.optInt("flag",-1),compact && host.has("protocol"));
+        LinearLayout row=card(icon,tileColor(icon),title,detail,select,menu,marked,host.has("protocol"),host.optInt("flag",-1),compact && host.has("protocol"));
         android.widget.FrameLayout tile=(android.widget.FrameLayout)row.getChildAt(0);
         String image=host.optString("image");
         if(!image.isEmpty() && image.length()<=524288) {
@@ -290,9 +316,8 @@ final class TermianStyle {
             dot.setBackground(online);
             tile.addView(dot,new android.widget.FrameLayout.LayoutParams(context.dp(10),context.dp(10),Gravity.RIGHT|Gravity.BOTTOM));
         }
-        if(menu!=null && host.has("favorite")) {
-            boolean on=host.optBoolean("favorite");
-            row.addView(iconAction(on?"bookmark_filled":"bookmark",MainActivity.text("Favorites"),on?GREEN:MUTED,40,16,
+        if(menu!=null && host.optBoolean("favorite")) {
+            row.addView(iconAction("bookmark_filled",MainActivity.text("Favorites"),GREEN,40,18,
                 () -> context.updateHosts(context.call("favorite","id",host.optString("id")))),2);
         }
         return row;
@@ -300,7 +325,8 @@ final class TermianStyle {
 
     int tileColor(String icon) {
         switch(icon) {
-            case "keychain": case "group": case "open_folder": return 0xff986029;
+            case "keychain": return 0xff986029;
+            case "group": case "open_folder": return 0xff074b78;
             case "identity": case "known_hosts": case "local": case "terminal": return 0xff207869;
             case "ubuntu": return 0xffe95420;
             case "debian": return 0xffd70a53;
@@ -309,11 +335,11 @@ final class TermianStyle {
         }
     }
 
-    private LinearLayout card(String icon, int tileColor, String title, String detail, Runnable select, Runnable menu, boolean marked, boolean hidden, int flag, boolean dense) {
+    private LinearLayout card(String icon, int tileColor, String title, String detail, Runnable select, Runnable menu, boolean marked, boolean holdOnly, int flag, boolean dense) {
         LinearLayout row = new LinearLayout(context);
         row.setGravity(Gravity.CENTER_VERTICAL);
-        row.setPadding(context.dp(dense ? 8 : 12),0,context.dp(4),0);
-        row.setMinimumHeight(context.dp(dense ? 52 : 64));
+        row.setPadding(context.dp(dense ? 8 : 12),0,context.dp(12),0);
+        row.setMinimumHeight(context.dp(dense ? 52 : 60));
         android.widget.FrameLayout tile = new android.widget.FrameLayout(context);
         if(tileColor==TILE) {
             switch(icon) {
@@ -321,44 +347,38 @@ final class TermianStyle {
                 case "known_hosts": case "local": case "snippets": tileColor=tileColor(icon); break;
             }
         }
-        tile.setBackground(shape(tileColor,dense ? 10 : 13));
+        tile.setBackground(shape(tileColor,dense ? 9 : 11));
+        tile.setClipToOutline(true);
         tile.addView(icon(icon, tileColor==TILE ? glyphColor(icon) : 0xffffffff),
             new android.widget.FrameLayout.LayoutParams(context.dp(21), context.dp(21), Gravity.CENTER));
         if (flag>=0) {
             tile.addView(flag(flag),new android.widget.FrameLayout.LayoutParams(context.dp(16),context.dp(12),Gravity.LEFT|Gravity.BOTTOM));
         }
-        if (hidden && icon.equals("folder")) {
-            ImageView eye=icon("sftp_eye_off",TEXT);
-            eye.setBackground(shape(BAR,8));
-            eye.setPadding(context.dp(2),context.dp(2),context.dp(2),context.dp(2));
-            tile.addView(eye,new android.widget.FrameLayout.LayoutParams(context.dp(16),context.dp(16),Gravity.RIGHT|Gravity.BOTTOM));
-        }
-        int edge=context.dp(dense ? 32 : 40);
+        int edge=context.dp(dense ? 32 : 36);
         row.addView(tile, new LinearLayout.LayoutParams(edge,edge));
         LinearLayout titles = context.column();
-        titles.setPadding(context.dp(10),context.dp(4),context.dp(2),context.dp(4));
-        TextView name = text(title, 14, hidden ? MUTED : TEXT, 700);
+        titles.setPadding(context.dp(12),context.dp(6),context.dp(2),context.dp(6));
+        TextView name = text(title, 14, TEXT, 500);
         name.setMaxLines(1);
         name.setEllipsize(android.text.TextUtils.TruncateAt.END);
         titles.addView(name);
         if (detail != null && !detail.isEmpty()) {
-            TextView subtitle = text(detail, 12, MUTED, 400);
+            TextView subtitle = text(detail, 11, MUTED, 400);
             subtitle.setPadding(0,context.dp(2),0,0);
-            subtitle.setMaxLines(!dense && !context.wide() ? 2 : 1);
+            subtitle.setMaxLines(1);
             subtitle.setEllipsize(android.text.TextUtils.TruncateAt.END);
             titles.addView(subtitle);
         }
         row.addView(titles, new LinearLayout.LayoutParams(0, -2, 1));
         if (menu != null) {
-            boolean ssh=icon.equals("servers") || icon.equals("debian") || icon.equals("ubuntu") || icon.equals("linux");
-            View trailing=iconAction(ssh ? "terminal" : "dots",MainActivity.text(ssh ? "Connect" : "Actions")+" · "+title,
-                ssh ? glyphColor("terminal") : MUTED,40,18,ssh ? select : menu);
-            if(ssh) trailing.setOnLongClickListener(v -> { menu.run(); return true; });
-            row.addView(trailing,new LinearLayout.LayoutParams(context.dp(40),context.dp(48)));
+            if(!holdOnly) {
+                row.addView(iconAction("dots",MainActivity.text("Actions")+" · "+title,MUTED,40,18,menu),
+                    new LinearLayout.LayoutParams(context.dp(40),context.dp(48)));
+            }
             row.setOnLongClickListener(v -> { menu.run(); return true; });
         }
         if (select != null) row.setOnClickListener(v -> select.run());
-        action(row,marked ? ACTIVE : SURFACE,marked ? 32 : 8);
+        action(row,marked ? ACTIVE : SURFACE,dense ? 12 : 16);
         return row;
     }
 }

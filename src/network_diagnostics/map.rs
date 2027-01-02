@@ -103,6 +103,13 @@ pub struct Map {
     tiles: tiles::Tiles,
 }
 
+fn map_button(ui: &mut egui::Ui, label: &str) -> (egui::Response, Pos2, Stroke) {
+    let button = ui.add_sized([26., 26.], egui::Button::new("")).on_hover_text(label);
+    let center = button.rect.center();
+    let stroke = Stroke::new(1.5_f32, ui.style().interact(&button).fg_stroke.color);
+    (button, center, stroke)
+}
+
 impl Map {
     pub fn reset(&mut self, points: Vec<Point>) {
         *self = Self::default();
@@ -135,15 +142,32 @@ impl Map {
             return Ok(());
         }
         ui.horizontal(|ui| {
-            if ui.button("−").clicked() {
-                self.zoom = (self.zoom - 1).max(0);
+            for (label, delta) in [("Zoom out", -1), ("Zoom in", 1)] {
+                let (button, center, stroke) = map_button(ui, label);
+                let x = Vec2::new(6., 0.);
+                ui.painter().line_segment([center - x, center + x], stroke);
+                if delta > 0 {
+                    let y = x.rot90();
+                    ui.painter().line_segment([center - y, center + y], stroke);
+                }
+                if button.clicked() {
+                    self.zoom = (self.zoom + delta).clamp(0, 16);
+                }
             }
-            if ui.button("+").clicked() {
-                self.zoom = (self.zoom + 1).min(16);
-            }
-            for (s, x, y) in [("←", -1., 0.), ("→", 1., 0.), ("↑", 0., -1.), ("↓", 0., 1.)]
-            {
-                if ui.button(s).clicked() {
+            for (label, x, y) in [
+                ("Pan left", -1., 0.),
+                ("Pan right", 1., 0.),
+                ("Pan up", 0., -1.),
+                ("Pan down", 0., 1.),
+            ] {
+                let (button, center, stroke) = map_button(ui, label);
+                let direction = Vec2::new(x as f32, y as f32);
+                let tip = center + direction * 6.;
+                let base = tip - direction * 5.;
+                let side = direction.rot90() * 5.;
+                ui.painter().line_segment([center - direction * 6., tip], stroke);
+                ui.painter().add(egui::Shape::line(vec![base - side, tip, base + side], stroke));
+                if button.clicked() {
                     let d = 0.5 / 2f64.powi(self.zoom);
                     self.center.0 += x * d;
                     self.center.1 = (self.center.1 + y * d).clamp(0., 1.);

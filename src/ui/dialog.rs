@@ -45,30 +45,29 @@ pub fn button(id: &str, label: &str, kind: Kind, disabled: bool) -> Stateful<Div
         .child(label.to_owned())
 }
 
-/// The cross in the header.
-pub fn close_button(id: &str) -> Stateful<Div> {
+fn header_button(id: &str, name: &str, size: f32) -> Stateful<Div> {
     div()
         .id(SharedString::from(id.to_owned()))
         .size(px(28.))
+        .flex_none()
         .flex()
         .items_center()
         .justify_center()
-        .rounded_md()
+        .rounded(px(9.))
         .icon_feedback()
-        .child(svg().path(icon("close")).size(px(12.)).text_color(rgb(0xffffff)))
+        .child(super::assets::glyph(name, size, theme::TEXT))
 }
 
-/// The legacy slider's «→|» button: hides the slider to the right.
+pub fn back_button(id: &str) -> Stateful<Div> {
+    header_button(id, "arrow_left", 19.)
+}
+
+pub fn close_button(id: &str) -> Stateful<Div> {
+    header_button(id, "close", 13.)
+}
+
 pub fn collapse_button(id: &str) -> Stateful<Div> {
-    div()
-        .id(SharedString::from(id.to_owned()))
-        .size(px(28.))
-        .flex()
-        .items_center()
-        .justify_center()
-        .rounded_md()
-        .icon_feedback()
-        .child(svg().path(icon("collapse_right")).size(px(16.)).text_color(rgb(0xffffff)))
+    header_button(id, "collapse_right", 18.)
 }
 
 /// Dialog card. `error` paints the header red, as `titleColor: "error"` does.

@@ -1238,23 +1238,21 @@ async fn open_hop(
                 .map_err(|error| ui_format!("Jump host could not open a channel to {address}: {error}", "Промежуточный хост не смог открыть канал к {address}: {error}", address = address, error = error))?;
             return Ok::<Box<dyn route::Transport>, String>(Box::new(channel.into_stream()));
         }
+        let via = (!proxy.is_empty()).then(|| route::proxy_address(proxy)).transpose().map_err(|e| e.to_string())?;
+        let destination = (target.host.as_str(), target.port);
+        let (host, port) = via.map_or(destination, |(_, host, port)| (host, port));
         #[cfg(not(target_os = "android"))]
         if let Some(vpn) = transport.vpn.get() {
-            let (host, port) = if proxy.is_empty() {
-                (target.host.as_str(), target.port)
-            } else {
-                route::proxy_address(proxy).map_err(|e| e.to_string())?
-            };
-            let mut stream = vpn.connect(host, port).await.map_err(|e| e.to_string())?;
-            if !proxy.is_empty() {
-                route::negotiate_proxy(&mut stream, proxy, &target.host, target.port).await.map_err(|e| e.to_string())?;
+            let stream = vpn.connect(host, port).await.map_err(|e| e.to_string())?;
+            if let Some((kind, _, _)) = via {
+                return route::negotiate_proxy(stream, kind, host, None, Some(destination)).await.map_err(|e| e.to_string());
             }
             return Ok(Box::new(stream));
         }
-        let stream = if proxy.is_empty() {
+        let stream = {
             #[cfg(target_os = "macos")]
             {
-                let addresses = tokio::net::lookup_host((target.host.as_str(), target.port)).await.map_err(|error| error.to_string())?;
+                let addresses = tokio::net::lookup_host((host, port)).await.map_err(|error| error.to_string())?;
                 connect_macos_tcp(addresses, tokio::net::TcpStream::connect, async {
                     io.lock().await.log(crate::language::text(
                         "macOS could not reach the local address. If prompted, allow Termian to access the local network. Check System Settings > Privacy & Security > Local Network.",
@@ -1262,11 +1260,12 @@ async fn open_hop(
                 }).await
             }
             #[cfg(not(target_os = "macos"))]
-            { tokio::net::TcpStream::connect((target.host.as_str(), target.port)).await }
-        } else {
-            route::proxy_connect(proxy, &target.host, target.port).await
+            { tokio::net::TcpStream::connect((host, port)).await }
         }.map_err(|error| error.to_string())?;
         let _ = stream.set_nodelay(true);
+        if let Some((kind, _, _)) = via {
+            return route::negotiate_proxy(stream, kind, host, None, Some(destination)).await.map_err(|e| e.to_string());
+        }
         Ok(Box::new(stream))
     };
     let stream = tokio::time::timeout(CONNECT_TIMEOUT, connect)

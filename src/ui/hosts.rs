@@ -2,12 +2,12 @@
 
 use termian_native::language::text as tr;
 use crate::ui::appearance::rgb;
-use gpui::{div, prelude::*, px, svg, AnyElement, Context, Div, KeyDownEvent, SharedString, Stateful, Window};
+use gpui::{div, prelude::*, px, AnyElement, Context, Div, KeyDownEvent, SharedString, Stateful, Window};
 use termian_native::session;
 use termian_native::theme;
 use termian_native::vault::{Group, GroupId, Host};
 
-use super::assets::icon;
+use super::assets::glyph;
 use super::motion;
 use super::pointer::PointerFeedback;
 use super::text_input::{self, Mode};
@@ -16,6 +16,14 @@ use termian_native::address_book::{Node,sort_hosts};
 use termian_native::listing::SortOrder;
 #[derive(Clone)]
 struct DragNode(Node, String);
+
+enum HostLine {
+    Folders(Vec<GroupId>),
+    Folder(GroupId),
+    Heading(usize),
+    Cards { from: usize, end: usize, first: bool, last: bool },
+}
+
 impl gpui::Render for DragNode {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
         div().bg(rgb(theme::SURFACE_ACTIVE)).px_3().py_2().rounded_md().child(self.1.clone())
@@ -37,10 +45,6 @@ pub enum Section {
 const SLIDER: f32 = 420.;
 
 use termian_native::tabs::TabKind;
-
-fn glyph(name: &str, size: f32, color: u32) -> impl IntoElement {
-    svg().path(icon(name)).size(px(size)).flex_none().text_color(rgb(color))
-}
 
 pub(super) fn tile(name: &str, background: u32) -> Div {
     let background = match name {
@@ -543,14 +547,20 @@ impl Shell {
         let filtered = self.list.favorites || self.list.connected;
         if self.query.trim().is_empty() && !filtered {
             let groups = self.listed("hosts", self.vault.child_groups(self.group), |g| g.label.as_str(), |g| g.id);
+            let mut children = std::collections::HashMap::new();
+            for host in &self.vault.hosts {
+                if (!grid || host.group == self.group) && termian_native::listing::has_tags(host, &self.list.tags) {
+                    children.entry(host.group).or_insert_with(Vec::new).push(host);
+                }
+            }
             for group in groups {
                 let rows = if grid || self.folded_groups.contains(&group.id) { Vec::new() } else {
-                    self.listed("hosts", self.vault.child_hosts(Some(group.id)).into_iter().filter(|h| termian_native::listing::has_tags(h, &self.list.tags)),
+                    self.listed("hosts", children.remove(&Some(group.id)).unwrap_or_default(),
                         |h| h.display_label(), |h| (last.get(&h.id).copied(), h.id))
                 };
                 blocks.push((Some(group), rows));
             }
-            blocks.push((None, self.listed("hosts", self.vault.child_hosts(self.group).into_iter().filter(|h| termian_native::listing::has_tags(h, &self.list.tags)),
+            blocks.push((None, self.listed("hosts", children.remove(&self.group).unwrap_or_default(),
                 |h| h.display_label(), |h| (last.get(&h.id).copied(), h.id))));
         } else {
             let rows=self.vault.search(&self.query).into_iter().filter(|h|(!self.list.favorites || h.settings.card.favorite)
@@ -618,7 +628,7 @@ impl Shell {
                         cx.notify()
                     })),
             );
-        let mut body = div().id("hosts-scroll").flex_1().min_h_0().overflow_y_scroll().pb_5();
+        let mut body = div().flex_1().min_h_0().flex().flex_col();
         if let Some(error) = &self.vault_error {
             body = body.child(div().py_3().text_color(rgb(theme::ERROR)).child(error.clone()));
         }
@@ -659,56 +669,94 @@ impl Shell {
         } else if selected.is_none() && (!self.query.trim().is_empty() || filtered) {
             body = body.child(section_title(tr("No hosts found")));
         }
-        if grid && blocks.len() > 1 {
-            body = body.child(self.cards("hosts").mb_3().children(blocks.iter().filter_map(|(g, _)| g.map(|group| self.render_group(group, cx)))));
-        }
+        let columns = self.card_columns("hosts") as usize;
+        let gap = if columns == 1 { 3. } else { 12. };
         let grouped = !grid && blocks.len() > 1;
-        let recent = self.vault.last_connected_host();
+        let recent = last.iter().max_by_key(|(id, at)| (*at, *id)).map(|(&id, _)| id);
+        let selected_id = details.map(|host| host.id);
+        let mut lines = Vec::new();
+        let indices: std::collections::HashMap<_, _> = self.vault.hosts.iter().enumerate().map(|(i, h)| (h.id, i)).collect();
+        let counts = if blocks.len() > 1 { self.vault.group_host_counts() } else { Default::default() };
+        if grid {
+            let folders: Vec<_> = blocks.iter().filter_map(|(g, _)| g.map(|g| g.id)).collect();
+            lines.extend(folders.chunks(columns).map(|ids| HostLine::Folders(ids.to_vec())));
+        }
+        let mut hosts = Vec::new();
         for (group, rows) in blocks {
             if let Some(group) = group.filter(|_| !grid) {
-                let id = group.id;
-                let folded = self.folded_groups.contains(&id);
-                body = body.child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap_2()
-                        .h(px(40.))
-                        .text_size(px(13.))
-                        .child(
-                            super::keyboard::target(div().id(SharedString::from(format!("fold-{id}"))))
-                                .size(px(22.))
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .rounded_full()
-                                .icon_feedback()
-                                .child(glyph(if folded { "sftp_chevron" } else { "caret_down" }, 11., theme::TEXT_MUTED))
-                                .on_click(cx.listener(move |shell, _, _, cx| {
-                                    if !shell.folded_groups.remove(&id) {
-                                        shell.folded_groups.insert(id);
-                                    }
-                                    cx.notify();
-                                })),
-                        )
-                        .child(self.render_group(group, cx)),
-                );
+                lines.push(HostLine::Folder(group.id));
             } else if grouped && !rows.is_empty() {
-                body = body.child(div().flex().items_center().h(px(40.)).gap_2().pl(px(30.)).text_size(px(13.))
-                    .child(colored_icon("servers", 16.)).child(tr("Hosts"))
-                    .child(div().flex_1()).child(rows.len().to_string()));
+                lines.push(HostLine::Heading(rows.len()));
             }
-            if rows.is_empty() { continue; }
-            let n = rows.len();
-            body = body.child(self.cards("hosts").children(rows.into_iter().enumerate().map(|(index, host)| {
-                let active = details.is_some_and(|h| h.id == host.id);
-                self.render_host(host, inspect, active, cx)
-                    .when(recent == Some(host.id) && !active, |d| d.border_color(rgb(theme::SURFACE_ACTIVE)))
-                    .when(!grid && !active, |d| d.rounded(px(5.))
-                        .when(index == 0, |d| d.rounded_t(px(22.)))
-                        .when(index + 1 == n, |d| d.rounded_b(px(22.))))
-            })));
+            let start = hosts.len();
+            hosts.extend(rows.iter().map(|host| indices[&host.id]));
+            for from in (start..hosts.len()).step_by(columns) {
+                let end = (from + columns).min(hosts.len());
+                lines.push(HostLine::Cards { from, end, first: from == start, last: end == hosts.len() });
+            }
         }
+        let old_len = self.host_rows.item_count();
+        if old_len != lines.len() {
+            let common = old_len.min(lines.len());
+            if common == 0 {
+                self.host_rows.reset(lines.len());
+            } else {
+                self.host_rows.splice(common..old_len, lines.len() - common);
+            }
+        }
+        let shell = cx.entity();
+        let cards = gpui::list(self.host_rows.clone(), move |ix, _, cx| {
+            shell.update(cx, |sh, cx| {
+                let count = |id| counts.get(&id).copied().unwrap_or_default();
+                match &lines[ix] {
+                    HostLine::Folders(ids) => sh.cards("hosts").pb(px(12.)).children(ids.iter().filter_map(|id| {
+                        sh.vault.group(*id).map(|group| sh.render_group(group, count(*id), cx))
+                    })),
+                    HostLine::Folder(id) => {
+                        let id = *id;
+                        let Some(group) = sh.vault.group(id) else { return div().into_any_element() };
+                        let folded = sh.folded_groups.contains(&id);
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .h(px(40.))
+                            .text_size(px(13.))
+                            .child(
+                                super::keyboard::target(div().id(SharedString::from(format!("fold-{id}"))))
+                                    .size(px(22.))
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .rounded_full()
+                                    .icon_feedback()
+                                    .child(glyph(if folded { "sftp_chevron" } else { "caret_down" }, 11., theme::TEXT_MUTED))
+                                    .on_click(cx.listener(move |shell, _, _, cx| {
+                                        if !shell.folded_groups.remove(&id) {
+                                            shell.folded_groups.insert(id);
+                                        }
+                                        cx.notify();
+                                    })),
+                            )
+                            .child(sh.render_group(group, count(id), cx))
+                    }
+                    HostLine::Heading(n) => div().flex().items_center().h(px(40.)).gap_2().pl(px(30.)).text_size(px(13.))
+                        .child(colored_icon("servers", 16.)).child(tr("Hosts"))
+                        .child(div().flex_1()).child(n.to_string()),
+                    HostLine::Cards { from, end, first, last } => sh.cards("hosts").pb(px(gap))
+                        .children(hosts[*from..*end].iter().filter_map(|i| {
+                            let host = sh.vault.hosts.get(*i)?;
+                            let active = selected_id == Some(host.id);
+                            Some(sh.render_host(host, inspect, active, cx)
+                                .when(recent == Some(host.id) && !active, |d| d.border_color(rgb(theme::SURFACE_ACTIVE)))
+                                .when(!grid && !active, |d| d.rounded(px(5.))
+                                    .when(*first, |d| d.rounded_t(px(22.)))
+                                    .when(*last, |d| d.rounded_b(px(22.)))))
+                        })),
+                }.w_full().into_any_element()
+            })
+        }).flex_1().min_h_0().pb_5();
+        body = body.child(cards);
         div().flex_1().min_w_0().h_full().flex().flex_col().px(px(padding)).pt(px(12.)).child(toolbar)
             .child(div().flex_1().min_h_0().flex().gap(px(12.))
                 .child(div().flex_1().min_w_0().flex().flex_col()
@@ -826,9 +874,8 @@ impl Shell {
             }))
     }
 
-    fn render_group(&self, group: &Group, cx: &mut Context<Self>) -> Stateful<Div> {
+    fn render_group(&self, group: &Group, count: usize, cx: &mut Context<Self>) -> Stateful<Div> {
         let id = group.id;
-        let count = self.vault.hosts_under(Some(id)).len();
         let noun = if count == 1 { tr("Host") } else { tr("Hosts") };
         let hover = SharedString::from(format!("group-card-{id}"));
         let edit = div()
@@ -864,19 +911,17 @@ impl Shell {
             .child(
                 div()
                     .id(SharedString::from(format!("order-{id}")))
-                    .px_2()
-                    .text_xs()
-                    .text_color(rgb(theme::TEXT_MUTED))
-                    .child("≡")
+                    .flex_none()
+                    .rounded_md()
+                    .child(edit)
                     .drag_over::<DragNode>(|s, _, _, _| s.bg(rgb(theme::INPUT)))
                     .on_drop(cx.listener(move |sh, drag: &DragNode, _, cx| {
-                        cx.stop_propagation();
                         if matches!(drag.0, Node::Folder(_)) {
+                            cx.stop_propagation();
                             sh.place_node(drag.0, Node::Folder(id).parent(&sh.vault), Some(id), cx)
                         }
                     })),
             )
-            .child(edit)
             .on_click(cx.listener(move |shell, _, _, cx| {
                 shell.group = Some(id);
                 cx.notify();
@@ -901,7 +946,7 @@ impl Shell {
         };
         let mut row = breadcrumb_row().pb_3().child(crumb("crumb-root", tr("All hosts").into(), None, cx));
         for (i, group) in path.iter().enumerate() {
-            row = row.child(div().text_color(rgb(theme::TEXT_MUTED)).child("›"));
+            row = row.child(glyph("sftp_chevron", 11., theme::TEXT_MUTED));
             row = if i + 1 == path.len() {
                 row.child(div().text_color(rgb(theme::TEXT_MUTED)).child(group.label.clone()))
             } else {
