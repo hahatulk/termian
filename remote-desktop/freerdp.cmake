@@ -28,7 +28,8 @@ if(DEFINED ANDROID_ABI)
     set(work "${target}/android/${ANDROID_ABI}/rdp")
     set(prefix "${target}/android/${ANDROID_ABI}/deps/usr")
     include("${CMAKE_CURRENT_LIST_DIR}/android.cmake")
-    list(APPEND options ${android_options} "-DOPENSSL_ROOT_DIR=${prefix}"
+    list(APPEND options ${android_options} -DCMAKE_INTERPROCEDURAL_OPTIMIZATION=OFF
+         "-DOPENSSL_ROOT_DIR=${prefix}"
          "-DCMAKE_FIND_ROOT_PATH=${prefix}" -DOPENSSL_USE_STATIC_LIBS=ON
          -DWITH_KRB5=OFF -DWITH_SMARTCARD_PCSC=OFF -DWITH_INTERNAL_MD4=ON
          -DWITH_INTERNAL_RC4=ON -DWITH_OPENSLES=ON -DWITH_AAUDIO=OFF
